@@ -1,0 +1,6 @@
+{
+  "name": "UNAH Score",
+  "description": "Registro de notas aprobadas, análisis inteligente de pensum y planificador de períodos académicos para estudiantes de la UNAH.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,253 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'careerName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'careerName', 'facultyName', 'facultyImageUrl', 'qrProfileUrl', 'createdAt', 'updatedAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        data.careerName is string &&
+        data.careerName.size() <= 160 &&
+        (!('facultyName' in data) || (data.facultyName is string && data.facultyName.size() <= 120)) &&
+        (!('facultyImageUrl' in data) || (
+          data.facultyImageUrl is string &&
+          data.facultyImageUrl.size() <= 70000 &&
+          (
+            data.facultyImageUrl == '' ||
+            data.facultyImageUrl.matches('^https://.*') ||
+            data.facultyImageUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$')
+          )
+        )) &&
+        (!('qrProfileUrl' in data) || (
+          data.qrProfileUrl is string &&
+          data.qrProfileUrl.size() <= 2048 &&
+          (
+            data.qrProfileUrl == '' ||
+            data.qrProfileUrl.matches('^https?://.*')
+          )
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCourseRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'name', 'uv', 'difficulty', 'difficultyScore',
+          'difficultyReason', 'prerequisites', 'blockOrder', 'approved',
+          'grade', 'approvedPeriod', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'uv', 'difficulty', 'difficultyScore',
+          'difficultyReason', 'prerequisites', 'blockOrder', 'approved',
+          'grade', 'approvedPeriod', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.code is string &&
+        data.code.size() >= 2 &&
+        data.code.size() <= 24 &&
+        data.name is string &&
+        data.name.size() >= 2 &&
+        data.name.size() <= 160 &&
+        data.uv is int &&
+        data.uv >= 1 &&
+        data.uv <= 12 &&
+        data.difficulty is string &&
+        data.difficulty in ['facil', 'media', 'dificil'] &&
+        data.difficultyScore is int &&
+        data.difficultyScore >= 1 &&
+        data.difficultyScore <= 10 &&
+        data.difficultyReason is string &&
+        data.difficultyReason.size() <= 280 &&
+        data.prerequisites is list &&
+        data.prerequisites.size() <= 10 &&
+        (data.prerequisites.size() == 0 || data.prerequisites[0] is string) &&
+        data.blockOrder is int &&
+        data.blockOrder >= 0 &&
+        data.blockOrder <= 20 &&
+        data.approved is bool &&
+        (data.grade is int || data.grade is float) &&
+        data.grade >= 0 &&
+        data.grade <= 100 &&
+        (!data.approved || data.grade >= 65) &&
+        data.approvedPeriod is string &&
+        data.approvedPeriod.size() <= 48 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyPlanPeriod(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'label', 'orderIndex', 'targetTotal', 'targetEasy',
+          'targetMedium', 'targetHard', 'courseIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'label', 'orderIndex', 'targetTotal', 'targetEasy',
+          'targetMedium', 'targetHard', 'courseIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.label is string &&
+        data.label.size() >= 2 &&
+        data.label.size() <= 64 &&
+        data.orderIndex is int &&
+        data.orderIndex >= 0 &&
+        data.orderIndex <= 50 &&
+        data.targetTotal is int &&
+        data.targetTotal >= 1 &&
+        data.targetTotal <= 10 &&
+        data.targetEasy is int &&
+        data.targetEasy >= 0 &&
+        data.targetEasy <= 10 &&
+        data.targetMedium is int &&
+        data.targetMedium >= 0 &&
+        data.targetMedium <= 10 &&
+        data.targetHard is int &&
+        data.targetHard >= 0 &&
+        data.targetHard <= 10 &&
+        data.courseIds is list &&
+        data.courseIds.size() <= 10 &&
+        (data.courseIds.size() == 0 || data.courseIds[0] is string) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isEmailVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'careerName', 'facultyName', 'facultyImageUrl', 'qrProfileUrl', 'updatedAt']);
+      allow delete: if isEmailVerified() && isOwner(userId) && isValidId(userId);
+
+      match /courses/{courseId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(courseId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(courseId) &&
+          isValidCourseRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+        allow update: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(courseId) &&
+          isValidCourseRecord(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['approved', 'grade', 'approvedPeriod', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'uv', 'difficulty', 'difficultyScore',
+              'difficultyReason', 'prerequisites', 'blockOrder', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'uv', 'difficulty', 'difficultyScore',
+              'difficultyReason', 'prerequisites', 'blockOrder', 'approved',
+              'grade', 'approvedPeriod', 'updatedAt'
+            ])
+          );
+        allow delete: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(courseId) &&
+          hasParentUser(userId);
+      }
+
+      match /plans/{planId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(planId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(planId) &&
+          isValidStudyPlanPeriod(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+        allow update: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(planId) &&
+          isValidStudyPlanPeriod(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'label', 'orderIndex', 'targetTotal', 'targetEasy',
+              'targetMedium', 'targetHard', 'courseIds', 'updatedAt'
+            ])
+          );
+        allow delete: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(planId) &&
+          hasParentUser(userId);
+      }
+    }
+  }
+}

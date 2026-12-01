@@ -1,0 +1,139 @@
+import type { CourseRecord } from '../types/academic';
+
+interface UvCircularProgressProps {
+  approvedUv: number;
+  totalUv: number;
+  courses: CourseRecord[];
+  careerName?: string;
+}
+
+export function UvCircularProgress({
+  approvedUv,
+  totalUv,
+  courses,
+  careerName,
+}: UvCircularProgressProps) {
+  const safeTotal = Math.max(0, totalUv);
+  const safeApproved = Math.min(safeTotal, Math.max(0, approvedUv));
+  const remainingUv = Math.max(0, safeTotal - safeApproved);
+  const percent = safeTotal > 0 ? (safeApproved / safeTotal) * 100 : 0;
+
+  const size = 148;
+  const strokeWidth = 12;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (Math.min(100, percent) / 100) * circumference;
+
+  const approvedCourses = courses.filter((c) => c.approved && c.grade >= 65);
+  const easyUvApproved = approvedCourses
+    .filter((c) => c.difficulty === 'facil')
+    .reduce((sum, c) => sum + c.uv, 0);
+  const mediumUvApproved = approvedCourses
+    .filter((c) => c.difficulty === 'media')
+    .reduce((sum, c) => sum + c.uv, 0);
+  const hardUvApproved = approvedCourses
+    .filter((c) => c.difficulty === 'dificil')
+    .reduce((sum, c) => sum + c.uv, 0);
+
+  return (
+    <section
+      aria-label="Progreso circular de Unidades Valorativas"
+      className="bg-white border border-slate-200 rounded-xl p-6"
+    >
+      <div className="flex flex-col md:flex-row md:items-center gap-8">
+        {/* Circular Progress Ring */}
+        <div className="flex items-center gap-6 shrink-0">
+          <div
+            className="relative inline-flex items-center justify-center"
+            role="progressbar"
+            aria-valuenow={safeApproved}
+            aria-valuemin={0}
+            aria-valuemax={safeTotal}
+            aria-label={`${safeApproved} de ${safeTotal} Unidades Valorativas aprobadas (${percent.toFixed(1)}%)`}
+          >
+            <svg
+              width={size}
+              height={size}
+              viewBox={`0 0 ${size} ${size}`}
+              className="-rotate-90"
+            >
+              <circle
+                cx={size / 2}
+                cy={size / 2}
+                r={radius}
+                fill="none"
+                stroke="#f1f5f9"
+                strokeWidth={strokeWidth}
+              />
+              <circle
+                cx={size / 2}
+                cy={size / 2}
+                r={radius}
+                fill="none"
+                stroke="#f59e0b"
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={strokeDashoffset}
+                className="transition-[stroke-dashoffset] duration-500 ease-out"
+              />
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+              <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 leading-none">
+                {percent.toFixed(1)}%
+              </span>
+              <span className="text-[11px] font-medium text-slate-500 mt-1.5 font-mono tabular-nums">
+                {safeApproved} / {safeTotal} UV
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Quantitative Breakdown */}
+        <div className="flex-1 min-w-0 space-y-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Progreso de Unidades Valorativas (UV)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {careerName || 'Pensum UNAH'} · Avance acumulado respecto al total de créditos registrados
+              </p>
+            </div>
+            <span className="text-xs font-semibold font-mono tabular-nums text-slate-700">
+              {remainingUv} UV restantes
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100">
+            <div>
+              <p className="text-[11px] font-medium text-slate-500">UV Aprobadas</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                {safeApproved}
+                <span className="text-xs font-normal text-slate-400"> / {safeTotal}</span>
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-emerald-700">UV en Fáciles</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                {easyUvApproved}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-amber-700">UV en Medias</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                {mediumUvApproved}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-rose-700">UV en Difíciles</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                {hardUvApproved}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
