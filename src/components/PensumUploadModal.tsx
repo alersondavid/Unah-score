@@ -5,14 +5,21 @@ import {
   Building2,
   Check,
   FileText,
+  Globe,
   Loader2,
   Search,
   Upload,
   X,
 } from 'lucide-react';
+import { resolveCareerVisualIdentity } from '../data/careerLogos';
 import { SAMPLE_PENSUMS, type SampleCourseSeed } from '../data/samplePensums';
 import { searchUnahFaculties } from '../services/unahFacultyService';
-import type { DifficultyLevel } from '../types/academic';
+import {
+  getCourseTypeLabel,
+  inferCourseType,
+  type CourseType,
+  type DifficultyLevel,
+} from '../types/academic';
 import { DifficultyText } from './DifficultyText';
 import { FacultyEmblem } from './FacultyEmblem';
 import { UnahFacultySearchPanel } from './UnahFacultySearchPanel';
@@ -31,11 +38,12 @@ interface PensumUploadModalProps {
     facultyInfo?: {
       facultyName: string;
       facultyImageUrl: string;
+      careerLogoUrl?: string;
     }
   ) => Promise<void>;
 }
 
-type UploadMode = 'file' | 'text' | 'template' | 'faculty';
+type UploadMode = 'file' | 'web' | 'text' | 'template' | 'faculty';
 
 export function PensumUploadModal({
   isOpen,
@@ -47,8 +55,9 @@ export function PensumUploadModal({
   onSaveCourses,
 }: PensumUploadModalProps) {
   const [mode, setMode] = useState<UploadMode>('file');
-  const [lastPensumMode, setLastPensumMode] = useState<'file' | 'text' | 'template'>('file');
+  const [lastPensumMode, setLastPensumMode] = useState<'file' | 'web' | 'text' | 'template'>('file');
   const [careerHint, setCareerHint] = useState(initialCareerName);
+  const [sourceUrl, setSourceUrl] = useState('');
   const [rawText, setRawText] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -98,8 +107,12 @@ export function PensumUploadModal({
         setSelectedFacultyImageUrl(rec.imageUrl);
       }
     } catch {
+      const visual = resolveCareerVisualIdentity(careerLabel, fallbackFacultyName);
       if (fallbackFacultyName && !selectedFacultyName) {
         setSelectedFacultyName(fallbackFacultyName);
+      }
+      if (!selectedFacultyImageUrl) {
+        setSelectedFacultyImageUrl(visual.logoUrl);
       }
     } finally {
       setMatchingFaculty(false);
@@ -123,11 +136,15 @@ export function PensumUploadModal({
     setError(null);
 
     if (mode === 'file' && !selectedFile) {
-      setError('Selecciona un archivo PDF, imagen, CSV o TXT de tu pensum.');
+      setError('Selecciona un archivo PDF, página HTML/Web (.html, .htm, .mhtml), imagen, CSV o TXT.');
+      return;
+    }
+    if (mode === 'web' && !sourceUrl.trim()) {
+      setError('Ingresa el enlace oficial (*.unah.edu.hn) del plan de estudios de tu facultad.');
       return;
     }
     if (mode === 'text' && rawText.trim().length < 10) {
-      setError('Pega el listado de asignaturas o texto del pensum para analizarlo.');
+      setError('Pega el listado de asignaturas, talleres y prácticas para analizarlo.');
       return;
     }
 
@@ -139,8 +156,12 @@ export function PensumUploadModal({
       if (mode === 'file' && selectedFile) {
         fileBase64 = await fileToBase64(selectedFile);
         mimeType = selectedFile.type || 'application/pdf';
-        if (selectedFile.name.toLowerCase().endsWith('.csv')) mimeType = 'text/csv';
-        if (selectedFile.name.toLowerCase().endsWith('.txt')) mimeType = 'text/plain';
+        const lower = selectedFile.name.toLowerCase();
+        if (lower.endsWith('.csv')) mimeType = 'text/csv';
+        if (lower.endsWith('.txt')) mimeType = 'text/plain';
+        if (lower.endsWith('.html') || lower.endsWith('.htm')) mimeType = 'text/html';
+        if (lower.endsWith('.mhtml') || lower.endsWith('.mht')) mimeType = 'message/rfc822';
+        if (lower.endsWith('.pdf')) mimeType = 'application/pdf';
       }
 
       const response = await fetch('/api/pensum/analyze', {
@@ -149,6 +170,7 @@ export function PensumUploadModal({
         body: JSON.stringify({
           fileBase64,
           mimeType,
+          sourceUrl: mode === 'web' ? sourceUrl.trim() : undefined,
           rawText: mode === 'text' ? rawText : undefined,
           careerHint: careerHint.trim() || undefined,
         }),
@@ -160,9 +182,16 @@ export function PensumUploadModal({
       }
 
       const resolvedCareer = data.careerName || careerHint || 'Carrera UNAH';
+      const resolvedFaculty = String(data.facultyName || '').trim();
       setDetectedCareer(resolvedCareer);
-      setPreviewCourses(data.courses || []);
-      void autoMatchFacultyForCareer(resolvedCareer);
+      const normalizedCourses: SampleCourseSeed[] = (data.courses || []).map(
+        (c: SampleCourseSeed) => ({
+          ...c,
+          courseType: inferCourseType(c.name, c.courseType),
+        })
+      );
+      setPreviewCourses(normalizedCourses);
+      void autoMatchFacultyForCareer(resolvedCareer, resolvedFaculty || undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ocurrió un error al procesar el pensum.');
     } finally {
@@ -190,6 +219,13 @@ export function PensumUploadModal({
     setPreviewCourses(next);
   };
 
+  const handleTypeOverride = (index: number, courseType: CourseType) => {
+    if (!previewCourses) return;
+    const next = [...previewCourses];
+    next[index] = { ...next[index], courseType };
+    setPreviewCourses(next);
+  };
+
   const handleRemoveFromPreview = (index: number) => {
     if (!previewCourses) return;
     setPreviewCourses(previewCourses.filter((_, i) => i !== index));
@@ -200,19 +236,16 @@ export function PensumUploadModal({
     setSaving(true);
     setError(null);
     try {
-      const hasFacultyData =
-        selectedFacultyName.trim().length > 0 || selectedFacultyImageUrl.trim().length > 0;
-      await onSaveCourses(
-        previewCourses,
+      const visual = resolveCareerVisualIdentity(
         detectedCareer,
-        replaceExisting,
-        hasFacultyData
-          ? {
-              facultyName: selectedFacultyName.trim(),
-              facultyImageUrl: selectedFacultyImageUrl.trim(),
-            }
-          : undefined
+        selectedFacultyName,
+        selectedFacultyImageUrl
       );
+      await onSaveCourses(previewCourses, detectedCareer, replaceExisting, {
+        facultyName: selectedFacultyName.trim() || visual.matchedLabel,
+        facultyImageUrl: selectedFacultyImageUrl.trim() || visual.logoUrl,
+        careerLogoUrl: visual.logoUrl,
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al guardar el pensum en la nube.');
@@ -232,29 +265,31 @@ export function PensumUploadModal({
   const easyCount = previewCourses?.filter((c) => c.difficulty === 'facil').length ?? 0;
   const mediumCount = previewCourses?.filter((c) => c.difficulty === 'media').length ?? 0;
   const hardCount = previewCourses?.filter((c) => c.difficulty === 'dificil').length ?? 0;
+  const specialCount =
+    previewCourses?.filter((c) => c.courseType && c.courseType !== 'asignatura').length ?? 0;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="pensum-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 id="pensum-modal-title" className="text-lg font-bold text-slate-900">
-              Subir e Identificar Pensum UNAH
+            <h2 id="pensum-modal-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Subir Plan de Estudio UNAH (PDF, Web o Texto)
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Extrae tus asignaturas, clasifica su dificultad y asocia tu facultad y logo oficial desde la UNAH.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Incluye asignaturas, talleres, prácticas y unipersonales · Detecta automáticamente tu facultad y logo de carrera.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Cerrar ventana"
-            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+            className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
           >
             <X className="w-5 h-5" />
           </button>
@@ -264,36 +299,48 @@ export function PensumUploadModal({
           {!previewCourses ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                   <button
                     type="button"
                     onClick={() => switchMode('file')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       mode === 'file'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Subir PDF o Imagen
+                    Subir PDF / Archivo Web
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('web')}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      mode === 'web'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    URL Facultad UNAH
                   </button>
                   <button
                     type="button"
                     onClick={() => switchMode('text')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       mode === 'text'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Pegar Listado de Clases
+                    Pegar Texto
                   </button>
                   <button
                     type="button"
                     onClick={() => switchMode('template')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       mode === 'template'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
                     Plantillas UNAH
@@ -301,14 +348,14 @@ export function PensumUploadModal({
                   <button
                     type="button"
                     onClick={() => switchMode('faculty')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       mode === 'faculty'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    Facultad y Logo UNAH
+                    <Building2 className="w-3.5 h-3.5" />
+                    Facultad y Logo
                   </button>
                 </div>
 
@@ -316,7 +363,7 @@ export function PensumUploadModal({
                   <button
                     type="button"
                     onClick={() => switchMode('faculty')}
-                    className="inline-flex items-center gap-2 text-xs text-slate-700 hover:text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 whitespace-nowrap"
                   >
                     <FacultyEmblem
                       imageUrl={selectedFacultyImageUrl}
@@ -325,51 +372,46 @@ export function PensumUploadModal({
                       iconClass="w-3 h-3"
                     />
                     <span className="max-w-[200px] truncate font-medium">
-                      {selectedFacultyName || 'Facultad seleccionada'}
+                      {selectedFacultyName || 'Facultad'}
                     </span>
                   </button>
                 )}
               </div>
 
               {mode === 'faculty' ? (
-                <div className="space-y-4">
-                  <div className="text-xs text-slate-600">
-                    Busca tu facultad en el Sistema de Registro y Portal de Facultades de la UNAH para obtener automáticamente su logo oficial antes de cargar tu pensum.
-                  </div>
-                  <UnahFacultySearchPanel
-                    careerHint={careerHint || detectedCareer}
-                    selectedFacultyName={selectedFacultyName}
-                    selectedFacultyImageUrl={selectedFacultyImageUrl}
-                    onSelectFaculty={(facName, facImgUrl) => {
-                      setSelectedFacultyName(facName);
-                      setSelectedFacultyImageUrl(facImgUrl);
-                      setManualFacultyPicked(true);
-                    }}
-                    actionButtonLabel="Continuar a Cargar Pensum"
-                    onActionAfterSelect={() => setMode(lastPensumMode)}
-                  />
-                </div>
+                <UnahFacultySearchPanel
+                  careerHint={careerHint || detectedCareer}
+                  selectedFacultyName={selectedFacultyName}
+                  selectedFacultyImageUrl={selectedFacultyImageUrl}
+                  onSelectFaculty={(facName, facImgUrl) => {
+                    setSelectedFacultyName(facName);
+                    setSelectedFacultyImageUrl(facImgUrl);
+                    setManualFacultyPicked(true);
+                  }}
+                  actionButtonLabel="Continuar al Pensum"
+                  onActionAfterSelect={() => setMode(lastPensumMode)}
+                />
               ) : mode === 'template' ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {SAMPLE_PENSUMS.map((tpl) => (
                     <div
                       key={tpl.id}
-                      className="border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-slate-300 transition-colors"
+                      className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-slate-300 dark:hover:border-slate-700"
                     >
                       <div className="space-y-1.5">
-                        <div className="flex items-center gap-2 text-xs text-slate-500">
-                          <BookMarked className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <BookMarked className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
                           <span>{tpl.faculty}</span>
                         </div>
-                        <h3 className="text-base font-bold text-slate-900">{tpl.careerName}</h3>
-                        <p className="text-xs text-slate-600 tabular-nums">
-                          {tpl.courses.length} asignaturas · {tpl.totalUv} UV incluidas · Requisitos y dificultad clasificados
+                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{tpl.careerName}</h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                          {tpl.courses.length} unidades (clases, talleres y prácticas) · {tpl.totalUv} UV
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleSelectTemplate(tpl.id)}
-                        className="w-full py-2 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+                        className="w-full py-2 px-4 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors"
                       >
                         Revisar y Cargar Plantilla
                       </button>
@@ -379,10 +421,7 @@ export function PensumUploadModal({
               ) : (
                 <form onSubmit={handleAnalyze} className="space-y-4">
                   <div>
-                    <label
-                      htmlFor="career-hint"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
+                    <label htmlFor="career-hint" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       Nombre de tu carrera (opcional)
                     </label>
                     <input
@@ -390,60 +429,66 @@ export function PensumUploadModal({
                       type="text"
                       value={careerHint}
                       onChange={(e) => setCareerHint(e.target.value)}
-                      placeholder="Ej. Ingeniería en Sistemas, Pedagogía, Derecho, Medicina..."
-                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                      placeholder="Ej. Ingeniería en Sistemas, Pedagogía, Música..."
+                      className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                     />
                   </div>
 
                   {mode === 'file' ? (
+                    <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-8 cursor-pointer bg-slate-50/70 dark:bg-slate-800/50">
+                      <Upload className="w-7 h-7 text-slate-500 dark:text-slate-400" />
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 text-center">
+                        {selectedFile ? selectedFile.name : 'Sube el PDF o página web (.html) del Plan de Estudio'}
+                      </span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400 text-center">
+                        {selectedFile
+                          ? `${(selectedFile.size / 1024).toFixed(0)} KB · Listo para extraer`
+                          : 'Soporta PDF, HTML/MHTML de Registro UNAH, PNG, JPG, CSV o TXT'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,.html,.htm,.mhtml,.mht,image/png,image/jpeg,image/webp,.csv,.txt"
+                        className="sr-only"
+                        onChange={(e) => {
+                          setSelectedFile(e.target.files?.[0] || null);
+                          setError(null);
+                        }}
+                      />
+                    </label>
+                  ) : mode === 'web' ? (
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Documento o captura del Pensum (PDF, JPG, PNG, CSV o TXT)
+                      <label htmlFor="pensum-source-url" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Enlace oficial del Plan de Estudio (página de tu Facultad o Registro UNAH)
                       </label>
-                      <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-slate-400 rounded-xl p-8 cursor-pointer bg-slate-50/70 transition-colors">
-                        <Upload className="w-7 h-7 text-slate-500" aria-hidden="true" />
-                        <span className="text-sm font-semibold text-slate-800 text-center">
-                          {selectedFile ? selectedFile.name : 'Haz clic para seleccionar tu pensum'}
-                        </span>
-                        <span className="text-xs text-slate-500 text-center">
-                          {selectedFile
-                            ? `${(selectedFile.size / 1024).toFixed(0)} KB · Listo para analizar`
-                            : 'Soporta plan de estudios en PDF, foto o captura de Registro UNAH'}
-                        </span>
-                        <input
-                          type="file"
-                          accept=".pdf,image/png,image/jpeg,image/webp,.csv,.txt"
-                          className="sr-only"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0] || null;
-                            setSelectedFile(f);
-                            setError(null);
-                          }}
-                        />
-                      </label>
+                      <input
+                        id="pensum-source-url"
+                        type="url"
+                        value={sourceUrl}
+                        onChange={(e) => setSourceUrl(e.target.value)}
+                        placeholder="https://ingenieria.unah.edu.hn/plan-de-estudios"
+                        className="w-full px-3.5 py-2.5 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                        required
+                      />
                     </div>
                   ) : (
                     <div>
-                      <label
-                        htmlFor="pensum-raw-text"
-                        className="block text-xs font-semibold text-slate-700 mb-1.5"
-                      >
-                        Pega el texto de tu plan de estudios o historial de clases
+                      <label htmlFor="pensum-raw-text" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Pega el texto completo de tu plan de estudios
                       </label>
                       <textarea
                         id="pensum-raw-text"
                         rows={8}
                         value={rawText}
                         onChange={(e) => setRawText(e.target.value)}
-                        placeholder={'Ejemplo:\nEG-011 Español General 4 UV\nMM-110 Matemática I 5 UV\nMM-201 Cálculo I 5 UV (Req: MM-110, MM-111)\nIS-310 Algoritmos y Estructuras de Datos 4 UV (Req: IS-210)'}
-                        className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                        placeholder={'Ejemplo:\nEG-011 Español General 4 UV\nTL-101 Taller de Diseño 3 UV\nPP-401 Práctica Profesional Supervisada 6 UV'}
+                        className="w-full px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                       />
                     </div>
                   )}
 
                   {error && (
-                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg text-xs text-rose-800 dark:text-rose-300">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>{error}</span>
                     </div>
                   )}
@@ -452,24 +497,24 @@ export function PensumUploadModal({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+                      className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
                     >
                       Cancelar
                     </button>
                     <button
                       type="submit"
                       disabled={analyzing}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors"
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg"
                     >
                       {analyzing ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          Analizando clases y dificultades...
+                          Extrayendo pensum y talleres...
                         </>
                       ) : (
                         <>
                           <FileText className="w-4 h-4" />
-                          Analizar Pensum
+                          Analizar Plan de Estudio
                         </>
                       )}
                     </button>
@@ -479,32 +524,39 @@ export function PensumUploadModal({
             </>
           ) : (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200 dark:border-slate-800">
                 <div className="min-w-[220px] flex-1">
-                  <label className="block text-xs text-slate-500">Carrera detectada</label>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400">Carrera detectada</label>
                   <input
                     type="text"
                     value={detectedCareer}
                     onChange={(e) => setDetectedCareer(e.target.value)}
-                    className="mt-0.5 w-full max-w-md text-base font-bold text-slate-900 bg-transparent border-b border-slate-300 focus:border-slate-900 focus:outline-none pb-0.5"
+                    className="mt-0.5 w-full max-w-md text-base font-bold text-slate-900 dark:text-slate-100 bg-transparent border-b border-slate-300 dark:border-slate-700 focus:outline-hidden pb-0.5"
                   />
                 </div>
 
-                <div className="flex items-center gap-4 text-xs tabular-nums">
-                  <span className="font-semibold text-slate-900">
-                    {previewCourses.length} clases
+                <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {previewCourses.length} unidades
                   </span>
-                  <span aria-hidden="true" className="text-slate-300">·</span>
-                  <span className="text-emerald-700 font-semibold">{easyCount} Fáciles</span>
-                  <span aria-hidden="true" className="text-slate-300">·</span>
-                  <span className="text-amber-700 font-semibold">{mediumCount} Medias</span>
-                  <span aria-hidden="true" className="text-slate-300">·</span>
-                  <span className="text-rose-700 font-semibold">{hardCount} Difíciles</span>
+                  {specialCount > 0 && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-600">·</span>
+                      <span className="text-sky-700 dark:text-sky-400 font-semibold">
+                        {specialCount} talleres/prácticas/unip.
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{easyCount} Fáciles</span>
+                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                  <span className="text-amber-700 dark:text-amber-400 font-semibold">{mediumCount} Medias</span>
+                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                  <span className="text-rose-700 dark:text-rose-400 font-semibold">{hardCount} Difíciles</span>
                 </div>
               </div>
 
-              {/* Faculty & Official UNAH Logo Bar inside Preview */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <FacultyEmblem
@@ -515,28 +567,28 @@ export function PensumUploadModal({
                       iconClass="w-5 h-5"
                     />
                     <div className="min-w-0">
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {matchingFaculty
-                          ? 'Buscando facultad y logo en UNAH...'
-                          : 'Facultad y logo oficial (UNAH)'}
+                          ? 'Detectando facultad y logo de carrera UNAH...'
+                          : 'Facultad y logo oficial de carrera'}
                       </p>
-                      <p className="text-xs font-bold text-slate-900 truncate">
-                        {selectedFacultyName || 'Sin facultad asignada'}
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {selectedFacultyName || 'Asignación automática según carrera'}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowFacultySearchInPreview((v) => !v)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                   >
                     <Search className="w-3.5 h-3.5" />
-                    {showFacultySearchInPreview ? 'Ocultar buscador UNAH' : 'Buscar Facultad y Logo UNAH'}
+                    {showFacultySearchInPreview ? 'Ocultar buscador' : 'Cambiar Facultad'}
                   </button>
                 </div>
 
                 {showFacultySearchInPreview && (
-                  <div className="pt-2 border-t border-slate-200">
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
                     <UnahFacultySearchPanel
                       careerHint={detectedCareer}
                       selectedFacultyName={selectedFacultyName}
@@ -552,69 +604,77 @@ export function PensumUploadModal({
               </div>
 
               {hasExistingCourses && (
-                <label className="flex items-center gap-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 cursor-pointer">
+                <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={replaceExisting}
                     onChange={(e) => setReplaceExisting(e.target.checked)}
-                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    className="rounded border-slate-300 dark:border-slate-600 text-slate-900"
                   />
                   <span>
-                    Reemplazar mi pensum actual por completo (si se deja sin marcar, se combinarán las clases manteniendo tus notas ya registradas).
+                    Reemplazar mi pensum actual por completo (si se deja sin marcar, se combinan manteniendo tus notas oficiales).
                   </span>
                 </label>
               )}
 
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <div className="max-h-[38vh] overflow-y-auto">
                   <table className="w-full text-left border-collapse">
-                    <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <thead className="bg-slate-50 dark:bg-slate-800 sticky top-0 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300">
                       <tr>
                         <th className="py-2.5 px-3">Código</th>
-                        <th className="py-2.5 px-3">Asignatura</th>
+                        <th className="py-2.5 px-3">Unidad Curricular</th>
+                        <th className="py-2.5 px-3">Tipo</th>
                         <th className="py-2.5 px-3 text-right">UV</th>
-                        <th className="py-2.5 px-3">Clasificación Detectada</th>
+                        <th className="py-2.5 px-3">Dificultad</th>
                         <th className="py-2.5 px-3">Ajustar</th>
                         <th className="py-2.5 px-3 text-right">Quitar</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {previewCourses.map((course, idx) => (
-                        <tr key={`${course.code}-${idx}`} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                        <tr key={`${course.code}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                             {course.code}
                           </td>
                           <td className="py-2.5 px-3">
-                            <div className="font-medium text-slate-900">{course.name}</div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              {course.difficultyReason}
-                              {course.prerequisites.length > 0 && (
-                                <span className="ml-1.5 font-mono text-slate-600">
-                                  · Req: {course.prerequisites.join(', ')}
-                                </span>
-                              )}
-                            </div>
+                            <div className="font-medium text-slate-900 dark:text-slate-100">{course.name}</div>
+                            {course.prerequisites.length > 0 && (
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                                Req: {course.prerequisites.join(', ')}
+                              </div>
+                            )}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                          <td className="py-2.5 px-3">
+                            <select
+                              value={course.courseType || 'asignatura'}
+                              onChange={(e) => handleTypeOverride(idx, e.target.value as CourseType)}
+                              aria-label={`Tipo de ${course.code}`}
+                              className="px-2 py-1 text-[11px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded"
+                            >
+                              <option value="asignatura">{getCourseTypeLabel('asignatura')}</option>
+                              <option value="taller">{getCourseTypeLabel('taller')}</option>
+                              <option value="practica">{getCourseTypeLabel('practica')}</option>
+                              <option value="unipersonal">{getCourseTypeLabel('unipersonal')}</option>
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                             {course.uv}
                           </td>
                           <td className="py-2.5 px-3">
-                            <DifficultyText
-                              difficulty={course.difficulty}
-                              score={course.difficultyScore}
-                            />
+                            <DifficultyText difficulty={course.difficulty} score={course.difficultyScore} />
                           </td>
                           <td className="py-2.5 px-3">
-                            <div className="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md">
+                            <div className="inline-flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-md">
                               {(['facil', 'media', 'dificil'] as const).map((lvl) => (
                                 <button
                                   key={lvl}
                                   type="button"
                                   onClick={() => handleDifficultyOverride(idx, lvl)}
-                                  className={`px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                                  className={`px-2 py-1 text-[11px] font-medium rounded ${
                                     course.difficulty === lvl
-                                      ? 'bg-white text-slate-900 shadow-xs'
-                                      : 'text-slate-600 hover:text-slate-900'
+                                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                                      : 'text-slate-600 dark:text-slate-400'
                                   }`}
                                 >
                                   {lvl === 'facil' ? 'Fácil' : lvl === 'dificil' ? 'Difícil' : 'Media'}
@@ -640,8 +700,8 @@ export function PensumUploadModal({
               </div>
 
               {error && (
-                <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg text-xs text-rose-800 dark:text-rose-300">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
@@ -650,7 +710,7 @@ export function PensumUploadModal({
                 <button
                   type="button"
                   onClick={resetPreview}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
                 >
                   Volver atrás
                 </button>
@@ -658,19 +718,10 @@ export function PensumUploadModal({
                   type="button"
                   disabled={saving || previewCourses.length === 0}
                   onClick={handleConfirmSave}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg"
                 >
-                  {saving ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Guardando pensum...
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4" />
-                      Guardar {previewCourses.length} Clases en Mi Pensum
-                    </>
-                  )}
+                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                  Guardar {previewCourses.length} Unidades en Mi Pensum
                 </button>
               </div>
             </div>

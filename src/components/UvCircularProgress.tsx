@@ -38,10 +38,9 @@ export function UvCircularProgress({
   return (
     <section
       aria-label="Progreso circular de Unidades Valorativas"
-      className="bg-white border border-slate-200 rounded-xl p-6"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6"
     >
       <div className="flex flex-col md:flex-row md:items-center gap-8">
-        {/* Circular Progress Ring */}
         <div className="flex items-center gap-6 shrink-0">
           <div
             className="relative inline-flex items-center justify-center"
@@ -62,8 +61,8 @@ export function UvCircularProgress({
                 cy={size / 2}
                 r={radius}
                 fill="none"
-                stroke="#f1f5f9"
                 strokeWidth={strokeWidth}
+                className="stroke-slate-100 dark:stroke-slate-800"
               />
               <circle
                 cx={size / 2}
@@ -79,55 +78,54 @@ export function UvCircularProgress({
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-              <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 leading-none">
+              <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 leading-none">
                 {percent.toFixed(1)}%
               </span>
-              <span className="text-[11px] font-medium text-slate-500 mt-1.5 font-mono tabular-nums">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-1.5 font-mono tabular-nums">
                 {safeApproved} / {safeTotal} UV
               </span>
             </div>
           </div>
         </div>
 
-        {/* Quantitative Breakdown */}
         <div className="flex-1 min-w-0 space-y-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 Progreso de Unidades Valorativas (UV)
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {careerName || 'Pensum UNAH'} · Avance acumulado respecto al total de créditos registrados
               </p>
             </div>
-            <span className="text-xs font-semibold font-mono tabular-nums text-slate-700">
+            <span className="text-xs font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-300">
               {remainingUv} UV restantes
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
             <div>
-              <p className="text-[11px] font-medium text-slate-500">UV Aprobadas</p>
-              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">UV Aprobadas</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {safeApproved}
-                <span className="text-xs font-normal text-slate-400"> / {safeTotal}</span>
+                <span className="text-xs font-normal text-slate-400 dark:text-slate-500"> / {safeTotal}</span>
               </p>
             </div>
             <div>
-              <p className="text-[11px] font-medium text-emerald-700">UV en Fáciles</p>
-              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">UV en Fáciles</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {easyUvApproved}
               </p>
             </div>
             <div>
-              <p className="text-[11px] font-medium text-amber-700">UV en Medias</p>
-              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">UV en Medias</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {mediumUvApproved}
               </p>
             </div>
             <div>
-              <p className="text-[11px] font-medium text-rose-700">UV en Difíciles</p>
-              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-rose-700 dark:text-rose-400">UV en Difíciles</p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {hardUvApproved}
               </p>
             </div>

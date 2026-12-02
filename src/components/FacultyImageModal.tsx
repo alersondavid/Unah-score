@@ -3,16 +3,21 @@ import {
   AlertCircle,
   Building2,
   Check,
+  IdCard,
   ImagePlus,
   Link2,
   Loader2,
+  QrCode,
+  RefreshCw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { resolveCareerVisualIdentity } from '../data/careerLogos';
+import type { UserProfile } from '../types/academic';
+import { compressImageFileToDataUrl } from '../utils/imageCompression';
 import { FacultyEmblem } from './FacultyEmblem';
 import { UnahFacultySearchPanel } from './UnahFacultySearchPanel';
-import type { UserProfile } from '../types/academic';
 
 const UNAH_FACULTIES = [
   'Facultad de Ingeniería',
@@ -29,84 +34,69 @@ const UNAH_FACULTIES = [
 
 interface FacultyImageModalProps {
   isOpen: boolean;
+  initialTab?: 'unah' | 'file' | 'url' | 'carnet';
   profile: UserProfile | null;
   onClose: () => void;
   onSave: (input: {
     careerName: string;
     facultyName: string;
     facultyImageUrl: string;
+    careerLogoUrl?: string;
+    carnetImageUrl?: string;
   }) => Promise<void>;
-}
-
-async function compressImageFileToDataUrl(file: File): Promise<string> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error('No se pudo cargar la imagen seleccionada.'));
-      image.src = objectUrl;
-    });
-
-    const maxSize = 256;
-    const scale = Math.min(1, maxSize / Math.max(img.width || maxSize, img.height || maxSize));
-    const targetW = Math.max(1, Math.round((img.width || maxSize) * scale));
-    const targetH = Math.max(1, Math.round((img.height || maxSize) * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('No se pudo procesar la imagen en el navegador.');
-    }
-
-    // White background ensures transparent PNG/SVG logos render cleanly
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-
-    let dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    if (dataUrl.length > 65000) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.65);
-    }
-    if (dataUrl.length > 68000) {
-      throw new Error('La imagen sigue siendo demasiado pesada. Intenta con una imagen más pequeña.');
-    }
-    return dataUrl;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+  onAutoSyncCarnet?: () => Promise<{ found: boolean; message: string }>;
+  onOpenUnahLink?: () => void;
+  onOpenQrAccess?: () => void;
 }
 
 export function FacultyImageModal({
   isOpen,
+  initialTab = 'unah',
   profile,
   onClose,
   onSave,
+  onAutoSyncCarnet,
+  onOpenUnahLink,
+  onOpenQrAccess,
 }: FacultyImageModalProps) {
   const [careerName, setCareerName] = useState(profile?.careerName || '');
   const [facultyName, setFacultyName] = useState(profile?.facultyName || '');
   const [facultyImageUrl, setFacultyImageUrl] = useState(profile?.facultyImageUrl || '');
-  const [imageSourceMode, setImageSourceMode] = useState<'unah' | 'file' | 'url'>('unah');
+  const [carnetImageUrl, setCarnetImageUrl] = useState(profile?.carnetImageUrl || '');
+  const [imageSourceMode, setImageSourceMode] = useState<'unah' | 'file' | 'url' | 'carnet'>(initialTab);
   const [urlInput, setUrlInput] = useState(
     profile?.facultyImageUrl?.startsWith('https://') ? profile.facultyImageUrl : ''
   );
+  const [carnetUrlInput, setCarnetUrlInput] = useState(
+    profile?.carnetImageUrl?.startsWith('https://') ? profile.carnetImageUrl : ''
+  );
   const [processingImage, setProcessingImage] = useState(false);
+  const [syncingCarnet, setSyncingCarnet] = useState(false);
+  const [carnetStatusNote, setCarnetStatusNote] = useState<{ found: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, target: 'faculty' | 'carnet') => {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
+    setCarnetStatusNote(null);
     setProcessingImage(true);
     try {
-      const compressed = await compressImageFileToDataUrl(file);
-      setFacultyImageUrl(compressed);
-      setUrlInput('');
+      const compressed = await compressImageFileToDataUrl(file, target === 'carnet' ? 640 : 256);
+      if (target === 'carnet') {
+        setCarnetImageUrl(compressed);
+        setCarnetUrlInput('');
+        setCarnetStatusNote({
+          found: true,
+          text: 'Imagen de credencial cargada. Haz clic en "Guardar Facultad y Credencial" para aplicarla.',
+        });
+      } else {
+        setFacultyImageUrl(compressed);
+        setUrlInput('');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al procesar la imagen.');
     } finally {
@@ -123,10 +113,41 @@ export function FacultyImageModal({
       setFacultyImageUrl('');
       return;
     }
-    if (!/^https:\/\/.+/i.test(trimmed)) {
+    if (!/^https:\/\/.+/i.test(trimmed)) return;
+    setFacultyImageUrl(trimmed);
+  };
+
+  const handleApplyCarnetUrl = (nextUrl: string) => {
+    setCarnetUrlInput(nextUrl);
+    setError(null);
+    setCarnetStatusNote(null);
+    const trimmed = nextUrl.trim();
+    if (!trimmed) {
+      if (carnetImageUrl.startsWith('https://')) {
+        setCarnetImageUrl('');
+      }
       return;
     }
-    setFacultyImageUrl(trimmed);
+    if (!/^https:\/\/.+/i.test(trimmed)) return;
+    setCarnetImageUrl(trimmed);
+  };
+
+  const handleAutoSyncCarnetClick = async () => {
+    if (!onAutoSyncCarnet) return;
+    setError(null);
+    setCarnetStatusNote(null);
+    setSyncingCarnet(true);
+    try {
+      const res = await onAutoSyncCarnet();
+      setCarnetStatusNote({ found: res.found, text: res.message });
+    } catch (err) {
+      setCarnetStatusNote({
+        found: false,
+        text: err instanceof Error ? err.message : 'No se pudo obtener el carnet automáticamente.',
+      });
+    } finally {
+      setSyncingCarnet(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -134,14 +155,20 @@ export function FacultyImageModal({
     setError(null);
 
     if (imageSourceMode === 'url' && urlInput.trim() && !/^https:\/\/.+/i.test(urlInput.trim())) {
-      setError('El enlace de imagen debe comenzar con https://');
+      setError('El enlace de imagen de facultad debe comenzar con https://');
       return;
     }
 
-    if (facultyImageUrl.length > 70000) {
-      setError('La imagen excede el tamaño máximo permitido.');
+    if (
+      imageSourceMode === 'carnet' &&
+      carnetUrlInput.trim() &&
+      !/^https:\/\/.+/i.test(carnetUrlInput.trim())
+    ) {
+      setError('El enlace de imagen del carnet debe comenzar con https://');
       return;
     }
+
+    const visual = resolveCareerVisualIdentity(careerName, facultyName, facultyImageUrl);
 
     setSaving(true);
     try {
@@ -149,10 +176,12 @@ export function FacultyImageModal({
         careerName: careerName.trim() || 'Carrera UNAH',
         facultyName: facultyName.trim(),
         facultyImageUrl: facultyImageUrl.trim(),
+        careerLogoUrl: visual.logoUrl,
+        carnetImageUrl: carnetImageUrl.trim(),
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo guardar la imagen de la facultad.');
+      setError(err instanceof Error ? err.message : 'No se pudo guardar la información académica.');
     } finally {
       setSaving(false);
     }
@@ -160,34 +189,33 @@ export function FacultyImageModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="faculty-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 id="faculty-modal-title" className="text-lg font-bold text-slate-900">
-              Carrera e Imagen de la Facultad
+            <h2 id="faculty-modal-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Carrera, Facultad y Carnet Universitario
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Personaliza tu perfil académico buscando el logo oficial en UNAH o subiendo una imagen propia.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Asocia el escudo de tu facultad, logo de carrera y tu credencial estudiantil de Registro UNAH.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Cerrar"
-            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+            className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-5 flex-1">
-          {/* Live Preview Strip */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-4">
+          <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-4 flex items-center justify-between gap-4">
             <div className="flex items-center gap-4 min-w-0">
               <FacultyEmblem
                 imageUrl={facultyImageUrl}
@@ -197,11 +225,11 @@ export function FacultyImageModal({
                 iconClass="w-7 h-7"
               />
               <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                   {careerName.trim() || 'Tu Carrera UNAH'}
                 </p>
-                <p className="text-xs text-slate-500 truncate mt-0.5">
-                  {facultyName.trim() || 'Selecciona o busca el nombre de tu facultad'}
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {facultyName.trim() || 'Selecciona el nombre de tu facultad'}
                 </p>
               </div>
             </div>
@@ -213,20 +241,17 @@ export function FacultyImageModal({
                   setFacultyImageUrl('');
                   setUrlInput('');
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 border border-rose-200 rounded-lg shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Quitar imagen
+                Quitar logo
               </button>
             )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label
-                htmlFor="faculty-career-input"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
+              <label htmlFor="faculty-career-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Carrera Universitaria
               </label>
               <input
@@ -236,15 +261,12 @@ export function FacultyImageModal({
                 value={careerName}
                 onChange={(e) => setCareerName(e.target.value)}
                 placeholder="Ej. Ingeniería en Sistemas"
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="faculty-name-input"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
+              <label htmlFor="faculty-name-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Facultad de la Carrera
               </label>
               <input
@@ -254,15 +276,14 @@ export function FacultyImageModal({
                 value={facultyName}
                 onChange={(e) => setFacultyName(e.target.value)}
                 placeholder="Ej. Facultad de Ingeniería"
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
               />
             </div>
           </div>
 
-          {/* Quick UNAH Faculty Selector */}
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-700">
-              Facultades UNAH (selección rápida)
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Facultades UNAH
             </p>
             <div className="flex flex-wrap gap-1.5">
               {UNAH_FACULTIES.map((fac) => {
@@ -274,8 +295,8 @@ export function FacultyImageModal({
                     onClick={() => setFacultyName(fac)}
                     className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
                       active
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                        ? 'bg-slate-900 dark:bg-sky-600 text-white border-slate-900 dark:border-sky-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
                     }`}
                   >
                     {fac.replace('Facultad de ', '')}
@@ -285,53 +306,55 @@ export function FacultyImageModal({
             </div>
           </div>
 
-          {/* Image Source Tabs */}
           <div className="space-y-3 pt-1">
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
               <button
                 type="button"
-                onClick={() => {
-                  setImageSourceMode('unah');
-                  setError(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                onClick={() => setImageSourceMode('unah')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                   imageSourceMode === 'unah'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <Building2 className="w-3.5 h-3.5" />
-                Buscar en Registro UNAH
+                Portal UNAH
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setImageSourceMode('file');
-                  setError(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                onClick={() => setImageSourceMode('file')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                   imageSourceMode === 'file'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <ImagePlus className="w-3.5 h-3.5" />
-                Subir Imagen
+                Logo Propio
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setImageSourceMode('url');
-                  setError(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                onClick={() => setImageSourceMode('url')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                   imageSourceMode === 'url'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <Link2 className="w-3.5 h-3.5" />
-                Pegar URL
+                URL Logo
+              </button>
+              <button
+                type="button"
+                onClick={() => setImageSourceMode('carnet')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                  imageSourceMode === 'carnet'
+                    ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <IdCard className="w-3.5 h-3.5" />
+                Credencial / Carnet
               </button>
             </div>
 
@@ -347,73 +370,202 @@ export function FacultyImageModal({
                 }}
               />
             ) : imageSourceMode === 'file' ? (
-              <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-slate-400 rounded-xl p-6 cursor-pointer bg-slate-50/70">
+              <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-6 cursor-pointer bg-slate-50/70 dark:bg-slate-800/50">
                 {processingImage ? (
-                  <Loader2 className="w-6 h-6 animate-spin text-slate-600" />
+                  <Loader2 className="w-6 h-6 animate-spin text-slate-600 dark:text-slate-300" />
                 ) : (
-                  <Upload className="w-6 h-6 text-slate-500" aria-hidden="true" />
+                  <Upload className="w-6 h-6 text-slate-500 dark:text-slate-400" />
                 )}
-                <span className="text-xs font-semibold text-slate-800">
-                  {processingImage
-                    ? 'Optimizando imagen de facultad...'
-                    : 'Haz clic para subir el logo o imagen de tu facultad'}
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  PNG, JPG, WEBP o SVG · Se ajusta y optimiza automáticamente
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Subir escudo o logo de facultad / carrera
                 </span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/svg+xml"
                   className="sr-only"
-                  onChange={handleFileChange}
+                  onChange={(e) => void handleFileChange(e, 'faculty')}
                 />
               </label>
+            ) : imageSourceMode === 'carnet' ? (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row items-start gap-4 bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-xl p-4">
+                  <div className="flex flex-col items-center gap-2 shrink-0 w-full sm:w-60">
+                    {carnetImageUrl ? (
+                      <img
+                        src={carnetImageUrl}
+                        alt="Carnet universitario"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-56 sm:h-64 object-contain rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 p-1.5"
+                      />
+                    ) : (
+                      <div className="w-full h-56 sm:h-64 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-col items-center justify-center text-slate-400 gap-2">
+                        <IdCard className="w-12 h-12" />
+                        <span className="text-xs">Vista de Credencial</span>
+                      </div>
+                    )}
+                    {carnetImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCarnetImageUrl('');
+                          setCarnetUrlInput('');
+                          setCarnetStatusNote(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-md"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-3 w-full">
+                    {/* Option 1: Automatic UNAH / QR */}
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            Opción 1 · Automática (Registro / QR UNAH)
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Obtiene tu fotografía estudiantil directamente desde tu cuenta UNAH vinculada o tu QR de matrícula.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {onOpenQrAccess && (
+                            <button
+                              type="button"
+                              onClick={onOpenQrAccess}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              Código QR UNAH
+                            </button>
+                          )}
+                          {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
+                            <button
+                              type="button"
+                              disabled={syncingCarnet}
+                              onClick={() => void handleAutoSyncCarnetClick()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 rounded-lg"
+                            >
+                              {syncingCarnet ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              )}
+                              Obtener automático
+                            </button>
+                          ) : onOpenUnahLink ? (
+                            <button
+                              type="button"
+                              onClick={onOpenUnahLink}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                              Vincular UNAH
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Option 2: Manual Image Upload or URL */}
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3 space-y-2.5">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                          Opción 2 · Integración Manual de Credencial
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Sube la foto o captura de tu carnet universitario desde tu dispositivo o pega un enlace HTTPS.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
+                          {processingImage ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          {carnetImageUrl ? 'Cargar nueva imagen manual' : 'Cargar imagen de carnet (PNG / JPG / WebP)'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="sr-only"
+                            onChange={(e) => void handleFileChange(e, 'carnet')}
+                          />
+                        </label>
+                      </div>
+
+                      <div>
+                        <label htmlFor="carnet-url-input" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          O ingresa un enlace HTTPS de tu credencial (opcional)
+                        </label>
+                        <input
+                          id="carnet-url-input"
+                          type="url"
+                          value={carnetUrlInput}
+                          onChange={(e) => handleApplyCarnetUrl(e.target.value)}
+                          placeholder="https://..."
+                          className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    {carnetStatusNote && (
+                      <p
+                        className={`text-xs leading-snug ${
+                          carnetStatusNote.found
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {carnetStatusNote.text}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
             ) : (
               <div>
-                <label
-                  htmlFor="faculty-url-input"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  Enlace directo de la imagen (HTTPS)
+                <label htmlFor="faculty-url-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Enlace directo de imagen (HTTPS)
                 </label>
                 <input
                   id="faculty-url-input"
                   type="url"
                   value={urlInput}
                   onChange={(e) => handleApplyUrl(e.target.value)}
-                  placeholder="https://ejemplo.unah.edu.hn/escudo-facultad.png"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  placeholder="https://www.unah.edu.hn/..."
+                  className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                 />
               </div>
             )}
           </div>
 
           {error && (
-            <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg text-xs text-rose-800 dark:text-rose-300">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg"
+              className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={saving || processingImage}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg"
             >
-              {saving ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Check className="w-4 h-4" />
-              )}
-              Guardar Imagen y Facultad
+              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+              Guardar Facultad y Credencial
             </button>
           </div>
         </form>

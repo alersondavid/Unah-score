@@ -3,8 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/jpeg" href="/assets/aistudio/images__2__4b65ea4b.jpg" />
-    <link rel="apple-touch-icon" href="/assets/aistudio/images__2__4b65ea4b.jpg" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="UNAH Score" />
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>UNAH Score — Registro de Notas y Planificador de Pensum</title>
     <meta name="description" content="Registro de notas aprobadas, análisis inteligente de pensum y planificador de períodos académicos para estudiantes de la UNAH." />
     <meta property="og:title" content="UNAH Score — Registro de Notas y Planificador de Pensum" />
@@ -25,12 +30,40 @@
         } catch (e) {}
       })();
     </script>
+    <style>
+      @keyframes pre-unah-slide {
+        0% { transform: translateX(-65%) scaleX(0.45); }
+        50% { transform: translateX(35%) scaleX(0.85); }
+        100% { transform: translateX(145%) scaleX(0.45); }
+      }
+      .pre-unah-bar {
+        animation: pre-unah-slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+    </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   </head>
   <body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased selection:bg-amber-200 selection:text-slate-900 dark:selection:bg-amber-500/30 dark:selection:text-amber-100">
-    <div id="root"></div>
+    <div id="root">
+      <div class="min-h-screen flex flex-col items-center justify-center px-6 py-10 bg-slate-50 dark:bg-slate-950">
+        <div class="w-40 h-40 rounded-[2rem] overflow-hidden bg-white shadow-xl shadow-slate-900/15 ring-4 ring-amber-400/70 p-2 flex items-center justify-center">
+          <img
+            src="/assets/aistudio/images__2__4b65ea4b.jpg"
+            alt="UNAH Pumas"
+            class="w-full h-full object-contain rounded-[1.5rem]"
+          />
+        </div>
+        <div class="mt-6 w-56 max-w-full">
+          <div class="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden shadow-inner">
+            <div class="h-full w-1/2 rounded-full bg-gradient-to-r from-[#0F2744] via-amber-400 to-[#0F2744] pre-unah-bar"></div>
+          </div>
+          <p class="mt-3 text-center text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
+            Cargando UNAH Score...
+          </p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

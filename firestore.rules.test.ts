@@ -93,4 +93,27 @@ export const dirtyDozenCases = [
     operation: 'list',
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: '13. Cross-user university account claim hijack on /unahAccounts',
+    auth: { uid: 'u2', token: { email_verified: true } },
+    path: '/unahAccounts/hash20211001234',
+    operation: 'update',
+    payload: { ownerUid: 'u2' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '14. Unauthorized list scraping on /unahAccounts',
+    auth: { uid: 'u1', token: { email_verified: true } },
+    path: '/unahAccounts',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '15. Art. 140 VOAE hours overflow (> 200)',
+    auth: { uid: 'u1', token: { email_verified: true } },
+    path: '/users/u1',
+    operation: 'update',
+    payload: { art140Hours: { cientifico: 999, cultural: 0, deportivo: 0, social: 0 } },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

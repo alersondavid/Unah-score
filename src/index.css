@@ -28,3 +28,19 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes unah-loading-bar {
+  0% {
+    transform: translateX(-65%) scaleX(0.45);
+  }
+  50% {
+    transform: translateX(35%) scaleX(0.85);
+  }
+  100% {
+    transform: translateX(145%) scaleX(0.45);
+  }
+}
+
+.animate-unah-loading-bar {
+  animation: unah-loading-bar 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

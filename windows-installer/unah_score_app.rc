@@ -1,0 +1,34 @@
+#include <windows.h>
+
+1 ICON "unah-score.ico"
+1 24 "app.manifest"
+101 RCDATA "unah-score.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "0C0A04B0"
+    BEGIN
+      VALUE "CompanyName", "UNAH Score"
+      VALUE "FileDescription", "Instalador Local UNAH Score (Windows 10 / 11)"
+      VALUE "FileVersion", "1.0.0.0"
+      VALUE "InternalName", "UNAHScore.exe"
+      VALUE "LegalCopyright", "UNAH Score"
+      VALUE "OriginalFilename", "UNAH-Score-Setup-Windows-10-11.exe"
+      VALUE "ProductName", "UNAH Score"
+      VALUE "ProductVersion", "1.0.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0C0A, 1200
+  END
+END

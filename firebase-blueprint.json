@@ -36,11 +36,71 @@
           "maxLength": 70000,
           "description": "URL o imagen comprimida (Data URL) del escudo o imagen de la facultad."
         },
+        "careerLogoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 70000,
+          "description": "URL o imagen del logo específico de la carrera dentro de la facultad."
+        },
+        "carnetImageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 70000,
+          "description": "Imagen de la credencial o carnet estudiantil obtenida de Registro UNAH."
+        },
+        "studentAccountNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Número de cuenta estudiantil UNAH vinculado."
+        },
+        "unahLinked": {
+          "type": "boolean",
+          "description": "Indica si la cuenta de Registro UNAH y Campus Virtual está vinculada."
+        },
+        "unahLastSyncAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Fecha ISO de la última sincronización automática con UNAH."
+        },
         "qrProfileUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 2048,
           "description": "Dirección URL del código QR del perfil o Forma 03 UNAH del estudiante."
+        },
+        "trayectoriaAvatarMode": {
+          "type": "string",
+          "enum": ["carnet", "custom", "faculty"],
+          "description": "Imagen que avanza por las estaciones de Trayectoria: carnet universitario (por defecto), foto de usuario o logo de facultad."
+        },
+        "trayectoriaAvatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 70000,
+          "description": "URL o imagen comprimida (Data URL) personalizada del usuario para la trayectoria."
+        },
+        "art140Hours": {
+          "type": "object",
+          "description": "Horas acumuladas del Artículo 140 (VOAE) por área oficial UNAH.",
+          "properties": {
+            "cientifico": { "type": "integer" },
+            "cultural": { "type": "integer" },
+            "deportivo": { "type": "integer" },
+            "social": { "type": "integer" }
+          },
+          "required": ["cientifico", "cultural", "deportivo", "social"]
+        },
+        "art140LastSyncAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Fecha ISO de la última actualización o vinculación con VOAE."
+        },
+        "voaeLinked": {
+          "type": "boolean",
+          "description": "Indica si las horas del Artículo 140 están vinculadas para sincronización automática."
         },
         "createdAt": {
           "type": "string",
@@ -57,7 +117,7 @@
     },
     "CourseRecord": {
       "title": "CourseRecord",
-      "description": "Asignatura del pensum del estudiante con su dificultad y registro de nota aprobada.",
+      "description": "Asignatura, taller, práctica o actividad unipersonal del pensum con su dificultad y registro oficial.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -82,6 +142,11 @@
         "uv": {
           "type": "integer",
           "description": "Unidades Valorativas (1 a 12)."
+        },
+        "courseType": {
+          "type": "string",
+          "enum": ["asignatura", "taller", "practica", "unipersonal"],
+          "description": "Tipo curricular: asignatura, taller, práctica o unipersonal."
         },
         "difficulty": {
           "type": "string",
@@ -119,6 +184,12 @@
           "minLength": 0,
           "maxLength": 48,
           "description": "Período académico en que fue aprobada (ej. 2025 - II PAC)."
+        },
+        "campusSummary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 280,
+          "description": "Resumen de actividades, sección o progreso consultado en Campus Virtual UNAH."
         },
         "createdAt": {
           "type": "string",
@@ -213,6 +284,26 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UnahAccountClaim": {
+      "title": "UnahAccountClaim",
+      "description": "Registro único que vincula una cuenta universitaria UNAH (identificada por hash SHA-256) con su propia cuenta de Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID de Firebase Auth propietario exclusivo de esta cuenta universitaria."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de registro del vínculo exclusivo."
+        }
+      },
+      "required": ["ownerUid", "createdAt"]
     }
   },
   "firestore": {
@@ -233,6 +324,12 @@
         "$ref": "#/entities/StudyPlanPeriod"
       },
       "description": "Períodos académicos planificados por el estudiante."
+    },
+    "/unahAccounts/{accountHash}": {
+      "schema": {
+        "$ref": "#/entities/UnahAccountClaim"
+      },
+      "description": "Índice de unicidad por hash SHA-256 para garantizar que cada cuenta universitaria tenga su propia cuenta de Firestore."
     }
   }
 }

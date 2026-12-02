@@ -1,0 +1,17 @@
+{
+  "name": "unah-score-desktop-installer",
+  "version": "1.0.0",
+  "description": "Instalador local .exe para Windows 10 y Windows 11 con asistente gráfico y actualizaciones automáticas para UNAH Score",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --config electron-builder.yml"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  }
+}

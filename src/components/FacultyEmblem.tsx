@@ -49,14 +49,14 @@ export function FacultyEmblem({
             setLoadFailed(true);
           }
         }}
-        className={`${sizeClass} object-cover border border-slate-200 bg-white shrink-0`}
+        className={`${sizeClass} object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0`}
       />
     );
   }
 
   return (
     <div
-      className={`${sizeClass} bg-slate-100 border border-slate-200 text-slate-600 flex items-center justify-center shrink-0`}
+      className={`${sizeClass} bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0`}
       aria-hidden="true"
     >
       <GraduationCap className={iconClass} />

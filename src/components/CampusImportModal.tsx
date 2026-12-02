@@ -1,23 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
   Check,
   CheckCircle2,
   ClipboardPaste,
-  Edit3,
   ExternalLink,
   FileSpreadsheet,
+  Link2,
   Loader2,
-  Plus,
   RefreshCw,
+  ShieldCheck,
   Upload,
   WifiOff,
   X,
 } from 'lucide-react';
 import { DifficultyText } from './DifficultyText';
 import type { ImportGradesSummary } from '../services/firestoreService';
-import type { CourseRecord, DifficultyLevel } from '../types/academic';
+import type { CourseRecord, CourseType, DifficultyLevel } from '../types/academic';
 
 export const CAMPUS_VIRTUAL_GRADES_URL =
   'https://campusvirtualtrimestral.unah.edu.hn/grade/report/overview/index.php';
@@ -32,6 +31,7 @@ export interface ParsedCampusGrade {
   uv: number;
   period: string;
   observation: string;
+  courseType?: CourseType;
   difficulty: DifficultyLevel;
   difficultyScore: number;
   difficultyReason: string;
@@ -44,6 +44,7 @@ export interface GradeImportItem {
   name: string;
   grade: number;
   uv: number;
+  courseType?: CourseType;
   period?: string;
   difficulty: DifficultyLevel;
   difficultyScore: number;
@@ -81,6 +82,7 @@ interface CampusImportModalProps {
     fallbackPeriodLabel: string,
     detectedCareer?: string
   ) => Promise<ImportGradesSummary>;
+  onOpenUnahLink?: () => void;
 }
 
 interface AutoCompletedState {
@@ -90,19 +92,6 @@ interface AutoCompletedState {
   detectedCareer: string;
   targetMode: 'approved' | 'in_progress';
   computedPeriodIndex: number;
-}
-
-interface ManualRowState {
-  courseId: string;
-  code: string;
-  name: string;
-  uv: number;
-  difficulty: DifficultyLevel;
-  difficultyScore: number;
-  difficultyReason: string;
-  checked: boolean;
-  grade: number;
-  period: string;
 }
 
 function isApprovedRow(row: { grade: number | null; observation: string }): boolean {
@@ -151,8 +140,8 @@ export function CampusImportModal({
   existingCourses,
   onSaveCampusGrades,
   onSaveInProgressGrades,
+  onOpenUnahLink,
 }: CampusImportModalProps) {
-  const [sectionMode, setSectionMode] = useState<'auto' | 'manual'>('auto');
   const [importTargetMode, setImportTargetMode] = useState<'approved' | 'in_progress'>('approved');
   const [inputMode, setInputMode] = useState<'paste' | 'file'>('paste');
   const [rawText, setRawText] = useState('');
@@ -169,16 +158,6 @@ export function CampusImportModal({
   const [detectedCareer, setDetectedCareer] = useState('');
   const [parsedList, setParsedList] = useState<ParsedCampusGrade[] | null>(null);
   const [autoCompleted, setAutoCompleted] = useState<AutoCompletedState | null>(null);
-
-  // Manual fallback state
-  const [manualSearch, setManualSearch] = useState('');
-  const [manualEdits, setManualEdits] = useState<Record<string, { checked: boolean; grade: number; period: string }>>({});
-  const [customRows, setCustomRows] = useState<ManualRowState[]>([]);
-  const [newCode, setNewCode] = useState('');
-  const [newName, setNewName] = useState('');
-  const [newUv, setNewUv] = useState(4);
-  const [newGrade, setNewGrade] = useState(80);
-  const [newPeriod, setNewPeriod] = useState('2026 - III PAC');
 
   const checkUnahStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -211,59 +190,6 @@ export function CampusImportModal({
       .filter((l) => l.length > 0).length;
   }, [rawText]);
 
-  const pendingCourses = useMemo(
-    () => existingCourses.filter((c) => !c.approved),
-    [existingCourses]
-  );
-
-  const filteredPendingManual = useMemo(() => {
-    const q = manualSearch.trim().toLowerCase();
-    return pendingCourses.filter(
-      (c) =>
-        !q ||
-        c.code.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q)
-    );
-  }, [pendingCourses, manualSearch]);
-
-  const minAllowedGrade = importTargetMode === 'in_progress' ? 1 : 65;
-
-  const manualSelectedItems = useMemo(() => {
-    const minG = importTargetMode === 'in_progress' ? 1 : 65;
-    const fromPensum: GradeImportItem[] = pendingCourses
-      .filter((c) => manualEdits[c.id]?.checked)
-      .map((c) => {
-        const edit = manualEdits[c.id];
-        return {
-          code: c.code,
-          name: c.name,
-          grade: Math.min(100, Math.max(minG, Math.round(edit?.grade ?? 75))),
-          uv: c.uv,
-          period: edit?.period || fallbackPeriod,
-          difficulty: c.difficulty,
-          difficultyScore: c.difficultyScore,
-          difficultyReason: c.difficultyReason,
-          matchedExistingCode: c.code,
-        };
-      });
-
-    const fromCustom: GradeImportItem[] = customRows
-      .filter((r) => r.checked)
-      .map((r) => ({
-        code: r.code,
-        name: r.name,
-        grade: Math.min(100, Math.max(minG, Math.round(r.grade))),
-        uv: r.uv,
-        period: r.period || fallbackPeriod,
-        difficulty: r.difficulty,
-        difficultyScore: r.difficultyScore,
-        difficultyReason: r.difficultyReason,
-        matchedExistingCode: '',
-      }));
-
-    return [...fromPensum, ...fromCustom];
-  }, [pendingCourses, manualEdits, customRows, fallbackPeriod, importTargetMode]);
-
   if (!isOpen) return null;
 
   const resetAndClose = () => {
@@ -273,9 +199,6 @@ export function CampusImportModal({
     setDetectedCareer('');
     setRawText('');
     setSelectedFile(null);
-    setManualEdits({});
-    setCustomRows([]);
-    setSectionMode('auto');
     onClose();
   };
 
@@ -315,7 +238,7 @@ export function CampusImportModal({
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error || 'No se pudieron leer las calificaciones.');
+        throw new Error(data.error || 'No se pudieron leer las calificaciones oficiales.');
       }
 
       const careerFromDoc = String(data.detectedCareer || '').trim();
@@ -343,7 +266,7 @@ export function CampusImportModal({
           if (uniqueInProgress.length === 0) {
             setParsedList(rows);
             setError(
-              'Se leyó el documento pero no se encontraron notas numéricas para calcular el índice del período.'
+              'Se leyó el documento oficial pero no se encontraron puntajes del período en curso.'
             );
             return;
           }
@@ -354,6 +277,7 @@ export function CampusImportModal({
               name: r.name,
               grade: r.grade as number,
               uv: r.uv,
+              courseType: r.courseType,
               period: r.period || fallbackPeriod,
               difficulty: r.difficulty,
               difficultyScore: r.difficultyScore,
@@ -381,7 +305,7 @@ export function CampusImportModal({
         if (uniqueApproved.length === 0) {
           setParsedList(rows);
           setError(
-            'Se leyó el documento pero no se encontraron clases aprobadas (nota ≥ 65% o estado APR). Cambia a "Período en Curso" si quieres calcular el índice anticipado.'
+            'Se leyó el documento pero no se encontraron clases aprobadas (nota ≥ 65% o estado APR).'
           );
           return;
         }
@@ -392,6 +316,7 @@ export function CampusImportModal({
             name: r.name,
             grade: r.grade as number,
             uv: r.uv,
+            courseType: r.courseType,
             period: r.period || fallbackPeriod,
             difficulty: r.difficulty,
             difficultyScore: r.difficultyScore,
@@ -429,13 +354,13 @@ export function CampusImportModal({
 
     if (inputMode === 'paste' && rawText.trim().length < 5) {
       setError(
-        'Copia y pega la tabla de tu Historial Académico del Sistema de Registro UNAH o Campus Virtual.'
+        'Copia y pega la tabla oficial de tu Historial Académico del Sistema de Registro UNAH o Campus Virtual.'
       );
       return;
     }
     if (inputMode === 'file' && !selectedFile) {
       setError(
-        'Selecciona el PDF, página HTML guardada (.html), CSV o captura de pantalla de tu Historial UNAH.'
+        'Selecciona el PDF, página web guardada (.html), CSV o captura de tu Historial o Campus UNAH.'
       );
       return;
     }
@@ -462,13 +387,13 @@ export function CampusImportModal({
   const handlePasteFromClipboard = async () => {
     setError(null);
     if (!navigator.clipboard?.readText) {
-      setError('Tu navegador no permite leer el portapapeles directamente. Pega con Ctrl+V en el cuadro.');
+      setError('Tu navegador no permite leer el portapapeles directamente. Pega con Ctrl+V abajo.');
       return;
     }
     try {
       const clipText = await navigator.clipboard.readText();
       if (!clipText || clipText.trim().length < 5) {
-        setError('El portapapeles está vacío o no contiene texto del historial UNAH.');
+        setError('El portapapeles está vacío o no contiene texto oficial de UNAH.');
         return;
       }
       setInputMode('paste');
@@ -506,23 +431,6 @@ export function CampusImportModal({
     setParsedList(next);
   };
 
-  const handleRowChange = (
-    idx: number,
-    patch: Partial<Pick<ParsedCampusGrade, 'grade' | 'uv' | 'period'>>
-  ) => {
-    if (!parsedList) return;
-    const next = [...parsedList];
-    const updated = { ...next[idx], ...patch };
-    if ('grade' in patch) {
-      updated.selected =
-        importTargetMode === 'in_progress'
-          ? isInProgressSelectableRow(updated)
-          : updated.grade !== null && updated.grade >= 65;
-    }
-    next[idx] = updated;
-    setParsedList(next);
-  };
-
   const selectedToImport =
     parsedList?.filter((r) =>
       importTargetMode === 'in_progress'
@@ -547,6 +455,7 @@ export function CampusImportModal({
           name: r.name,
           grade: r.grade as number,
           uv: r.uv,
+          courseType: r.courseType,
           period: r.period || fallbackPeriod,
           difficulty: r.difficulty,
           difficultyScore: r.difficultyScore,
@@ -566,102 +475,34 @@ export function CampusImportModal({
       });
       setParsedList(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudieron guardar las notas.');
+      setError(err instanceof Error ? err.message : 'No se pudieron guardar los registros oficiales.');
     } finally {
       setSaving(false);
     }
   };
-
-  const handleAddCustomManualRow = () => {
-    const cleanCode = newCode.trim().toUpperCase().slice(0, 24);
-    const cleanName = newName.trim().slice(0, 160);
-    if (cleanCode.length < 2 || cleanName.length < 2) {
-      setError('Ingresa el código y el nombre completo de la asignatura para agregarla.');
-      return;
-    }
-    setError(null);
-    setCustomRows((prev) => [
-      ...prev,
-      {
-        courseId: `custom-${cleanCode}-${Date.now()}`,
-        code: cleanCode,
-        name: cleanName,
-        uv: Math.min(12, Math.max(1, Math.round(newUv || 4))),
-        difficulty: 'media',
-        difficultyScore: 5,
-        difficultyReason: 'Registrada manualmente por el estudiante.',
-        checked: true,
-        grade: Math.min(100, Math.max(minAllowedGrade, Math.round(newGrade || 75))),
-        period: newPeriod.trim() || fallbackPeriod,
-      },
-    ]);
-    setNewCode('');
-    setNewName('');
-  };
-
-  const handleSaveManualBatch = async () => {
-    if (manualSelectedItems.length === 0) {
-      setError('Marca al menos una clase para guardar.');
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const saveFn =
-        importTargetMode === 'in_progress' ? onSaveInProgressGrades : onSaveCampusGrades;
-      const summary = await saveFn(manualSelectedItems, fallbackPeriod);
-      const registeredRows: ParsedCampusGrade[] = manualSelectedItems.map((m) => ({
-        code: m.code,
-        name: m.name,
-        grade: m.grade,
-        uv: m.uv,
-        period: m.period || fallbackPeriod,
-        observation: importTargetMode === 'in_progress' ? 'PARCIAL' : 'MANUAL',
-        difficulty: m.difficulty,
-        difficultyScore: m.difficultyScore,
-        difficultyReason: m.difficultyReason,
-        matchedExistingCode: m.matchedExistingCode,
-        selected: true,
-      }));
-      setAutoCompleted({
-        summary,
-        registeredRows,
-        skippedCount: 0,
-        detectedCareer: '',
-        targetMode: importTargetMode,
-        computedPeriodIndex: computeRowsWeightedIndex(registeredRows),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudieron guardar las notas manuales.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const bothSystemsDown = portalStatus !== null && !portalStatus.anyOnline;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="campus-import-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 id="campus-import-title" className="text-lg font-bold text-slate-900">
-              Actualizar y Verificar Clases Aprobadas
+            <h2 id="campus-import-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Sincronizar Notas Oficiales (Registro UNAH y Campus Virtual)
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Verifica el estado de Sistema de Registro y Campus Virtual UNAH o registra tus clases manualmente si hay caída del sistema.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Importación fiel de portales oficiales UNAH sin edición manual de notas.
             </p>
           </div>
           <button
             type="button"
             onClick={resetAndClose}
             aria-label="Cerrar"
-            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+            className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
           >
             <X className="w-5 h-5" />
           </button>
@@ -673,82 +514,62 @@ export function CampusImportModal({
               <div
                 className={`border rounded-xl p-5 flex items-start gap-3.5 ${
                   autoCompleted.targetMode === 'in_progress'
-                    ? 'bg-indigo-50 border-indigo-200'
-                    : 'bg-emerald-50 border-emerald-200'
+                    ? 'bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800/70'
+                    : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
                 }`}
               >
                 <CheckCircle2
                   className={`w-6 h-6 shrink-0 mt-0.5 ${
                     autoCompleted.targetMode === 'in_progress'
-                      ? 'text-indigo-700'
-                      : 'text-emerald-700'
+                      ? 'text-sky-700 dark:text-sky-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
                   }`}
-                  aria-hidden="true"
                 />
                 <div className="space-y-1">
-                  <h3
-                    className={`text-sm font-bold ${
-                      autoCompleted.targetMode === 'in_progress'
-                        ? 'text-indigo-950'
-                        : 'text-emerald-950'
-                    }`}
-                  >
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     {autoCompleted.targetMode === 'in_progress'
-                      ? `Período en curso actualizado: índice anticipado ${autoCompleted.computedPeriodIndex.toFixed(2)}%`
-                      : `Actualización completada: ${autoCompleted.summary.totalSaved} clases aprobadas guardadas`}
+                      ? `Período en curso actualizado: índice ${autoCompleted.computedPeriodIndex.toFixed(2)}%`
+                      : `Sincronización completada: ${autoCompleted.summary.totalSaved} clases aprobadas`}
                   </h3>
-                  <p
-                    className={`text-xs leading-relaxed tabular-nums ${
-                      autoCompleted.targetMode === 'in_progress'
-                        ? 'text-indigo-900'
-                        : 'text-emerald-900'
-                    }`}
-                  >
-                    Se registraron <strong>{autoCompleted.summary.totalSaved} clases</strong> ({autoCompleted.summary.totalUvSaved} UV):{' '}
-                    <strong>{autoCompleted.summary.updatedCount}</strong> actualizadas en tu pensum y{' '}
+                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed tabular-nums">
+                    Se guardaron <strong>{autoCompleted.summary.totalSaved} clases</strong> ({autoCompleted.summary.totalUvSaved} UV):{' '}
+                    <strong>{autoCompleted.summary.updatedCount}</strong> actualizadas y{' '}
                     <strong>{autoCompleted.summary.createdCount}</strong> agregadas.
-                    {autoCompleted.skippedCount > 0 && (
-                      <span>
-                        {' '}Se omitieron {autoCompleted.skippedCount} filas sin nota válida o repetidas.
-                      </span>
-                    )}
-                    {autoCompleted.detectedCareer && (
-                      <span> · Carrera detectada: {autoCompleted.detectedCareer}.</span>
-                    )}
+                    {autoCompleted.detectedCareer && ` · Carrera detectada: ${autoCompleted.detectedCareer}.`}
                   </p>
                 </div>
               </div>
 
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <div className="max-h-[42vh] overflow-y-auto">
                   <table className="w-full text-left border-collapse">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 sticky top-0">
+                    <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 sticky top-0">
                       <tr>
                         <th className="py-2.5 px-3">Código</th>
                         <th className="py-2.5 px-3">Asignatura</th>
                         <th className="py-2.5 px-3 text-right">UV</th>
                         <th className="py-2.5 px-3">Período (PAC)</th>
                         <th className="py-2.5 px-3">Dificultad</th>
-                        <th className="py-2.5 px-3 text-right">Nota</th>
+                        <th className="py-2.5 px-3 text-right">Nota Oficial</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {autoCompleted.registeredRows.map((row, idx) => (
-                        <tr key={`${row.code}-${idx}`} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                        <tr key={`${row.code}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                             {row.code}
                           </td>
-                          <td className="py-2.5 px-3 text-slate-800">{row.name}</td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                          <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">{row.name}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                             {row.uv}
                           </td>
-                          <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {row.period}
                           </td>
                           <td className="py-2.5 px-3">
                             <DifficultyText difficulty={row.difficulty} showIcon={false} />
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-700">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
                             {row.grade}%
                           </td>
                         </tr>
@@ -765,17 +586,15 @@ export function CampusImportModal({
                     setAutoCompleted(null);
                     setRawText('');
                     setSelectedFile(null);
-                    setManualEdits({});
-                    setCustomRows([]);
                   }}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg"
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
                 >
-                  Actualizar otros registros
+                  Importar otro reporte
                 </button>
                 <button
                   type="button"
                   onClick={resetAndClose}
-                  className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                  className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
                 >
                   <Check className="w-4 h-4" />
                   Listo, Ver Mis Notas
@@ -784,32 +603,46 @@ export function CampusImportModal({
             </div>
           ) : (
             <>
-              {/* Live UNAH Portal Connectivity Check Bar */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+              {/* Live UNAH Portal Connectivity & Direct Link */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-slate-900">
-                    Estado en vivo de portales UNAH
+                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Portales Oficiales UNAH
                   </p>
-                  <button
-                    type="button"
-                    disabled={statusLoading}
-                    onClick={() => void checkUnahStatus()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-60 rounded-md transition-colors"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${statusLoading ? 'animate-spin' : ''}`} />
-                    {statusLoading ? 'Verificando portales...' : 'Volver a verificar'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {onOpenUnahLink && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetAndClose();
+                          onOpenUnahLink();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-md transition-colors"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        Sincronizar Cuenta Vinculada
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={statusLoading}
+                      onClick={() => void checkUnahStatus()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-60 rounded-md transition-colors"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${statusLoading ? 'animate-spin' : ''}`} />
+                      Verificar portales
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {/* Registro UNAH Card */}
-                  <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="text-xs font-bold text-slate-900">
+                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
                           Sistema de Registro UNAH
                         </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
                           {statusLoading
                             ? 'Comprobando conexión...'
                             : portalStatus?.registro.message || 'Estado pendiente'}
@@ -817,9 +650,9 @@ export function CampusImportModal({
                       </div>
                       {!statusLoading && portalStatus && (
                         portalStatus.registro.online ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-label="En línea" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         ) : (
-                          <WifiOff className="w-4 h-4 text-rose-600 shrink-0" aria-label="Sin respuesta" />
+                          <WifiOff className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                         )
                       )}
                     </div>
@@ -827,25 +660,20 @@ export function CampusImportModal({
                       href={HISTORIAL_ACADEMICO_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className={`inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                        portalStatus && !portalStatus.registro.online
-                          ? 'text-slate-500 bg-slate-100 border border-slate-200 hover:bg-slate-200'
-                          : 'text-white bg-slate-900 hover:bg-slate-800'
-                      }`}
+                      className="inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap"
                     >
                       <span>Abrir Historial en Registro</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   </div>
 
-                  {/* Campus Virtual Card */}
-                  <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="text-xs font-bold text-slate-900">
+                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
                           Campus Virtual UNAH (Moodle)
                         </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
                           {statusLoading
                             ? 'Comprobando conexión...'
                             : portalStatus?.campus.message || 'Estado pendiente'}
@@ -853,9 +681,9 @@ export function CampusImportModal({
                       </div>
                       {!statusLoading && portalStatus && (
                         portalStatus.campus.online ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-label="En línea" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         ) : (
-                          <WifiOff className="w-4 h-4 text-rose-600 shrink-0" aria-label="Sin respuesta" />
+                          <WifiOff className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                         )
                       )}
                     </div>
@@ -863,125 +691,50 @@ export function CampusImportModal({
                       href={CAMPUS_VIRTUAL_GRADES_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
                     >
                       <span>Abrir Campus Virtual</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   </div>
                 </div>
-
-                {bothSystemsDown && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
-                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
-                      <div className="text-xs text-amber-950">
-                        <p className="font-semibold">
-                          El sistema de la universidad parece estar caído o sin respuesta en este momento.
-                        </p>
-                        <p className="text-amber-800 mt-0.5">
-                          Puedes registrar tus clases aprobadas manualmente ahora o subir un PDF/HTML guardado previamente.
-                        </p>
-                      </div>
-                    </div>
-                    {sectionMode !== 'manual' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSectionMode('manual');
-                          setError(null);
-                        }}
-                        className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg whitespace-nowrap"
-                      >
-                        Cambiar a Registro Manual
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
 
-              {/* Mode Switcher: Automatic Portal Verification vs Manual Fallback */}
-              {!parsedList && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                  <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSectionMode('auto');
-                        setError(null);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        sectionMode === 'auto'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      Verificar con Registro / Campus
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSectionMode('manual');
-                        setError(null);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        sectionMode === 'manual'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Registro Manual (Respaldo)
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <label
-                      htmlFor="campus-period-input"
-                      className="text-xs font-semibold text-slate-700 whitespace-nowrap"
-                    >
-                      Período PAC:
-                    </label>
-                    <input
-                      id="campus-period-input"
-                      type="text"
-                      value={fallbackPeriod}
-                      onChange={(e) => setFallbackPeriod(e.target.value)}
-                      placeholder="2026 - III PAC"
-                      className="w-36 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Target Destination Selector: Official Approved vs Current In-Progress Period */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-slate-800">
-                  Destino de las calificaciones:
+              {/* Legal notice */}
+              <div className="p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                <span>
+                  Las calificaciones extraídas respetan estrictamente los datos oficiales de Registro UNAH y Campus Virtual (no se permite edición manual).
                 </span>
-                <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+              </div>
+
+              {/* Target Destination Selector */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Destino oficial del reporte:
+                </span>
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg">
                   <button
                     type="button"
                     onClick={() => handleSwitchTargetInPreview('approved')}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       importTargetMode === 'approved'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
-                    Aprobadas Oficiales (≥65%)
+                    Aprobadas Oficiales (Registro)
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSwitchTargetInPreview('in_progress')}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       importTargetMode === 'in_progress'
-                        ? 'bg-white text-indigo-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-800 text-sky-700 dark:text-sky-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
-                    Período en Curso (Calcular Índice Anticipado)
+                    Clases en Curso (Campus Virtual)
                   </button>
                 </div>
               </div>
@@ -989,35 +742,27 @@ export function CampusImportModal({
               {parsedList ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-slate-600 tabular-nums">
-                      Se detectaron <strong className="font-mono text-slate-900">{parsedList.length}</strong> asignaturas ·{' '}
-                      <strong className="font-mono text-emerald-700">{selectedToImport.length}</strong> seleccionadas
-                      {importTargetMode === 'in_progress' && selectedToImport.length > 0 && (
-                        <span>
-                          {' '}· Índice anticipado:{' '}
-                          <strong className="font-mono text-indigo-700">
-                            {computeRowsWeightedIndex(selectedToImport).toFixed(2)}%
-                          </strong>
-                        </span>
-                      )}
+                    <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                      Se detectaron <strong className="font-mono text-slate-900 dark:text-slate-100">{parsedList.length}</strong> asignaturas ·{' '}
+                      <strong className="font-mono text-emerald-700 dark:text-emerald-400">{selectedToImport.length}</strong> seleccionadas
                     </p>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                     <div className="max-h-[40vh] overflow-y-auto">
                       <table className="w-full text-left border-collapse">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 sticky top-0">
+                        <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 sticky top-0">
                           <tr>
-                            <th className="py-2.5 px-3">Guardar</th>
+                            <th className="py-2.5 px-3">Incluir</th>
                             <th className="py-2.5 px-3">Asignatura</th>
                             <th className="py-2.5 px-3 text-right">UV</th>
                             <th className="py-2.5 px-3">Período (PAC)</th>
                             <th className="py-2.5 px-3">Dificultad</th>
-                            <th className="py-2.5 px-3 text-right">Nota (%)</th>
+                            <th className="py-2.5 px-3 text-right">Nota Oficial</th>
                             <th className="py-2.5 px-3">Estado</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 text-xs">
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                           {parsedList.map((row, idx) => {
                             const isPassed = isApprovedRow(row);
                             const canSelect =
@@ -1025,86 +770,49 @@ export function CampusImportModal({
                                 ? isInProgressSelectableRow(row)
                                 : isPassed;
                             return (
-                              <tr key={`${row.code}-${idx}`} className="hover:bg-slate-50/70">
+                              <tr key={`${row.code}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                                 <td className="py-2.5 px-3">
                                   <input
                                     type="checkbox"
                                     checked={row.selected}
                                     disabled={!canSelect}
                                     onChange={() => handleToggleRow(idx)}
-                                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900 disabled:opacity-40"
+                                    className="rounded border-slate-300 dark:border-slate-600 text-slate-900 disabled:opacity-40"
                                   />
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  <div className="font-semibold text-slate-900">
+                                  <div className="font-semibold text-slate-900 dark:text-slate-100">
                                     <span className="font-mono mr-1.5">{row.code}</span>
                                     {row.name}
                                   </div>
-                                  <div className="text-[11px] text-slate-500 mt-0.5">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                                     {row.matchedExistingCode
-                                      ? `Vinculada con ${row.matchedExistingCode} en tu pensum`
-                                      : 'Se agregará a tu registro académico'}
+                                      ? `Vinculada con ${row.matchedExistingCode}`
+                                      : 'Se agregará a tu pensum'}
                                   </div>
                                 </td>
-                                <td className="py-2.5 px-3 text-right">
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={12}
-                                    value={row.uv}
-                                    onChange={(e) =>
-                                      handleRowChange(idx, {
-                                        uv: Math.min(12, Math.max(1, Number(e.target.value) || 4)),
-                                      })
-                                    }
-                                    className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums border border-slate-300 rounded"
-                                  />
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {row.uv}
                                 </td>
-                                <td className="py-2.5 px-3">
-                                  <input
-                                    type="text"
-                                    value={row.period}
-                                    onChange={(e) =>
-                                      handleRowChange(idx, { period: e.target.value })
-                                    }
-                                    className="w-28 px-2 py-1 text-xs border border-slate-300 rounded"
-                                  />
+                                <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                  {row.period}
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <DifficultyText difficulty={row.difficulty} />
                                 </td>
-                                <td className="py-2.5 px-3 text-right">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    value={row.grade ?? ''}
-                                    placeholder="—"
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      const num = Number(val);
-                                      const valid = !Number.isNaN(num) && val.trim() !== '';
-                                      handleRowChange(idx, {
-                                        grade: valid
-                                          ? Math.min(100, Math.max(0, Math.round(num)))
-                                          : null,
-                                      });
-                                    }}
-                                    className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums border border-slate-300 rounded"
-                                  />
+                                <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                                  {row.grade !== null ? `${row.grade}%` : '—'}
                                 </td>
                                 <td className="py-2.5 px-3 whitespace-nowrap">
                                   {row.grade === null ? (
-                                    <span className="text-slate-400">
-                                      {row.observation || 'Sin nota'}
-                                    </span>
+                                    <span className="text-slate-400">Sin nota</span>
                                   ) : isPassed ? (
-                                    <span className="font-semibold text-emerald-700">
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                                       Aprobada {row.observation ? `(${row.observation})` : ''}
                                     </span>
                                   ) : (
-                                    <span className="font-semibold text-rose-700">
-                                      {row.observation || 'Menor a 65%'}
+                                    <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                      {row.observation || 'En progreso'}
                                     </span>
                                   )}
                                 </td>
@@ -1117,8 +825,8 @@ export function CampusImportModal({
                   </div>
 
                   {error && (
-                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg text-xs text-rose-800 dark:text-rose-300">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>{error}</span>
                     </div>
                   )}
@@ -1127,7 +835,7 @@ export function CampusImportModal({
                     <button
                       type="button"
                       onClick={() => setParsedList(null)}
-                      className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg"
+                      className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
                     >
                       Volver atrás
                     </button>
@@ -1135,23 +843,19 @@ export function CampusImportModal({
                       type="button"
                       disabled={saving || selectedToImport.length === 0}
                       onClick={handleConfirmImport}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg"
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg"
                     >
-                      {saving ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Check className="w-4 h-4" />
-                      )}
+                      {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                       {importTargetMode === 'in_progress'
-                        ? `Calcular con ${selectedToImport.length} Clases en Curso`
+                        ? `Sincronizar ${selectedToImport.length} Clases en Curso`
                         : `Guardar ${selectedToImport.length} Clases Aprobadas`}
                     </button>
                   </div>
                 </div>
-              ) : sectionMode === 'auto' ? (
+              ) : (
                 <form onSubmit={handleAnalyze} className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                       <button
                         type="button"
                         onClick={() => {
@@ -1160,11 +864,11 @@ export function CampusImportModal({
                         }}
                         className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                           inputMode === 'paste'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        Pegar Tabla (Ctrl+V)
+                        Pegar Reporte Oficial
                       </button>
                       <button
                         type="button"
@@ -1174,37 +878,49 @@ export function CampusImportModal({
                         }}
                         className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                           inputMode === 'file'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
                         Subir PDF / HTML / Captura
                       </button>
                     </div>
 
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="campus-period-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Período PAC:
+                      </label>
+                      <input
+                        id="campus-period-input"
+                        type="text"
+                        value={fallbackPeriod}
+                        onChange={(e) => setFallbackPeriod(e.target.value)}
+                        className="w-32 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
                     <button
                       type="button"
                       disabled={parsing}
                       onClick={() => void handlePasteFromClipboard()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-lg transition-colors whitespace-nowrap"
                     >
-                      <ClipboardPaste className="w-3.5 h-3.5 text-amber-700" />
-                      Pegar del Portapapeles y Verificar
+                      <ClipboardPaste className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                      Pegar del Portapapeles y Sincronizar
                     </button>
                   </div>
 
                   {inputMode === 'paste' ? (
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label
-                          htmlFor="campus-paste-area"
-                          className="block text-xs font-semibold text-slate-700"
-                        >
+                        <label htmlFor="campus-paste-area" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                           Copia en Registro UNAH o Campus Virtual (<span className="font-mono">Ctrl+A</span>, <span className="font-mono">Ctrl+C</span>) y pega aquí
                         </label>
                         {pastedLineCount > 0 && (
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                            {pastedLineCount} líneas detectadas
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {pastedLineCount} líneas
                           </span>
                         )}
                       </div>
@@ -1213,19 +929,19 @@ export function CampusImportModal({
                         rows={6}
                         value={rawText}
                         onChange={(e) => setRawText(e.target.value)}
-                        placeholder={'Ejemplo directo de Registro UNAH (HistorialEstudiante.aspx):\nEG011\tESPAÑOL GENERAL\t4\t0800\t2024\t1\t88\tAPR\nMM110\tMATEMÁTICA I\t5\t1100\t2024\t2\t78\tAPR'}
-                        className="w-full px-3.5 py-2.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                        placeholder={'Ejemplo de Registro UNAH o Campus Virtual:\nEG011\tESPAÑOL GENERAL\t4\t0800\t2024\t1\t88\tAPR\nMM110\tMATEMÁTICA I\t5\t1100\t2024\t2\t78\tAPR'}
+                        className="w-full px-3.5 py-2.5 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
                       />
                     </div>
                   ) : (
-                    <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-slate-400 rounded-xl p-7 cursor-pointer bg-slate-50/70">
-                      <Upload className="w-7 h-7 text-slate-500" aria-hidden="true" />
-                      <span className="text-sm font-semibold text-slate-800">
+                    <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-600 rounded-xl p-7 cursor-pointer bg-slate-50/70 dark:bg-slate-800/50">
+                      <Upload className="w-7 h-7 text-slate-500 dark:text-slate-400" />
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                         {selectedFile
                           ? selectedFile.name
                           : 'Sube el PDF de tu Historial Académico, página guardada (.html) o captura'}
                       </span>
-                      <span className="text-xs text-slate-500">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
                         Soporta PDF, HTML, CSV, TXT, PNG, JPG y WEBP
                       </span>
                       <input
@@ -1240,322 +956,59 @@ export function CampusImportModal({
                     </label>
                   )}
 
-                  <label className="flex items-start gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                  <label className="flex items-start gap-3 p-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer">
                     <input
                       type="checkbox"
                       checked={autoRegister}
                       onChange={(e) => setAutoRegister(e.target.checked)}
-                      className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      className="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-slate-900"
                     />
                     <div className="space-y-0.5">
-                      <span className="block text-xs font-semibold text-slate-900">
-                        {importTargetMode === 'in_progress'
-                          ? 'Guardar notas del período en curso y calcular índice automáticamente'
-                          : 'Registrar notas aprobadas automáticamente al verificar'}
+                      <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Sincronizar automáticamente al verificar
                       </span>
-                      <span className="block text-[11px] text-slate-500">
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
                         {importTargetMode === 'in_progress'
-                          ? 'Lee todas las notas parciales o finales (0–100%) para calcular tu índice del período antes de Registro.'
-                          : 'Filtra clases aprobadas (≥65% / APR), omite RPB/NSP/ABD y actualiza tu registro al instante.'}
+                          ? 'Lee tus puntajes oficiales del Campus Virtual para reflejar el período en curso.'
+                          : 'Filtra clases aprobadas (≥65% / APR) desde Registro UNAH.'}
                       </span>
                     </div>
                   </label>
 
                   {error && (
-                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg text-xs text-rose-800 dark:text-rose-300">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>{error}</span>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSectionMode('manual');
-                        setError(null);
-                      }}
-                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2"
-                    >
-                      ¿Sistema caído? Registrar manualmente
-                    </button>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={resetAndClose}
-                        className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={parsing}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg"
-                      >
-                        {parsing ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                            Verificando y guardando...
-                          </>
-                        ) : (
-                          <>
-                            <FileSpreadsheet className="w-4 h-4" />
-                            {autoRegister
-                              ? importTargetMode === 'in_progress'
-                                ? 'Verificar y Calcular Índice'
-                                : 'Verificar y Registrar Aprobadas'
-                              : 'Verificar y Previsualizar'}
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              ) : (
-                /* Manual Fallback Registration Mode */
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-slate-600">
-                      {importTargetMode === 'in_progress'
-                        ? 'Marca tus clases en curso e ingresa su nota parcial (1%–100%) para calcular tu índice antes de Registro.'
-                        : 'Marca las clases que ya aprobaste e ingresa su nota (65%–100%).'}
-                    </p>
-                    {pendingCourses.length > 0 && (
-                      <input
-                        type="search"
-                        value={manualSearch}
-                        onChange={(e) => setManualSearch(e.target.value)}
-                        placeholder="Filtrar clase pendiente..."
-                        className="w-56 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
-                      />
-                    )}
-                  </div>
-
-                  {pendingCourses.length > 0 && (
-                    <div className="border border-slate-200 rounded-xl overflow-hidden">
-                      <div className="max-h-[30vh] overflow-y-auto">
-                        <table className="w-full text-left border-collapse">
-                          <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 sticky top-0">
-                            <tr>
-                              <th className="py-2 px-3">
-                                {importTargetMode === 'in_progress' ? 'En Curso' : 'Aprobada'}
-                              </th>
-                              <th className="py-2 px-3">Asignatura</th>
-                              <th className="py-2 px-3 text-right">UV</th>
-                              <th className="py-2 px-3">Período</th>
-                              <th className="py-2 px-3 text-right">Nota (%)</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 text-xs">
-                            {filteredPendingManual.map((c) => {
-                              const state = manualEdits[c.id] || {
-                                checked: false,
-                                grade: 80,
-                                period: fallbackPeriod,
-                              };
-                              return (
-                                <tr key={c.id} className="hover:bg-slate-50/70">
-                                  <td className="py-2 px-3">
-                                    <input
-                                      type="checkbox"
-                                      checked={state.checked}
-                                      onChange={(e) =>
-                                        setManualEdits((prev) => ({
-                                          ...prev,
-                                          [c.id]: { ...state, checked: e.target.checked },
-                                        }))
-                                      }
-                                      className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-                                    />
-                                  </td>
-                                  <td className="py-2 px-3">
-                                    <span className="font-mono font-semibold text-slate-900 mr-1.5">
-                                      {c.code}
-                                    </span>
-                                    <span className="text-slate-700">{c.name}</span>
-                                  </td>
-                                  <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
-                                    {c.uv}
-                                  </td>
-                                  <td className="py-2 px-3">
-                                    <input
-                                      type="text"
-                                      value={state.period}
-                                      onChange={(e) =>
-                                        setManualEdits((prev) => ({
-                                          ...prev,
-                                          [c.id]: {
-                                            ...state,
-                                            checked: true,
-                                            period: e.target.value,
-                                          },
-                                        }))
-                                      }
-                                      className="w-28 px-2 py-1 text-xs border border-slate-300 rounded"
-                                    />
-                                  </td>
-                                  <td className="py-2 px-3 text-right">
-                                    <input
-                                      type="number"
-                                      min={minAllowedGrade}
-                                      max={100}
-                                      value={state.grade}
-                                      onChange={(e) =>
-                                        setManualEdits((prev) => ({
-                                          ...prev,
-                                          [c.id]: {
-                                            ...state,
-                                            checked: true,
-                                            grade: Math.min(
-                                              100,
-                                              Math.max(
-                                                minAllowedGrade,
-                                                Number(e.target.value) || minAllowedGrade
-                                              )
-                                            ),
-                                          },
-                                        }))
-                                      }
-                                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums border border-slate-300 rounded"
-                                    />
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Quick Add Manual Course Row */}
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-                    <p className="text-xs font-semibold text-slate-800">
-                      Agregar otra asignatura manualmente
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                      <input
-                        type="text"
-                        value={newCode}
-                        onChange={(e) => setNewCode(e.target.value)}
-                        placeholder="Código (MM-110)"
-                        className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="text"
-                        value={newName}
-                        onChange={(e) => setNewName(e.target.value)}
-                        placeholder="Nombre de la clase"
-                        className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        max={12}
-                        value={newUv}
-                        onChange={(e) => setNewUv(Number(e.target.value) || 4)}
-                        placeholder="UV"
-                        aria-label="UV"
-                        className="px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={minAllowedGrade}
-                        max={100}
-                        value={newGrade}
-                        onChange={(e) => setNewGrade(Number(e.target.value) || 75)}
-                        placeholder="Nota %"
-                        aria-label="Nota"
-                        className="px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddCustomManualRow}
-                        className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Añadir
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="manual-new-period" className="text-[11px] text-slate-600">
-                        Período para nueva clase:
-                      </label>
-                      <input
-                        id="manual-new-period"
-                        type="text"
-                        value={newPeriod}
-                        onChange={(e) => setNewPeriod(e.target.value)}
-                        className="w-32 px-2 py-1 text-xs bg-white border border-slate-300 rounded"
-                      />
-                    </div>
-
-                    {customRows.length > 0 && (
-                      <div className="pt-2 border-t border-slate-200 space-y-1">
-                        {customRows.map((row) => (
-                          <div
-                            key={row.courseId}
-                            className="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded border border-slate-200"
-                          >
-                            <span>
-                              <strong className="font-mono mr-1.5">{row.code}</strong>
-                              {row.name} ({row.uv} UV · {row.period})
-                            </span>
-                            <div className="flex items-center gap-3">
-                              <span className="font-mono font-bold text-emerald-700 tabular-nums">
-                                {row.grade}%
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCustomRows((prev) =>
-                                    prev.filter((r) => r.courseId !== row.courseId)
-                                  )
-                                }
-                                className="text-rose-600 hover:text-rose-800"
-                              >
-                                Quitar
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {error && (
-                    <div className="flex items-start gap-2.5 p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>{error}</span>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-3 pt-2">
+                  <div className="flex items-center justify-end gap-2 pt-2">
                     <button
                       type="button"
                       onClick={resetAndClose}
-                      className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg"
+                      className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
                     >
                       Cancelar
                     </button>
                     <button
-                      type="button"
-                      disabled={saving || manualSelectedItems.length === 0}
-                      onClick={handleSaveManualBatch}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg"
+                      type="submit"
+                      disabled={parsing}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg"
                     >
-                      {saving ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                      {parsing ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Verificando...
+                        </>
                       ) : (
-                        <Check className="w-4 h-4" />
+                        <>
+                          <FileSpreadsheet className="w-4 h-4" />
+                          {autoRegister ? 'Verificar y Sincronizar' : 'Previsualizar Reporte'}
+                        </>
                       )}
-                      {importTargetMode === 'in_progress'
-                        ? `Calcular con ${manualSelectedItems.length} Clases en Curso`
-                        : `Guardar ${manualSelectedItems.length} Clases Aprobadas`}
                     </button>
                   </div>
-                </div>
+                </form>
               )}
             </>
           )}

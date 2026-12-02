@@ -14,14 +14,31 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  EMPTY_ART140_HOURS,
+  inferCourseType,
   sanitizeDocId,
+  type Art140Areas,
   type CourseRecord,
+  type CourseType,
   type DifficultyLevel,
   type StudyPlanPeriod,
+  type TrayectoriaAvatarMode,
   type UserProfile,
 } from '../types/academic';
 
-function sanitizeFacultyImageUrl(raw?: string): string {
+function sanitizeArt140Hours(raw: unknown): Art140Areas {
+  if (!raw || typeof raw !== 'object') return { ...EMPTY_ART140_HOURS };
+  const obj = raw as Record<string, unknown>;
+  const clamp = (v: unknown) => Math.min(200, Math.max(0, Math.round(Number(v) || 0)));
+  return {
+    cientifico: clamp(obj.cientifico),
+    cultural: clamp(obj.cultural),
+    deportivo: clamp(obj.deportivo),
+    social: clamp(obj.social),
+  };
+}
+
+function sanitizeOptionalImageUrl(raw?: string): string {
   const value = (raw || '').trim();
   if (!value) return '';
   if (
@@ -32,6 +49,91 @@ function sanitizeFacultyImageUrl(raw?: string): string {
     return value;
   }
   return '';
+}
+
+export function normalizeUniversityAccountNumber(raw?: string): string {
+  return String(raw ?? '').replace(/\D/g, '').trim().slice(0, 32);
+}
+
+async function hashUniversityAccountNumber(accountNumber: string): Promise<string> {
+  const normalized = normalizeUniversityAccountNumber(accountNumber);
+  const bytes = new TextEncoder().encode(`unah:${normalized}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function isPermissionOrExistsError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code ?? '').toLowerCase();
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    code.includes('already-exists') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission-denied') ||
+    msg.includes('already exists')
+  );
+}
+
+export async function claimUniversityAccount(
+  uid: string,
+  accountNumber: string
+): Promise<void> {
+  const normalized = normalizeUniversityAccountNumber(accountNumber);
+  if (!/^\d{8,15}$/.test(normalized)) {
+    return;
+  }
+
+  const accountHash = await hashUniversityAccountNumber(normalized);
+  const path = `unahAccounts/${accountHash}`;
+  const ref = doc(db, 'unahAccounts', accountHash);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists() && snap.data().ownerUid === uid) {
+      return;
+    }
+  } catch (err) {
+    // getDoc returns permission-denied both when the claim doc does not exist yet
+    // and when it belongs to a different Firestore UID. Proceed to attempt create.
+    if (!isPermissionOrExistsError(err)) {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  }
+
+  try {
+    await setDoc(ref, {
+      ownerUid: uid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isPermissionOrExistsError(err)) {
+      throw new Error(
+        `La cuenta universitaria ${normalized} ya está asociada a otra cuenta de Firestore. Cada cuenta universitaria debe ingresar o crear su propia cuenta de Firestore mediante su correo electrónico o cuenta de Gmail.`
+      );
+    }
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function releaseUniversityAccountClaim(
+  uid: string,
+  accountNumber?: string
+): Promise<void> {
+  const normalized = normalizeUniversityAccountNumber(accountNumber);
+  if (!/^\d{8,15}$/.test(normalized)) return;
+
+  const accountHash = await hashUniversityAccountNumber(normalized);
+  const ref = doc(db, 'unahAccounts', accountHash);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists() && snap.data().ownerUid === uid) {
+      await deleteDoc(ref);
+    }
+  } catch {
+    // Ignore if claim does not exist or belongs to another UID
+  }
 }
 
 export async function ensureUserProfile(
@@ -51,18 +153,32 @@ export async function ensureUserProfile(
 
   if (snap.exists()) {
     const data = snap.data();
+    const rawMode = data.trayectoriaAvatarMode;
+    const avatarMode: TrayectoriaAvatarMode =
+      rawMode === 'custom' || rawMode === 'faculty' ? rawMode : 'carnet';
     return {
       uid: String(data.uid ?? uid),
       displayName: String(data.displayName ?? displayName),
       careerName: String(data.careerName ?? defaultCareer),
       facultyName: String(data.facultyName ?? ''),
       facultyImageUrl: String(data.facultyImageUrl ?? ''),
+      careerLogoUrl: String(data.careerLogoUrl ?? ''),
+      carnetImageUrl: String(data.carnetImageUrl ?? ''),
+      studentAccountNumber: String(data.studentAccountNumber ?? ''),
+      unahLinked: Boolean(data.unahLinked),
+      unahLastSyncAt: String(data.unahLastSyncAt ?? ''),
       qrProfileUrl: String(data.qrProfileUrl ?? ''),
+      trayectoriaAvatarMode: avatarMode,
+      trayectoriaAvatarUrl: String(data.trayectoriaAvatarUrl ?? ''),
+      art140Hours: sanitizeArt140Hours(data.art140Hours),
+      art140LastSyncAt: String(data.art140LastSyncAt ?? ''),
+      voaeLinked: Boolean(data.voaeLinked),
     };
   }
 
   const safeName = (displayName || 'Estudiante UNAH').trim().slice(0, 120) || 'Estudiante UNAH';
   const safeCareer = defaultCareer.trim().slice(0, 160);
+  const initialArt140 = { ...EMPTY_ART140_HOURS };
 
   try {
     await setDoc(ref, {
@@ -71,7 +187,17 @@ export async function ensureUserProfile(
       careerName: safeCareer,
       facultyName: '',
       facultyImageUrl: '',
+      careerLogoUrl: '',
+      carnetImageUrl: '',
+      studentAccountNumber: '',
+      unahLinked: false,
+      unahLastSyncAt: '',
       qrProfileUrl: '',
+      trayectoriaAvatarMode: 'carnet',
+      trayectoriaAvatarUrl: '',
+      art140Hours: initialArt140,
+      art140LastSyncAt: '',
+      voaeLinked: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -85,7 +211,17 @@ export async function ensureUserProfile(
     careerName: safeCareer,
     facultyName: '',
     facultyImageUrl: '',
+    careerLogoUrl: '',
+    carnetImageUrl: '',
+    studentAccountNumber: '',
+    unahLinked: false,
+    unahLastSyncAt: '',
     qrProfileUrl: '',
+    trayectoriaAvatarMode: 'carnet',
+    trayectoriaAvatarUrl: '',
+    art140Hours: initialArt140,
+    art140LastSyncAt: '',
+    voaeLinked: false,
   };
 }
 
@@ -113,18 +249,87 @@ export async function updateUserFacultyProfile(
     careerName: string;
     facultyName: string;
     facultyImageUrl: string;
+    careerLogoUrl?: string;
+    carnetImageUrl?: string;
   }
 ): Promise<void> {
   const path = `users/${uid}`;
-  const safeImage = sanitizeFacultyImageUrl(input.facultyImageUrl);
+  const safeFacultyImg = sanitizeOptionalImageUrl(input.facultyImageUrl);
+  const payload: Record<string, unknown> = {
+    displayName: (displayName || 'Estudiante UNAH').trim().slice(0, 120),
+    careerName: input.careerName.trim().slice(0, 160),
+    facultyName: input.facultyName.trim().slice(0, 120),
+    facultyImageUrl: safeFacultyImg,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.careerLogoUrl !== undefined) {
+    payload.careerLogoUrl = sanitizeOptionalImageUrl(input.careerLogoUrl);
+  }
+  if (input.carnetImageUrl !== undefined) {
+    payload.carnetImageUrl = sanitizeOptionalImageUrl(input.carnetImageUrl);
+  }
+
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      displayName: (displayName || 'Estudiante UNAH').trim().slice(0, 120),
-      careerName: input.careerName.trim().slice(0, 160),
-      facultyName: input.facultyName.trim().slice(0, 120),
-      facultyImageUrl: safeImage,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserUnahLinkMetadata(
+  uid: string,
+  input: {
+    unahLinked: boolean;
+    displayName?: string;
+    studentAccountNumber?: string;
+    carnetImageUrl?: string;
+    unahLastSyncAt?: string;
+    careerName?: string;
+    facultyName?: string;
+    facultyImageUrl?: string;
+    careerLogoUrl?: string;
+    qrProfileUrl?: string;
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  const payload: Record<string, unknown> = {
+    unahLinked: Boolean(input.unahLinked),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.displayName && input.displayName.trim()) {
+    payload.displayName = input.displayName.trim().slice(0, 120);
+  }
+  if (input.studentAccountNumber !== undefined) {
+    payload.studentAccountNumber = input.studentAccountNumber.trim().slice(0, 32);
+  }
+  if (input.carnetImageUrl !== undefined) {
+    payload.carnetImageUrl = sanitizeOptionalImageUrl(input.carnetImageUrl);
+  }
+  if (input.unahLastSyncAt !== undefined) {
+    payload.unahLastSyncAt = input.unahLastSyncAt.trim().slice(0, 64);
+  }
+  if (input.careerName && input.careerName.trim()) {
+    payload.careerName = input.careerName.trim().slice(0, 160);
+  }
+  if (input.facultyName && input.facultyName.trim()) {
+    payload.facultyName = input.facultyName.trim().slice(0, 120);
+  }
+  if (input.facultyImageUrl !== undefined) {
+    payload.facultyImageUrl = sanitizeOptionalImageUrl(input.facultyImageUrl);
+  }
+  if (input.careerLogoUrl !== undefined) {
+    payload.careerLogoUrl = sanitizeOptionalImageUrl(input.careerLogoUrl);
+  }
+  if (input.qrProfileUrl !== undefined) {
+    const cleanedQr = input.qrProfileUrl.trim().slice(0, 2048);
+    if (cleanedQr === '' || /^https?:\/\/.+/i.test(cleanedQr)) {
+      payload.qrProfileUrl = cleanedQr;
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -149,6 +354,39 @@ export async function updateUserQrProfile(
   }
 }
 
+export async function updateUserTrayectoriaAvatar(
+  uid: string,
+  input: {
+    trayectoriaAvatarMode: TrayectoriaAvatarMode;
+    trayectoriaAvatarUrl?: string;
+    carnetImageUrl?: string;
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  const mode: TrayectoriaAvatarMode =
+    input.trayectoriaAvatarMode === 'custom' || input.trayectoriaAvatarMode === 'faculty'
+      ? input.trayectoriaAvatarMode
+      : 'carnet';
+
+  const payload: Record<string, unknown> = {
+    trayectoriaAvatarMode: mode,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.trayectoriaAvatarUrl !== undefined) {
+    payload.trayectoriaAvatarUrl = sanitizeOptionalImageUrl(input.trayectoriaAvatarUrl);
+  }
+  if (input.carnetImageUrl !== undefined) {
+    payload.carnetImageUrl = sanitizeOptionalImageUrl(input.carnetImageUrl);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export function subscribeToUserProfile(
   uid: string,
   onData: (profile: UserProfile | null) => void
@@ -162,19 +400,58 @@ export function subscribeToUserProfile(
         return;
       }
       const d = snap.data();
+      const rawMode = d.trayectoriaAvatarMode;
+      const avatarMode: TrayectoriaAvatarMode =
+        rawMode === 'custom' || rawMode === 'faculty' ? rawMode : 'carnet';
       onData({
         uid: String(d.uid ?? uid),
         displayName: String(d.displayName ?? 'Estudiante UNAH'),
         careerName: String(d.careerName ?? ''),
         facultyName: String(d.facultyName ?? ''),
         facultyImageUrl: String(d.facultyImageUrl ?? ''),
+        careerLogoUrl: String(d.careerLogoUrl ?? ''),
+        carnetImageUrl: String(d.carnetImageUrl ?? ''),
+        studentAccountNumber: String(d.studentAccountNumber ?? ''),
+        unahLinked: Boolean(d.unahLinked),
+        unahLastSyncAt: String(d.unahLastSyncAt ?? ''),
         qrProfileUrl: String(d.qrProfileUrl ?? ''),
+        trayectoriaAvatarMode: avatarMode,
+        trayectoriaAvatarUrl: String(d.trayectoriaAvatarUrl ?? ''),
+        art140Hours: sanitizeArt140Hours(d.art140Hours),
+        art140LastSyncAt: String(d.art140LastSyncAt ?? ''),
+        voaeLinked: Boolean(d.voaeLinked),
       });
     },
     (error) => {
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
+}
+
+export async function updateUserArt140Hours(
+  uid: string,
+  input: {
+    art140Hours: Art140Areas;
+    voaeLinked?: boolean;
+    art140LastSyncAt?: string;
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  const payload: Record<string, unknown> = {
+    art140Hours: sanitizeArt140Hours(input.art140Hours),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.voaeLinked !== undefined) {
+    payload.voaeLinked = Boolean(input.voaeLinked);
+  }
+  if (input.art140LastSyncAt !== undefined) {
+    payload.art140LastSyncAt = String(input.art140LastSyncAt).trim().slice(0, 64);
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export function subscribeToCourses(
@@ -193,12 +470,15 @@ export function subscribeToCourses(
       const list: CourseRecord[] = snapshot.docs.map((docSnap) => {
         const d = docSnap.data();
         const diff = d.difficulty === 'facil' || d.difficulty === 'dificil' ? d.difficulty : 'media';
+        const name = String(d.name ?? '');
+        const cType = inferCourseType(name, typeof d.courseType === 'string' ? d.courseType : undefined);
         return {
           id: docSnap.id,
           ownerId: String(d.ownerId ?? uid),
           code: String(d.code ?? ''),
-          name: String(d.name ?? ''),
+          name,
           uv: Number(d.uv ?? 4),
+          courseType: cType,
           difficulty: diff,
           difficultyScore: Number(d.difficultyScore ?? 5),
           difficultyReason: String(d.difficultyReason ?? ''),
@@ -207,6 +487,7 @@ export function subscribeToCourses(
           approved: Boolean(d.approved),
           grade: Number(d.grade ?? 0),
           approvedPeriod: String(d.approvedPeriod ?? ''),
+          campusSummary: String(d.campusSummary ?? ''),
         };
       });
       list.sort((a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code));
@@ -260,6 +541,7 @@ function buildSanitizedCoursePayload(
     code: string;
     name: string;
     uv: number;
+    courseType?: CourseType;
     difficulty: DifficultyLevel;
     difficultyScore: number;
     difficultyReason: string;
@@ -268,6 +550,7 @@ function buildSanitizedCoursePayload(
     approved: boolean;
     grade: number;
     approvedPeriod: string;
+    campusSummary?: string;
   }
 ) {
   const safeApproved = Boolean(input.approved);
@@ -279,12 +562,15 @@ function buildSanitizedCoursePayload(
     safeApproved || clampedGrade > 0 || input.approvedPeriod.trim().length > 0
       ? input.approvedPeriod.trim().slice(0, 48)
       : '';
+  const cleanName = input.name.trim().slice(0, 160);
+  const cleanCampusSummary = String(input.campusSummary ?? '').trim().slice(0, 280);
 
   return {
     ownerId: uid,
     code: input.code.trim().toUpperCase().slice(0, 24),
-    name: input.name.trim().slice(0, 160),
+    name: cleanName,
     uv: Math.min(12, Math.max(1, Math.round(Number(input.uv) || 4))),
+    courseType: inferCourseType(cleanName, input.courseType),
     difficulty: input.difficulty,
     difficultyScore: Math.min(10, Math.max(1, Math.round(Number(input.difficultyScore) || 5))),
     difficultyReason: input.difficultyReason.trim().slice(0, 280),
@@ -296,6 +582,7 @@ function buildSanitizedCoursePayload(
     approved: safeApproved,
     grade: clampedGrade,
     approvedPeriod: safePeriod,
+    campusSummary: cleanCampusSummary,
   };
 }
 
@@ -306,6 +593,7 @@ export async function upsertCourse(
     code: string;
     name: string;
     uv: number;
+    courseType?: CourseType;
     difficulty: DifficultyLevel;
     difficultyScore: number;
     difficultyReason: string;
@@ -314,6 +602,7 @@ export async function upsertCourse(
     approved: boolean;
     grade: number;
     approvedPeriod: string;
+    campusSummary?: string;
   }
 ): Promise<string> {
   const id = courseId ? sanitizeDocId(courseId) : sanitizeDocId(input.code);
@@ -338,6 +627,35 @@ export async function upsertCourse(
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateCourseCampusInfo(
+  uid: string,
+  courseId: string,
+  campusSummary: string,
+  grade?: number,
+  periodLabel?: string
+): Promise<void> {
+  const path = `users/${uid}/courses/${courseId}`;
+  const cleanSummary = campusSummary.trim().slice(0, 280);
+  const payload: Record<string, unknown> = {
+    campusSummary: cleanSummary,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof grade === 'number' && !Number.isNaN(grade)) {
+    const clamped = Math.min(100, Math.max(0, Math.round(grade)));
+    payload.approved = false;
+    payload.grade = clamped;
+    payload.approvedPeriod = (periodLabel || 'En curso (Campus Virtual)').trim().slice(0, 48);
+  } else if (periodLabel && periodLabel.trim()) {
+    payload.approved = false;
+    payload.approvedPeriod = periodLabel.trim().slice(0, 48);
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid, 'courses', courseId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -382,6 +700,7 @@ export async function updateCourseDifficulty(
       code: course.code.slice(0, 24),
       name: course.name.slice(0, 160),
       uv: course.uv,
+      courseType: inferCourseType(course.name, course.courseType),
       difficulty,
       difficultyScore: defaultScore,
       difficultyReason: course.difficultyReason.slice(0, 280),
@@ -410,6 +729,7 @@ export async function importPensumCourses(
     code: string;
     name: string;
     uv: number;
+    courseType?: CourseType;
     difficulty: DifficultyLevel;
     difficultyScore: number;
     difficultyReason: string;
@@ -423,7 +743,6 @@ export async function importPensumCourses(
   try {
     const existingById = new Map(existingCourses.map((c) => [c.id, c]));
 
-    // Delete replaced courses and stale plans if replacing entire pensum
     if (replaceExisting) {
       const toDelete = [
         ...existingCourses.map((c) => doc(db, 'users', uid, 'courses', c.id)),
@@ -457,6 +776,7 @@ export async function importPensumCourses(
             code: payload.code,
             name: payload.name,
             uv: payload.uv,
+            courseType: payload.courseType,
             difficulty: payload.difficulty,
             difficultyScore: payload.difficultyScore,
             difficultyReason: payload.difficultyReason,
@@ -527,6 +847,25 @@ export async function saveGeneratedStudyPlan(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, basePath);
+  }
+}
+
+export async function deleteAllStudyPlans(
+  uid: string,
+  existingPlans: StudyPlanPeriod[]
+): Promise<void> {
+  if (existingPlans.length === 0) return;
+  const basePath = `users/${uid}/plans`;
+  try {
+    for (let i = 0; i < existingPlans.length; i += 350) {
+      const batch = writeBatch(db);
+      existingPlans.slice(i, i + 350).forEach((p) => {
+        batch.delete(doc(db, 'users', uid, 'plans', p.id));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, basePath);
   }
 }
 
@@ -612,6 +951,7 @@ export async function importCampusGrades(
     name: string;
     grade: number;
     uv: number;
+    courseType?: CourseType;
     period?: string;
     difficulty: DifficultyLevel;
     difficultyScore: number;
@@ -631,7 +971,6 @@ export async function importCampusGrades(
     return { updatedCount: 0, createdCount: 0, totalSaved: 0, totalUvSaved: 0 };
   }
 
-  // Deduplicate retaken/repeated courses by target Firestore document ID, keeping highest grade
   const deduped = new Map<
     string,
     {
@@ -693,6 +1032,7 @@ export async function importCampusGrades(
             code: item.code,
             name: item.name,
             uv: safeUv,
+            courseType: item.courseType,
             difficulty: item.difficulty,
             difficultyScore: item.difficultyScore,
             difficultyReason:
@@ -734,11 +1074,13 @@ export async function importInProgressGrades(
     name: string;
     grade: number;
     uv: number;
+    courseType?: CourseType;
     period?: string;
     difficulty: DifficultyLevel;
     difficultyScore: number;
     difficultyReason: string;
     matchedExistingCode: string;
+    campusSummary?: string;
   }>,
   fallbackPeriodLabel: string
 ): Promise<ImportGradesSummary> {
@@ -746,7 +1088,7 @@ export async function importInProgressGrades(
   const byCode = new Map(existingCourses.map((c) => [c.code.toUpperCase(), c]));
   const byNormCode = new Map(existingCourses.map((c) => [normalizeCodeKey(c.code), c]));
   const byId = new Map(existingCourses.map((c) => [c.id, c]));
-  const fallbackPeriod = (fallbackPeriodLabel || '2026 - III PAC').trim().slice(0, 48);
+  const fallbackPeriod = (fallbackPeriodLabel || 'En curso (Período Actual)').trim().slice(0, 48);
 
   const validItems = items.filter((item) => item.grade >= 0 && item.grade <= 100);
   if (validItems.length === 0) {
@@ -762,6 +1104,7 @@ export async function importInProgressGrades(
       safeGrade: number;
       safeUv: number;
       safePeriod: string;
+      safeCampusSummary: string;
     }
   >();
 
@@ -777,9 +1120,19 @@ export async function importInProgressGrades(
     const targetId = matched ? matched.id : sanitizeDocId(item.code);
     const safeGrade = Math.min(100, Math.max(0, Math.round(item.grade)));
     const safeUv = Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4)));
-    const safePeriod = ((item.period && item.period.trim()) || fallbackPeriod).slice(0, 48);
+    const safePeriod =
+      ((item.period && item.period.trim()) || fallbackPeriod || 'En curso (Período Actual)').slice(0, 48);
+    const safeCampusSummary = String(item.campusSummary ?? '').trim().slice(0, 280);
 
-    deduped.set(targetId, { targetId, matched, item, safeGrade, safeUv, safePeriod });
+    deduped.set(targetId, {
+      targetId,
+      matched,
+      item,
+      safeGrade,
+      safeUv,
+      safePeriod,
+      safeCampusSummary,
+    });
   }
 
   const entries = Array.from(deduped.values());
@@ -793,33 +1146,39 @@ export async function importInProgressGrades(
       const chunk = entries.slice(i, i + 350);
 
       for (const entry of chunk) {
-        const { targetId, matched, item, safeGrade, safeUv, safePeriod } = entry;
+        const { targetId, matched, item, safeGrade, safeUv, safePeriod, safeCampusSummary } = entry;
         totalUvSaved += safeUv;
 
         if (matched) {
           updatedCount += 1;
-          batch.update(doc(db, 'users', uid, 'courses', targetId), {
+          const nextUpdate: Record<string, unknown> = {
             uv: safeUv,
             approved: false,
             grade: safeGrade,
             approvedPeriod: safePeriod,
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (safeCampusSummary) {
+            nextUpdate.campusSummary = safeCampusSummary;
+          }
+          batch.update(doc(db, 'users', uid, 'courses', targetId), nextUpdate);
         } else {
           createdCount += 1;
           const payload = buildSanitizedCoursePayload(uid, {
             code: item.code,
             name: item.name,
             uv: safeUv,
+            courseType: item.courseType,
             difficulty: item.difficulty,
             difficultyScore: item.difficultyScore,
             difficultyReason:
-              item.difficultyReason || 'Cursando actualmente (cálculo anticipado de índice).',
+              item.difficultyReason || 'Cursando actualmente (información de Campus Virtual UNAH).',
             prerequisites: [],
             blockOrder: 1,
             approved: false,
             grade: safeGrade,
             approvedPeriod: safePeriod,
+            campusSummary: safeCampusSummary,
           });
           batch.set(doc(db, 'users', uid, 'courses', targetId), {
             ...payload,
@@ -850,6 +1209,7 @@ export async function enrollCourseInProgress(
     code: string;
     name: string;
     uv: number;
+    courseType?: CourseType;
     difficulty: DifficultyLevel;
     difficultyScore: number;
     difficultyReason: string;
@@ -906,44 +1266,6 @@ export async function promoteInProgressToOfficial(
             updatedAt: serverTimestamp(),
           });
         }
-      });
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, basePath);
-  }
-}
-
-export async function batchMarkCoursesApproved(
-  uid: string,
-  changes: Array<{
-    courseId: string;
-    approved: boolean;
-    grade: number;
-    approvedPeriod: string;
-  }>
-): Promise<void> {
-  if (changes.length === 0) return;
-  const basePath = `users/${uid}/courses`;
-  try {
-    for (let i = 0; i < changes.length; i += 350) {
-      const batch = writeBatch(db);
-      changes.slice(i, i + 350).forEach((item) => {
-        const ref = doc(db, 'users', uid, 'courses', item.courseId);
-        const safeApproved = Boolean(item.approved);
-        const rawGrade = Math.round(Number(item.grade) || 0);
-        const safeGrade = safeApproved
-          ? Math.min(100, Math.max(65, rawGrade || 75))
-          : 0;
-        const safePeriod = safeApproved
-          ? (item.approvedPeriod.trim() || 'Aprobada').slice(0, 48)
-          : '';
-        batch.update(ref, {
-          approved: safeApproved,
-          grade: safeGrade,
-          approvedPeriod: safePeriod,
-          updatedAt: serverTimestamp(),
-        });
       });
       await batch.commit();
     }

@@ -1,4 +1,20 @@
 export type DifficultyLevel = 'facil' | 'media' | 'dificil';
+export type CourseType = 'asignatura' | 'taller' | 'practica' | 'unipersonal';
+export type TrayectoriaAvatarMode = 'carnet' | 'custom' | 'faculty';
+
+export interface Art140Areas {
+  cientifico: number;
+  cultural: number;
+  deportivo: number;
+  social: number;
+}
+
+export const EMPTY_ART140_HOURS: Art140Areas = {
+  cientifico: 0,
+  cultural: 0,
+  deportivo: 0,
+  social: 0,
+};
 
 export interface UserProfile {
   uid: string;
@@ -6,7 +22,17 @@ export interface UserProfile {
   careerName: string;
   facultyName?: string;
   facultyImageUrl?: string;
+  careerLogoUrl?: string;
+  carnetImageUrl?: string;
+  studentAccountNumber?: string;
+  unahLinked?: boolean;
+  unahLastSyncAt?: string;
   qrProfileUrl?: string;
+  trayectoriaAvatarMode?: TrayectoriaAvatarMode;
+  trayectoriaAvatarUrl?: string;
+  art140Hours?: Art140Areas;
+  art140LastSyncAt?: string;
+  voaeLinked?: boolean;
 }
 
 export interface CourseRecord {
@@ -15,6 +41,7 @@ export interface CourseRecord {
   code: string;
   name: string;
   uv: number;
+  courseType?: CourseType;
   difficulty: DifficultyLevel;
   difficultyScore: number;
   difficultyReason: string;
@@ -23,6 +50,7 @@ export interface CourseRecord {
   approved: boolean;
   grade: number;
   approvedPeriod: string;
+  campusSummary?: string;
 }
 
 export interface StudyPlanPeriod {
@@ -63,6 +91,55 @@ export function sanitizeDocId(raw: string): string {
   return cleaned || `ITEM-${Date.now()}`;
 }
 
+export function inferCourseType(name: string, explicit?: string): CourseType {
+  if (
+    explicit === 'taller' ||
+    explicit === 'practica' ||
+    explicit === 'unipersonal' ||
+    explicit === 'asignatura'
+  ) {
+    return explicit;
+  }
+  const lower = (name || '').toLowerCase();
+  if (lower.includes('unipersonal')) return 'unipersonal';
+  if (lower.includes('taller')) return 'taller';
+  if (
+    lower.includes('práctica') ||
+    lower.includes('practica') ||
+    lower.includes('pps') ||
+    lower.includes('pasantía') ||
+    lower.includes('pasantia') ||
+    lower.includes('internado') ||
+    lower.includes('servicio social')
+  ) {
+    return 'practica';
+  }
+  return 'asignatura';
+}
+
+export function getCourseTypeLabel(type?: CourseType): string {
+  if (type === 'taller') return 'Taller';
+  if (type === 'practica') return 'Práctica';
+  if (type === 'unipersonal') return 'Unipersonal';
+  return 'Asignatura';
+}
+
+export function extractYearAndPac(label: string): { year: number | null; pac: 1 | 2 | 3 | null } {
+  const yearMatch = label.match(/(20\d{2}|19\d{2})/);
+  const year = yearMatch ? Number(yearMatch[1]) : null;
+  const upper = label.toUpperCase();
+  let pac: 1 | 2 | 3 | null = null;
+  if (/\bIII\b|3\s*PAC|PAC\s*3|TERCER/.test(upper)) pac = 3;
+  else if (/\bII\b|2\s*PAC|PAC\s*2|SEGUND/.test(upper)) pac = 2;
+  else if (/\bI\b|1\s*PAC|PAC\s*1|PRIMER/.test(upper)) pac = 1;
+  return { year, pac };
+}
+
+export function parseUnahPeriodSortKey(label: string): number {
+  const { year, pac } = extractYearAndPac(label);
+  return (year ?? 9999) * 10 + (pac ?? 9);
+}
+
 export function computeAcademicStats(courses: CourseRecord[]): AcademicStats {
   const totalCourses = courses.length;
   const approvedList = courses.filter((c) => c.approved && c.grade >= 65);
@@ -92,7 +169,12 @@ export function computeAcademicStats(courses: CourseRecord[]): AcademicStats {
 }
 
 export function isCourseInProgress(c: CourseRecord): boolean {
-  return !c.approved && (c.grade > 0 || c.approvedPeriod.trim().length > 0);
+  return (
+    !c.approved &&
+    (c.grade > 0 ||
+      c.approvedPeriod.trim().length > 0 ||
+      (c.campusSummary || '').trim().length > 0)
+  );
 }
 
 export interface ProjectedPeriodStats {

@@ -1,0 +1,29 @@
+appId: hn.edu.unah.score.desktop
+productName: UNAH Score
+copyright: UNAH Score
+directories:
+  output: dist-win
+files:
+  - main.cjs
+  - package.json
+  - ../public/pwa-512x512.png
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - ia32
+  icon: ../public/pwa-512x512.png
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: UNAH Score
+  installerIcon: ../public/pwa-512x512.png
+  uninstallerIcon: ../public/pwa-512x512.png
+  installerHeaderIcon: ../public/pwa-512x512.png
+  include: installer.nsh
+  language: "1034"

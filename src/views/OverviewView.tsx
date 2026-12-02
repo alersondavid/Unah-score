@@ -1,34 +1,79 @@
-import { ArrowRight, BookOpen, CalendarRange, CheckCircle2, ExternalLink, GraduationCap, ImagePlus, RefreshCw, Upload } from 'lucide-react';
+import type { ChangeEvent } from 'react';
+import { useState } from 'react';
+import {
+  ArrowRight,
+  BookOpen,
+  CalendarRange,
+  CheckCircle2,
+  Compass,
+  FileSpreadsheet,
+  GraduationCap,
+  HelpCircle,
+  IdCard,
+  ImagePlus,
+  Link2,
+  Loader2,
+  Maximize2,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  Art140Card,
+  type SyncVoaeInput,
+  type SyncVoaeResponse,
+} from '../components/Art140Card';
 import { DifficultyText } from '../components/DifficultyText';
 import { FacultyEmblem } from '../components/FacultyEmblem';
 import { PeriodIndexChart } from '../components/PeriodIndexChart';
 import { PeriodProjectionCard } from '../components/PeriodProjectionCard';
 import { UvCircularProgress } from '../components/UvCircularProgress';
-import type {
-  AcademicStats,
-  CourseRecord,
-  StudyPlanPeriod,
-  UserProfile,
+import { resolveCareerVisualIdentity } from '../data/careerLogos';
+import {
+  getCourseTypeLabel,
+  isCourseInProgress,
+  type AcademicStats,
+  type Art140Areas,
+  type CourseRecord,
+  type StudyPlanPeriod,
+  type UserProfile,
 } from '../types/academic';
+import { compressImageFileToDataUrl } from '../utils/imageCompression';
 import { getCourseUnmetPrerequisites } from '../utils/studyPlanGenerator';
+
+export type OverviewNavTab =
+  | 'overview'
+  | 'grades'
+  | 'in_progress'
+  | 'pensum'
+  | 'trayectoria'
+  | 'plan'
+  | 'ayuda';
 
 interface OverviewViewProps {
   profile: UserProfile | null;
   courses: CourseRecord[];
   plans: StudyPlanPeriod[];
   stats: AcademicStats;
+  isDark: boolean;
   onOpenUploadPensum: () => void;
   onOpenCampusImport: () => void;
+  onOpenUnahLink: () => void;
+  onOpenUnahQrLink?: () => void;
   onOpenFacultyModal: () => void;
-  onNavigate: (tab: 'overview' | 'grades' | 'in_progress' | 'plan') => void;
+  onOpenCarnetModal?: () => void;
+  onNavigate: (tab: OverviewNavTab) => void;
   onOpenGradeModal: (course: CourseRecord) => void;
-  onRecordCourseGrade: (
-    courseId: string,
-    approved: boolean,
-    grade: number,
-    approvedPeriod: string
-  ) => Promise<void>;
   onPromoteInProgress: (inProgressCourses: CourseRecord[]) => Promise<void>;
+  onAutoSyncCarnet?: () => Promise<{ found: boolean; message: string }>;
+  onUploadCarnetImage?: (carnetDataUrl: string) => Promise<void>;
+  onSaveArt140: (
+    hours: Art140Areas,
+    options?: { voaeLinked?: boolean; art140LastSyncAt?: string }
+  ) => Promise<void>;
+  onSyncVoae: (input?: SyncVoaeInput) => Promise<SyncVoaeResponse>;
 }
 
 export function OverviewView({
@@ -36,20 +81,88 @@ export function OverviewView({
   courses,
   plans,
   stats,
+  isDark,
   onOpenUploadPensum,
   onOpenCampusImport,
+  onOpenUnahLink,
+  onOpenUnahQrLink,
   onOpenFacultyModal,
+  onOpenCarnetModal,
   onNavigate,
   onOpenGradeModal,
-  onRecordCourseGrade,
   onPromoteInProgress,
+  onAutoSyncCarnet,
+  onUploadCarnetImage,
+  onSaveArt140,
+  onSyncVoae,
 }: OverviewViewProps) {
+  const [syncingCarnet, setSyncingCarnet] = useState(false);
+  const [uploadingCarnet, setUploadingCarnet] = useState(false);
+  const [carnetNote, setCarnetNote] = useState<{ found: boolean; text: string } | null>(null);
+  const [carnetLightboxOpen, setCarnetLightboxOpen] = useState(false);
+
+  const openCarnetConfig = () => {
+    if (onOpenCarnetModal) {
+      onOpenCarnetModal();
+    } else {
+      onOpenFacultyModal();
+    }
+  };
+
+  const handleSyncCarnetClick = async () => {
+    if (!onAutoSyncCarnet) return;
+    setSyncingCarnet(true);
+    setCarnetNote(null);
+    try {
+      const res = await onAutoSyncCarnet();
+      setCarnetNote({ found: res.found, text: res.message });
+    } catch (err) {
+      setCarnetNote({
+        found: false,
+        text: err instanceof Error ? err.message : 'No se pudo obtener el carnet automáticamente.',
+      });
+    } finally {
+      setSyncingCarnet(false);
+    }
+  };
+
+  const handleDirectCarnetFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCarnetNote(null);
+    setUploadingCarnet(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file, 640);
+      if (onUploadCarnetImage) {
+        await onUploadCarnetImage(compressed);
+        setCarnetNote({
+          found: true,
+          text: 'Imagen de credencial guardada manualmente en tu cuenta.',
+        });
+      } else {
+        openCarnetConfig();
+      }
+    } catch (err) {
+      setCarnetNote({
+        found: false,
+        text: err instanceof Error ? err.message : 'No se pudo cargar la imagen del carnet.',
+      });
+    } finally {
+      setUploadingCarnet(false);
+      e.target.value = '';
+    }
+  };
   const approvedCodes = new Set(
     courses.filter((c) => c.approved).map((c) => c.code.toUpperCase())
   );
 
   const eligiblePending = courses
-    .filter((c) => !c.approved && getCourseUnmetPrerequisites(c, approvedCodes).length === 0)
+    .filter(
+      (c) =>
+        !c.approved &&
+        !isCourseInProgress(c) &&
+        getCourseUnmetPrerequisites(c, approvedCodes).length === 0
+    )
     .slice(0, 6);
 
   const recentApproved = courses
@@ -57,140 +170,567 @@ export function OverviewView({
     .slice(-5)
     .reverse();
 
+  const inProgressCount = courses.filter(isCourseInProgress).length;
   const nextPlanPeriod = plans[0] ?? null;
   const courseById = new Map(courses.map((c) => [c.id, c]));
 
+  const visual = resolveCareerVisualIdentity(
+    profile?.careerName,
+    profile?.facultyName,
+    profile?.facultyImageUrl,
+    profile?.careerLogoUrl
+  );
+
+  const carnetLightbox =
+    carnetLightboxOpen && profile?.carnetImageUrl ? (
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/70 dark:bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Vista ampliada de credencial estudiantil"
+        onClick={() => setCarnetLightboxOpen(false)}
+      >
+        <div
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Credencial Estudiantil UNAH
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {profile.displayName || 'Estudiante UNAH'}
+                {profile.studentAccountNumber ? ` · Cuenta ${profile.studentAccountNumber}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCarnetLightboxOpen(false)}
+              aria-label="Cerrar vista ampliada"
+              className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex items-center justify-center">
+            <img
+              src={profile.carnetImageUrl}
+              alt="Credencial Universitaria UNAH ampliada"
+              referrerPolicy="no-referrer"
+              className="max-h-[70vh] w-auto object-contain rounded-lg"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCarnetLightboxOpen(false);
+                openCarnetConfig();
+              }}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+            >
+              Cambiar o Configurar
+            </button>
+            <button
+              type="button"
+              onClick={() => setCarnetLightboxOpen(false)}
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   if (courses.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-2xl mx-auto my-8 space-y-5">
-        <img
-          src="/assets/aistudio/images__2__4b65ea4b.jpg"
-          alt="UNAH Pumas"
-          referrerPolicy="no-referrer"
-          className="w-16 h-16 mx-auto rounded-xl object-cover border border-slate-200"
-        />
-        <div className="space-y-2">
-          <h2 className="text-xl font-bold text-slate-900">
-            Bienvenido a UNAH Score{profile?.displayName ? `, ${profile.displayName.split(' ')[0]}` : ''}
-          </h2>
-          <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            Sube tu pensum en PDF, imagen o texto para que identifiquemos automáticamente qué clases son fáciles y cuáles difíciles, registres tus notas aprobadas y armes tu plan de estudio por PAC.
-          </p>
+      <div className="space-y-6 max-w-3xl mx-auto my-6">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 sm:p-10 text-center space-y-5">
+          <img
+            src="/assets/aistudio/UNAH-escudo_0e4d8520.png"
+            alt="Escudo UNAH"
+            className="w-16 h-16 mx-auto rounded-xl object-contain bg-white p-1.5 border border-slate-200 dark:border-slate-700"
+          />
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+              Bienvenido a UNAH Score{profile?.displayName ? `, ${profile.displayName.split(' ')[0]}` : ''}
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
+              Vincula tu cuenta UNAH una sola vez para sincronizar automáticamente tus notas aprobadas, carnet universitario y puntajes en curso, o sube el pensum PDF/web de tu facultad.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            {onOpenUnahQrLink && (
+              <button
+                type="button"
+                onClick={onOpenUnahQrLink}
+                className="group inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors shadow-sm cursor-pointer"
+              >
+                <QrCode className="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
+                Escanear / Subir Código QR
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenUnahLink}
+              className="group inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors cursor-pointer"
+            >
+              <Link2 className="w-4 h-4 transition-transform duration-200 group-hover:rotate-12" />
+              {profile?.unahLinked ? 'Sincronizar Cuenta UNAH' : 'Vincular Cuenta UNAH'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenUploadPensum}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 rounded-lg transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              Subir Pensum (PDF / Web)
+            </button>
+            <button
+              type="button"
+              onClick={onOpenFacultyModal}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+            >
+              <ImagePlus className="w-4 h-4" />
+              Facultad y Credencial
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('ayuda')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+            >
+              <HelpCircle className="w-4 h-4" />
+              Ver Guía de Ayuda
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+
+        {/* Credencial Estudiantil (Auto + Manual Option 2) even before pensum upload */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
           <button
             type="button"
-            onClick={onOpenUploadPensum}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+            onClick={() => {
+              if (profile?.carnetImageUrl) {
+                setCarnetLightboxOpen(true);
+              } else {
+                openCarnetConfig();
+              }
+            }}
+            aria-label={
+              profile?.carnetImageUrl
+                ? 'Ampliar imagen de credencial universitaria'
+                : 'Configurar credencial o carnet universitario'
+            }
+            className="w-full sm:w-56 h-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 overflow-hidden flex flex-col items-center justify-center shrink-0 hover:opacity-95 transition-opacity p-1.5 relative group"
           >
-            <Upload className="w-4 h-4" />
-            Subir Mi Pensum o Cargar Plantilla
+            {profile?.carnetImageUrl ? (
+              <>
+                <img
+                  src={profile.carnetImageUrl}
+                  alt="Credencial Universitaria UNAH"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain rounded-lg"
+                />
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
+                  <Maximize2 className="w-3 h-3" />
+                  Ampliar
+                </span>
+              </>
+            ) : (
+              <div className="flex flex-col items-center gap-2 text-slate-400 dark:text-slate-500">
+                <IdCard className="w-12 h-12" />
+                <span className="text-xs font-medium">Vista de Credencial</span>
+              </div>
+            )}
           </button>
-          <button
-            type="button"
-            onClick={onOpenCampusImport}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-          >
-            <ExternalLink className="w-4 h-4" />
-            Registrar Notas desde Registro UNAH
-          </button>
-          <button
-            type="button"
-            onClick={onOpenFacultyModal}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-          >
-            <ImagePlus className="w-4 h-4" />
-            Imagen de Facultad
-          </button>
+
+          <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left w-full">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Credencial Estudiantil (Carnet)
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                Puedes obtenerla automáticamente vinculando Registro/QR UNAH (Opción 1) o cargar la imagen manualmente desde tu dispositivo (Opción 2).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              {onOpenUnahQrLink && (
+                <button
+                  type="button"
+                  onClick={onOpenUnahQrLink}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-50 dark:hover:bg-sky-950/30 rounded-lg"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Opción 1 · Código QR Registro
+                </button>
+              )}
+
+              {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
+                <button
+                  type="button"
+                  disabled={syncingCarnet}
+                  onClick={handleSyncCarnetClick}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg disabled:opacity-60"
+                >
+                  {syncingCarnet ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  Obtener automático
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenUnahLink}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Vincular UNAH
+                </button>
+              )}
+
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
+                {uploadingCarnet ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                Opción 2 · {profile?.carnetImageUrl ? 'Cambiar imagen manual' : 'Cargar imagen manual'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  onChange={(e) => void handleDirectCarnetFileChange(e)}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={openCarnetConfig}
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline-offset-2 hover:underline"
+              >
+                URL / Opciones
+              </button>
+            </div>
+            {carnetNote && (
+              <p
+                className={`text-xs leading-snug ${
+                  carnetNote.found
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
+                }`}
+              >
+                {carnetNote.text}
+              </p>
+            )}
+          </div>
         </div>
+        {carnetLightbox}
       </div>
     );
   }
 
   return (
     <div className="space-y-8">
-      {/* Career & Faculty Identity Header */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
-          <FacultyEmblem
-            imageUrl={profile?.facultyImageUrl}
-            facultyName={profile?.facultyName}
-            careerName={profile?.careerName}
-            sizeClass="w-16 h-16 rounded-xl"
-            iconClass="w-7 h-7"
-          />
-          <div className="min-w-0">
-            <h1 className="text-lg font-bold text-slate-900 truncate">
-              {profile?.careerName || 'Carrera UNAH'}
-            </h1>
-            <p className="text-xs text-slate-500 truncate mt-0.5">
-              {profile?.facultyName
-                ? profile.facultyName
-                : 'Agrega el nombre y la imagen de tu facultad UNAH'}
-            </p>
+      {/* Faculty & Student Credential (Carnet) Split Identity Header */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Facultad + Carrera */}
+        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <FacultyEmblem
+              imageUrl={profile?.facultyImageUrl || visual.logoUrl}
+              facultyName={profile?.facultyName}
+              careerName={profile?.careerName}
+              sizeClass="w-16 h-16 rounded-xl"
+              iconClass="w-7 h-7"
+            />
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {profile?.careerName || 'Carrera UNAH'}
+                </h1>
+                {profile?.unahLinked && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Cuenta UNAH vinculada
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {profile?.facultyName || visual.matchedLabel || 'Agrega el nombre e imagen de tu facultad UNAH'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onOpenUnahQrLink && (
+                  <button
+                    type="button"
+                    onClick={onOpenUnahQrLink}
+                    className="group inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors whitespace-nowrap shadow-xs cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
+                    Código QR UNAH
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenUnahLink}
+                  className="group inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 transition-transform duration-300 group-hover:rotate-180" />
+                  {profile?.unahLinked ? 'Sincronizar UNAH' : 'Vincular Cuenta UNAH'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenCampusImport}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Importar Reporte
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenFacultyModal}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  Facultad / Carnet
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Credencial / Carnet Universitario right next to Facultad */}
+        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
           <button
             type="button"
-            onClick={onOpenCampusImport}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            onClick={() => {
+              if (profile?.carnetImageUrl) {
+                setCarnetLightboxOpen(true);
+              } else {
+                openCarnetConfig();
+              }
+            }}
+            aria-label={
+              profile?.carnetImageUrl
+                ? 'Ampliar credencial universitaria'
+                : 'Actualizar credencial o carnet universitario'
+            }
+            className="w-full sm:w-52 h-48 sm:min-h-[196px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 overflow-hidden flex flex-col items-center justify-center shrink-0 hover:opacity-95 transition-opacity p-1.5 relative group"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Actualizar Notas
+            {profile?.carnetImageUrl ? (
+              <>
+                <img
+                  src={profile.carnetImageUrl}
+                  alt="Credencial Universitaria UNAH"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain rounded-lg"
+                />
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
+                  <Maximize2 className="w-3 h-3" />
+                  Ampliar
+                </span>
+              </>
+            ) : (
+              <div className="flex flex-col items-center gap-2 text-slate-400 dark:text-slate-500">
+                <IdCard className="w-11 h-11" />
+                <span className="text-[11px] font-medium">Sin credencial</span>
+              </div>
+            )}
           </button>
-          <button
-            type="button"
-            onClick={onOpenFacultyModal}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <ImagePlus className="w-4 h-4" />
-            {profile?.facultyImageUrl ? 'Cambiar Imagen de Facultad' : 'Colocar Imagen de Facultad'}
-          </button>
+
+          <div className="min-w-0 flex-1 flex flex-col justify-between space-y-2 w-full">
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Credencial Estudiantil
+              </p>
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                {profile?.displayName || 'Estudiante UNAH'}
+              </p>
+              <p className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums truncate">
+                {profile?.studentAccountNumber
+                  ? `Cuenta: ${profile.studentAccountNumber}`
+                  : 'Sin número de cuenta vinculado'}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenUnahQrLink && (
+                  <button
+                    type="button"
+                    onClick={onOpenUnahQrLink}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-50 dark:hover:bg-sky-950/30 rounded-lg"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    1 · QR Registro
+                  </button>
+                )}
+
+                {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
+                  <button
+                    type="button"
+                    disabled={syncingCarnet}
+                    onClick={handleSyncCarnetClick}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg disabled:opacity-60"
+                  >
+                    {syncingCarnet ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    Auto UNAH
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenUnahLink}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Vincular UNAH
+                  </button>
+                )}
+
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
+                  {uploadingCarnet ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  2 · {profile?.carnetImageUrl ? 'Cambiar manual' : 'Cargar imagen'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="sr-only"
+                    onChange={(e) => void handleDirectCarnetFileChange(e)}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={openCarnetConfig}
+                  className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:underline px-1"
+                >
+                  Opciones
+                </button>
+              </div>
+              {carnetNote && (
+                <p
+                  className={`text-[11px] leading-snug ${
+                    carnetNote.found
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {carnetNote.text}
+                </p>
+              )}
+            </div>
+          </div>
         </div>
+      </section>
+
+      {/* Quick Workspace Shortcuts */}
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => onNavigate('pensum')}
+          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+        >
+          <FileSpreadsheet className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+              Control de Pensum ({courses.length})
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Clases, talleres y prácticas</p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('trayectoria')}
+          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+        >
+          <Compass className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-45" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+              Trayectoria ({stats.approvedCourses + inProgressCount})
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Aprobadas y en curso</p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('in_progress')}
+          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+        >
+          <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-translate-y-0.5" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+              Clases en Curso y QR ({inProgressCount})
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Puntajes del Campus Virtual</p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('ayuda')}
+          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+        >
+          <HelpCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-12" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+              Ayuda Guiada (4)
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Cómo usar la app paso a paso</p>
+          </div>
+        </button>
       </section>
 
       {/* 4-Column Academic KPI Strip */}
       <section aria-label="Resumen Académico UNAH" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Índice Académico Ponderado</p>
-          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Índice Académico Ponderado</p>
+          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.approvedUv > 0 ? `${stats.weightedAverage.toFixed(1)}%` : '—'}
           </p>
-          <p className="mt-1.5 text-xs text-slate-500">
+          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
             Escala UNAH 0–100% · Mínimo aprobación 65%
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Clases Aprobadas</p>
-          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unidades Aprobadas</p>
+          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.approvedCourses}
-            <span className="text-base font-normal text-slate-400"> / {stats.totalCourses}</span>
+            <span className="text-base font-normal text-slate-400 dark:text-slate-500"> / {stats.totalCourses}</span>
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            {stats.pendingCourses} asignaturas pendientes
+          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {stats.pendingCourses} pendientes · incluye talleres y prácticas
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Unidades Valorativas (UV)</p>
-          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unidades Valorativas (UV)</p>
+          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.approvedUv}
-            <span className="text-base font-normal text-slate-400"> / {stats.totalUv}</span>
+            <span className="text-base font-normal text-slate-400 dark:text-slate-500"> / {stats.totalUv}</span>
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {stats.totalUv - stats.approvedUv} UV restantes en pensum
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Avance de Carrera</p>
-          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Avance de Carrera</p>
+          <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.progressPercent.toFixed(1)}%
           </p>
-          <div className="mt-2.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+          <div className="mt-2.5 h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
             <div
               className="h-full bg-amber-500 rounded-full transition-all duration-300"
               style={{ width: `${Math.min(100, stats.progressPercent)}%` }}
@@ -199,12 +739,12 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* Anticipated Period & Projected General Index Calculator */}
+      {/* Anticipated Period & Projected General Index Calculator (Read-Only Campus Scores) */}
       <PeriodProjectionCard
         courses={courses}
-        onUpdateCourseGrade={onRecordCourseGrade}
         onPromoteInProgress={onPromoteInProgress}
         onOpenCampusImport={onOpenCampusImport}
+        onOpenUnahLink={onOpenUnahLink}
         onNavigateToInProgress={() => onNavigate('in_progress')}
       />
 
@@ -216,28 +756,37 @@ export function OverviewView({
         careerName={profile?.careerName}
       />
 
+      {/* Artículo 140 VOAE Hours by Area */}
+      <Art140Card
+        profile={profile}
+        onSaveArt140={onSaveArt140}
+        onSyncVoae={onSyncVoae}
+        onOpenUnahLink={onOpenUnahLink}
+      />
+
       {/* Period Academic Index Evolution Bar Chart */}
       <PeriodIndexChart
         courses={courses}
         overallAverage={stats.weightedAverage}
+        isDark={isDark}
         onNavigateToGrades={() => onNavigate('grades')}
       />
 
       {/* Difficulty Classification Overview */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Clasificación de Dificultad de tu Pensum
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {profile?.careerName || 'Carrera UNAH'} · Distribución entre clases fáciles, medias y difíciles
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {profile?.careerName || 'Carrera UNAH'} · Distribución entre unidades fáciles, medias y difíciles
             </p>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('plan')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap"
           >
             <CalendarRange className="w-4 h-4" />
             Planificar Períodos
@@ -245,110 +794,117 @@ export function OverviewView({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
-          <div className="border border-slate-200 rounded-lg p-4 space-y-2">
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex items-center justify-between">
               <DifficultyText difficulty="facil" />
-              <span className="font-mono text-xs tabular-nums text-slate-500">
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                 {stats.easyApproved + stats.easyPending} total
               </span>
             </div>
-            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-              {stats.easyPending} <span className="text-xs font-sans font-normal text-slate-500">por cursar</span>
+            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {stats.easyPending}{' '}
+              <span className="text-xs font-sans font-normal text-slate-500 dark:text-slate-400">por cursar</span>
             </p>
-            <p className="text-xs text-slate-500 tabular-nums">
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               {stats.easyApproved} aprobadas · Ideales para equilibrar carga académica
             </p>
           </div>
 
-          <div className="border border-slate-200 rounded-lg p-4 space-y-2">
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex items-center justify-between">
               <DifficultyText difficulty="media" />
-              <span className="font-mono text-xs tabular-nums text-slate-500">
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                 {stats.mediumApproved + stats.mediumPending} total
               </span>
             </div>
-            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-              {stats.mediumPending} <span className="text-xs font-sans font-normal text-slate-500">por cursar</span>
+            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {stats.mediumPending}{' '}
+              <span className="text-xs font-sans font-normal text-slate-500 dark:text-slate-400">por cursar</span>
             </p>
-            <p className="text-xs text-slate-500 tabular-nums">
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               {stats.mediumApproved} aprobadas · Carga disciplinar intermedia
             </p>
           </div>
 
-          <div className="border border-slate-200 rounded-lg p-4 space-y-2">
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex items-center justify-between">
               <DifficultyText difficulty="dificil" />
-              <span className="font-mono text-xs tabular-nums text-slate-500">
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                 {stats.hardApproved + stats.hardPending} total
               </span>
             </div>
-            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-              {stats.hardPending} <span className="text-xs font-sans font-normal text-slate-500">por cursar</span>
+            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {stats.hardPending}{' '}
+              <span className="text-xs font-sans font-normal text-slate-500 dark:text-slate-400">por cursar</span>
             </p>
-            <p className="text-xs text-slate-500 tabular-nums">
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               {stats.hardApproved} aprobadas · Requieren mayor dedicación semanal
             </p>
           </div>
         </div>
       </section>
 
-      {/* Two-Column Split: Eligible Next Courses + Recent Grades / Next Planned Period */}
+      {/* Two-Column Split: Eligible Next Courses + Next Planned Period */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between">
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                   Clases Habilitadas para Cursar
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Asignaturas pendientes cuyos requisitos ya aprobaste
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Asignaturas, talleres y prácticas cuyos requisitos ya aprobaste
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('grades')}
-                className="text-xs font-semibold text-slate-700 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
+                onClick={() => onNavigate('pensum')}
+                className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 whitespace-nowrap"
               >
-                Ver todas
+                Control Pensum
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {eligiblePending.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500">
-                <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto mb-2" />
-                Todas las asignaturas habilitadas han sido aprobadas.
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 mx-auto mb-2" />
+                Todas las asignaturas habilitadas han sido cursadas o aprobadas.
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {eligiblePending.map((course) => (
                   <div
                     key={course.id}
                     className="py-3 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono font-semibold text-slate-900">
+                      <div className="flex items-center gap-2 text-xs flex-wrap">
+                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {course.code}
                         </span>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <span className="font-mono tabular-nums text-slate-500">
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {course.uv} UV
                         </span>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {getCourseTypeLabel(course.courseType)}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                         <DifficultyText difficulty={course.difficulty} showIcon={false} />
                       </div>
-                      <p className="text-sm font-medium text-slate-900 truncate mt-0.5">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                         {course.name}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => onOpenGradeModal(course)}
-                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 rounded-lg transition-colors whitespace-nowrap shrink-0"
                     >
-                      Aprobar
+                      Ver ficha
                     </button>
                   </div>
                 ))}
@@ -357,43 +913,43 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-5">
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-5">
           {nextPlanPeriod ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                     Próximo Período Planificado: {nextPlanPeriod.label}
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                     Meta: {nextPlanPeriod.targetEasy} Fáciles · {nextPlanPeriod.targetMedium} Medias · {nextPlanPeriod.targetHard} Difíciles
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('plan')}
-                  className="text-xs font-semibold text-slate-700 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
+                  className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   Editar plan
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {nextPlanPeriod.courseIds.map((cid) => {
                   const c = courseById.get(cid);
                   if (!c) return null;
                   return (
                     <div key={cid} className="py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <span className="text-xs font-mono font-semibold text-slate-500">
-                          {c.code}
+                        <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
+                          {c.code} · {getCourseTypeLabel(c.courseType)}
                         </span>
-                        <p className="text-sm font-medium text-slate-900 truncate">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                           {c.name}
                         </p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
-                        <span className="text-xs font-mono tabular-nums text-slate-500">
+                        <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {c.uv} UV
                         </span>
                         <DifficultyText difficulty={c.difficulty} />
@@ -405,19 +961,19 @@ export function OverviewView({
             </div>
           ) : (
             <div className="py-6 text-center space-y-3">
-              <BookOpen className="w-7 h-7 text-slate-400 mx-auto" />
+              <BookOpen className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
               <div className="space-y-1">
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                   Aún no has generado tu plan de estudio
                 </h2>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Elige cuántas clases fáciles y difíciles deseas cursar por cada período PAC y genera tu ruta de graduación.
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                  Elige cuántas clases fáciles y difíciles deseas cursar por cada período PAC sin repetir cursadas ni aprobadas.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('plan')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
               >
                 <GraduationCap className="w-4 h-4" />
                 Ir al Planificador
@@ -425,17 +981,17 @@ export function OverviewView({
             </div>
           )}
 
-          <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
             {recentApproved.length > 0 && (
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-semibold text-slate-500">
-                    Notas aprobadas recientes
+                  <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Notas aprobadas recientes (Registro UNAH)
                   </h3>
                   <button
                     type="button"
                     onClick={() => onNavigate('grades')}
-                    className="text-xs font-semibold text-slate-700 hover:text-slate-900"
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                   >
                     Historial completo
                   </button>
@@ -443,11 +999,13 @@ export function OverviewView({
                 <div className="space-y-1.5">
                   {recentApproved.slice(0, 3).map((c) => (
                     <div key={c.id} className="flex items-center justify-between text-xs">
-                      <span className="text-slate-700 truncate">
-                        <span className="font-mono font-semibold text-slate-900 mr-1.5">{c.code}</span>
+                      <span className="text-slate-700 dark:text-slate-300 truncate">
+                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 mr-1.5">
+                          {c.code}
+                        </span>
                         {c.name}
                       </span>
-                      <span className="font-mono font-semibold tabular-nums text-emerald-700 shrink-0 ml-2">
+                      <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0 ml-2">
                         {c.grade}%
                       </span>
                     </div>
@@ -458,15 +1016,16 @@ export function OverviewView({
 
             <button
               type="button"
-              onClick={onOpenCampusImport}
-              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+              onClick={onOpenUnahLink}
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Actualizar desde Registro o Campus UNAH
+              Sincronizar Automáticamente desde Registro / Campus UNAH
             </button>
           </div>
         </section>
       </div>
+      {carnetLightbox}
     </div>
   );
 }
