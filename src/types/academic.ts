@@ -16,6 +16,16 @@ export const EMPTY_ART140_HOURS: Art140Areas = {
   social: 0,
 };
 
+export interface VoaeActivityRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  ambit: string;
+  hours: number;
+  status: string;
+  date: string;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -25,14 +35,21 @@ export interface UserProfile {
   careerLogoUrl?: string;
   carnetImageUrl?: string;
   studentAccountNumber?: string;
+  institutionalEmail?: string;
   unahLinked?: boolean;
+  registroLinked?: boolean;
+  campusLinked?: boolean;
   unahLastSyncAt?: string;
+  registroLastSyncAt?: string;
+  campusLastSyncAt?: string;
   qrProfileUrl?: string;
   trayectoriaAvatarMode?: TrayectoriaAvatarMode;
   trayectoriaAvatarUrl?: string;
   art140Hours?: Art140Areas;
   art140LastSyncAt?: string;
   voaeLinked?: boolean;
+  autoSyncEnabled?: boolean;
+  lastSyncSummary?: string;
 }
 
 export interface CourseRecord {

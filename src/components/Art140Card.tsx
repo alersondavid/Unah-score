@@ -47,6 +47,7 @@ export interface SyncVoaeResponse {
 
 interface Art140CardProps {
   profile: UserProfile | null;
+  voaeActivities?: VoaeActivitySummary[];
   onSaveArt140: (
     hours: Art140Areas,
     options?: { voaeLinked?: boolean; art140LastSyncAt?: string }
@@ -106,6 +107,7 @@ const TARGET_TOTAL_HOURS = 60;
 
 export const Art140Card: React.FC<Art140CardProps> = ({
   profile,
+  voaeActivities: externalActivities,
   onSaveArt140,
   onSyncVoae,
 }) => {
@@ -121,6 +123,9 @@ export const Art140Card: React.FC<Art140CardProps> = ({
   const [voaePassword, setVoaePassword] = useState('');
   const [rawConstanciaText, setRawConstanciaText] = useState('');
   const [activities, setActivities] = useState<VoaeActivitySummary[]>(() => {
+    if (externalActivities && externalActivities.length > 0) {
+      return externalActivities;
+    }
     try {
       const storageKey = `unah-voae-activities-${profile?.uid || 'anon'}`;
       const raw = localStorage.getItem(storageKey);
@@ -143,6 +148,10 @@ export const Art140Card: React.FC<Art140CardProps> = ({
   }, [profile?.studentAccountNumber, voaeAccount]);
 
   useEffect(() => {
+    if (externalActivities && externalActivities.length > 0) {
+      setActivities(externalActivities);
+      return;
+    }
     if (!profile?.uid) return;
     try {
       const raw = localStorage.getItem(`unah-voae-activities-${profile.uid}`);
@@ -152,7 +161,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
     } catch {
       // Ignore storage error
     }
-  }, [profile?.uid]);
+  }, [profile?.uid, externalActivities]);
 
   const persistActivitiesCache = (items: VoaeActivitySummary[]) => {
     setActivities(items);

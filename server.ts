@@ -15,21 +15,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 
-const FIREBASE_CONFIG_PATH = path.resolve(__dirname, 'firebase-applet-config.json');
-let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
-try {
-  if (fs.existsSync(FIREBASE_CONFIG_PATH)) {
-    const rawCfg = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf-8')) as {
-      projectId?: string;
-    };
-    if (rawCfg.projectId) {
-      firebaseProjectId = rawCfg.projectId;
-    }
-  }
-} catch {
-  // Keep env fallback
-}
-
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
@@ -168,108 +153,105 @@ async function generateWithResilience(params: {
   throw lastError;
 }
 
-// ---------- Firebase Bearer Token Verification ----------
+// ---------- Internal Session & Local Account Authentication ----------
 
-let googleCertCache: { certs: Record<string, string>; expiresAt: number } | null = null;
-
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
-  if (googleCertCache && Date.now() < googleCertCache.expiresAt) {
-    return googleCertCache.certs;
-  }
-
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
-    { signal: AbortSignal.timeout(7000) }
-  );
-  if (!resp.ok) {
-    throw new Error('No se pudieron obtener las llaves públicas de Firebase Auth.');
-  }
-
-  const certs = (await resp.json()) as Record<string, string>;
-  const cc = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
-  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600 * 1000;
-  googleCertCache = { certs, expiresAt: Date.now() + Math.min(ttlMs, 6 * 3600 * 1000) };
-  return certs;
-}
-
-interface VerifiedFirebaseUser {
+interface VerifiedInternalUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  authKind: 'internal';
+  accountNumber?: string;
 }
 
-async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebaseUser | null> {
+function parseCookieHeaderValue(req: Request, cookieName: string): string {
+  const rawCookie = String(req.headers.cookie || '');
+  if (!rawCookie) return '';
+  for (const part of rawCookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    if (k === cookieName) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return '';
+}
+
+const INST_SESSION_COOKIE = 'unah_inst_session';
+
+async function signInstitutionalSessionToken(payload: {
+  instId: string;
+  email: string;
+  accountNumber: string;
+}): Promise<string> {
+  const key = await getVaultSecretKey();
+  const body = {
+    instId: payload.instId,
+    email: payload.email.toLowerCase().trim(),
+    accountNumber: payload.accountNumber.replace(/\D/g, '').trim(),
+    exp: Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
+  };
+  const encoded = Buffer.from(JSON.stringify(body), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', key).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+async function verifyInstitutionalSession(req: Request): Promise<VerifiedInternalUser | null> {
+  let token = '';
   const authHeader = String(req.headers.authorization || '').trim();
-  if (!authHeader.startsWith('Bearer ')) {
-    return null;
+  if (authHeader.startsWith('Institutional ')) {
+    token = authHeader.slice(14).trim();
+  } else if (authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    token = parseCookieHeaderValue(req, INST_SESSION_COOKIE);
   }
-  const token = authHeader.slice(7).trim();
-  const segments = token.split('.');
-  if (segments.length !== 3) {
-    return null;
-  }
+  if (!token || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
 
   try {
-    const header = JSON.parse(Buffer.from(segments[0], 'base64url').toString('utf-8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    const payload = JSON.parse(Buffer.from(segments[1], 'base64url').toString('utf-8')) as {
-      aud?: string;
-      iss?: string;
-      sub?: string;
-      exp?: number;
-      iat?: number;
+    const key = await getVaultSecretKey();
+    const expectedSig = crypto.createHmac('sha256', key).update(encoded).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as {
+      instId?: string;
       email?: string;
-      email_verified?: boolean;
+      accountNumber?: string;
+      exp?: number;
     };
-
-    if (header.alg !== 'RS256' || !header.kid) return null;
-    if (!firebaseProjectId) return null;
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (payload.aud !== firebaseProjectId) return null;
-    if (payload.iss !== `https://securetoken.google.com/${firebaseProjectId}`) return null;
-    if (!payload.sub || typeof payload.sub !== 'string') return null;
-    if (!payload.exp || payload.exp <= nowSec - 30) return null;
-    if (!payload.iat || payload.iat > nowSec + 300) return null;
-
-    const certs = await getFirebasePublicCerts();
-    const certPem = certs[header.kid];
-    if (!certPem) return null;
-
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${segments[0]}.${segments[1]}`);
-    verifier.end();
-
-    const sigBuf = Buffer.from(segments[2], 'base64url');
-    const valid = verifier.verify(certPem, sigBuf);
-    if (!valid) return null;
-
+    if (!parsed.instId || !parsed.exp || parsed.exp <= Math.floor(Date.now() / 1000)) {
+      return null;
+    }
     return {
-      uid: payload.sub,
-      email: String(payload.email || ''),
-      emailVerified: Boolean(payload.email_verified),
+      uid: parsed.instId,
+      email: String(parsed.email || ''),
+      emailVerified: true,
+      authKind: 'internal',
+      accountNumber: String(parsed.accountNumber || ''),
     };
   } catch {
     return null;
   }
 }
 
-async function requireAuthenticatedUser(req: Request, res: Response): Promise<VerifiedFirebaseUser | null> {
-  const verified = await verifyFirebaseBearerToken(req);
-  if (!verified) {
-    res.status(401).json({ error: 'Sesión no autorizada. Inicia sesión nuevamente.' });
-    return null;
+async function verifyAnyAuthenticatedUser(req: Request): Promise<VerifiedInternalUser | null> {
+  return verifyInstitutionalSession(req);
+}
+
+async function requireAuthenticatedUser(req: Request, res: Response): Promise<VerifiedInternalUser | null> {
+  const user = await verifyInstitutionalSession(req);
+  if (user) {
+    return user;
   }
-  if (!verified.emailVerified) {
-    res.status(403).json({
-      error: 'Debes verificar tu correo electrónico antes de vincular o sincronizar tu cuenta personal.',
-    });
-    return null;
-  }
-  return verified;
+
+  res.status(401).json({ error: 'Sesión no autorizada. Inicia sesión nuevamente.' });
+  return null;
 }
 
 // ---------- Server-Side AES-256-GCM Credential Vault ----------
@@ -295,7 +277,10 @@ async function getVaultSecretKey(): Promise<Buffer> {
 interface StoredUnahCredentials {
   unahUser: string;
   unahPassword: string;
+  registroPassword?: string;
   accountNumber: string;
+  institutionalEmail?: string;
+  qrProfileUrl?: string;
   linkedAt: string;
   lastSyncAt?: string;
 }
@@ -464,7 +449,7 @@ async function validateAndBindUniversityAccount(params: {
   ) {
     return {
       ok: false,
-      error: `Esta cuenta de Firestore (${params.email || 'actual'}) ya está asociada a la cuenta universitaria ${existingCreds.accountNumber}. Cada cuenta universitaria debe crear su propia cuenta de Firestore mediante su correo electrónico o cuenta de Gmail.`,
+      error: `Esta cuenta interna (${params.email || 'actual'}) ya está asociada a la cuenta universitaria ${existingCreds.accountNumber}. Cada estudiante debe usar su propia sesión para su número de cuenta.`,
     };
   }
 
@@ -475,7 +460,7 @@ async function validateAndBindUniversityAccount(params: {
     const ownerHint = existingOwner.maskedEmail ? ` (${existingOwner.maskedEmail})` : '';
     return {
       ok: false,
-      error: `La cuenta universitaria ${cleanAccount} ya tiene su propia cuenta de Firestore registrada${ownerHint}. Inicia sesión con el correo electrónico o Gmail correspondiente.`,
+      error: `La cuenta universitaria ${cleanAccount} ya está vinculada a otra cuenta interna registrada${ownerHint}. Inicia sesión con esa cuenta para acceder.`,
     };
   }
 
@@ -511,6 +496,62 @@ async function releaseUniversityAccountBindingForUid(uid: string): Promise<void>
   }
 }
 
+// ---------- Internal Local Accounts & Encrypted Workspace Store ----------
+
+const LOCAL_ACCOUNTS_PATH = path.join(VAULT_DIR, 'local-accounts.json');
+const WORKSPACES_DIR = path.join(VAULT_DIR, 'workspaces');
+
+interface LocalAccountRecord {
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  salt: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+async function readLocalAccounts(): Promise<Record<string, LocalAccountRecord>> {
+  try {
+    const raw = await fsPromises.readFile(LOCAL_ACCOUNTS_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as Record<string, LocalAccountRecord>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeLocalAccounts(accounts: Record<string, LocalAccountRecord>): Promise<void> {
+  await fsPromises.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
+  await fsPromises.writeFile(LOCAL_ACCOUNTS_PATH, JSON.stringify(accounts), { mode: 0o600 });
+}
+
+function hashPasswordScrypt(password: string, saltHex: string): string {
+  return crypto.scryptSync(password, saltHex, 64).toString('hex');
+}
+
+function workspaceFilePathForUid(uid: string): string {
+  const digest = crypto.createHash('sha256').update(`ws:${uid}`).digest('hex');
+  return path.join(WORKSPACES_DIR, `${digest}.json`);
+}
+
+async function readInternalWorkspace(uid: string): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = await fsPromises.readFile(workspaceFilePathForUid(uid), 'utf-8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeInternalWorkspace(uid: string, workspace: Record<string, unknown>): Promise<void> {
+  await fsPromises.mkdir(WORKSPACES_DIR, { recursive: true, mode: 0o700 });
+  await fsPromises.writeFile(workspaceFilePathForUid(uid), JSON.stringify(workspace), {
+    mode: 0o600,
+  });
+}
+
 // ---------- Cookie Jar & UNAH Portal Sync Helpers ----------
 
 class SimpleCookieJar {
@@ -526,13 +567,22 @@ class SimpleCookieJar {
           : [];
 
     for (const raw of setCookies) {
-      const firstPart = raw.split(';')[0]?.trim();
+      const parts = raw.split(';');
+      const firstPart = parts[0]?.trim();
       if (!firstPart) continue;
       const eqIdx = firstPart.indexOf('=');
       if (eqIdx <= 0) continue;
       const name = firstPart.slice(0, eqIdx).trim();
       const val = firstPart.slice(eqIdx + 1).trim();
-      if (name) {
+      if (!name) continue;
+      const attrStr = parts.slice(1).join(';').toLowerCase();
+      const isExpired =
+        /max-age\s*=\s*0\b/.test(attrStr) ||
+        /expires\s*=[^;]*(?:1970|1969)/.test(attrStr) ||
+        val === '';
+      if (isExpired) {
+        this.cookies.delete(name);
+      } else {
         this.cookies.set(name, val);
       }
     }
@@ -543,6 +593,82 @@ class SimpleCookieJar {
       .map(([k, v]) => `${k}=${v}`)
       .join('; ');
   }
+}
+
+const UNAH_BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+async function fetchWithCookies(
+  jar: SimpleCookieJar,
+  initialUrl: string,
+  init: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+    requireUnahHost?: boolean;
+  } = {},
+  maxRedirects = 8
+): Promise<{ response: globalThis.Response; finalUrl: string }> {
+  let currentUrl = initialUrl;
+  let method = (init.method || 'GET').toUpperCase();
+  let body = init.body;
+  const timeoutMs = init.timeoutMs ?? 9000;
+  const requireUnahHost = init.requireUnahHost ?? true;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const parsedCurrent = new URL(currentUrl);
+    if (requireUnahHost && !isAllowedUnahHost(parsedCurrent.hostname)) {
+      throw new Error('OUTSIDE_UNAH');
+    }
+
+    const cookieHeader = jar.toHeader();
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': UNAH_BROWSER_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'es-HN,es;q=0.9,en;q=0.8',
+      ...(init.headers || {}),
+    };
+    if (cookieHeader) {
+      reqHeaders.Cookie = cookieHeader;
+    } else {
+      delete reqHeaders.Cookie;
+    }
+    if (method === 'GET' || method === 'HEAD') {
+      delete reqHeaders['Content-Type'];
+    }
+
+    const resp = await fetch(currentUrl, {
+      method,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: reqHeaders,
+      ...(body !== undefined && method !== 'GET' && method !== 'HEAD' ? { body } : {}),
+    });
+
+    jar.absorbFromHeaders(resp.headers);
+
+    const status = resp.status;
+    const location = resp.headers.get('location');
+    if (status >= 300 && status < 400 && location) {
+      // Drain body cleanly before following redirect
+      await resp.arrayBuffer().catch(() => undefined);
+      const nextUrl = new URL(location, currentUrl).toString();
+      if (requireUnahHost && !isAllowedUnahHost(new URL(nextUrl).hostname)) {
+        throw new Error('OUTSIDE_UNAH');
+      }
+      if (status === 301 || status === 302 || status === 303) {
+        method = 'GET';
+        body = undefined;
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return { response: resp, finalUrl: currentUrl };
+  }
+
+  throw new Error('TOO_MANY_REDIRECTS');
 }
 
 function normalizeCourseCode(code: string): string {
@@ -588,7 +714,7 @@ function htmlToStructuredText(html: string): string {
 
 function normalizePacLabel(yearRaw: string, periodRaw: string): string {
   const year = yearRaw.trim();
-  const p = periodRaw.trim().toUpperCase();
+  const p = periodRaw.trim().toUpperCase().replace(/^0+/, '');
   if (p === '1' || p === 'I' || p === 'IPAC') return `${year} - I PAC`;
   if (p === '2' || p === 'II' || p === 'IIPAC') return `${year} - II PAC`;
   if (p === '3' || p === 'III' || p === 'IIIPAC') return `${year} - III PAC`;
@@ -706,9 +832,9 @@ function extractRegistroUnahDeterministic(
   const rows: DeterministicRegistroRow[] = [];
 
   const patternA =
-    /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+\d{3,5})?\s+(20\d{2}|19\d{2})\s+([123]|I{1,3})\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
+    /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+\d{3,5})?\s+(20\d{2}|19\d{2})\s+(0?[123]|I{1,3})\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
   const patternB =
-    /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+\d{3,5})?\s+(20\d{2}|19\d{2})\s*[-/]\s*([123]|I{1,3})(?:\s*PAC)?\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
+    /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+\d{3,5})?\s+(20\d{2}|19\d{2})\s*[-/]\s*(0?[123]|I{1,3})(?:\s*PAC)?\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
 
   for (const rawLine of lines) {
     const cleanedLine = rawLine
@@ -757,23 +883,153 @@ function extractRegistroUnahDeterministic(
   return { rows, detectedCareer };
 }
 
-function extractHiddenInputs(html: string): Record<string, string> {
-  const fields: Record<string, string> = {};
+function extractAspNetLoginForm(
+  html: string,
+  currentUrl: string,
+  accountNumber: string,
+  password: string
+): { actionUrl: string; formBody: string; hasCredentialFields: boolean } {
+  const formTagMatch = html.match(/<form\b[^>]*\baction=["']([^"']+)["'][^>]*>/i);
+  let actionUrl = currentUrl;
+  if (formTagMatch?.[1]) {
+    try {
+      const candidate = new URL(formTagMatch[1].replace(/&amp;/g, '&'), currentUrl);
+      if (isAllowedUnahHost(candidate.hostname)) {
+        actionUrl = candidate.toString();
+      }
+    } catch {
+      // Keep currentUrl fallback
+    }
+  }
+
+  const hiddenAndText: Record<string, string> = {};
+  const submitButtons: Array<{ name: string; value: string }> = [];
+  let userField = '';
+  let passField = '';
+
   const inputRe = /<input\b[^>]*>/gi;
   let m: RegExpExecArray | null;
   while ((m = inputRe.exec(html)) !== null) {
     const tag = m[0];
-    const nameMatch = tag.match(/\bname=["']([^"']+)["']/i);
-    if (!nameMatch) continue;
-    const valMatch = tag.match(/\bvalue=["']([^"']*)["']/i);
-    fields[nameMatch[1]] = valMatch ? valMatch[1] : '';
+    const name = tag.match(/\bname=["']([^"']+)["']/i)?.[1] ?? '';
+    if (!name) continue;
+    const type = (tag.match(/\btype=["']([^"']+)["']/i)?.[1] ?? 'text').toLowerCase();
+    const val = tag.match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '';
+
+    if (type === 'submit' || type === 'image') {
+      submitButtons.push({ name, value: val || 'Ingresar' });
+      continue;
+    }
+    if (type === 'button' || type === 'reset' || type === 'checkbox' || type === 'radio') {
+      continue;
+    }
+
+    if (type === 'password' || /clave|pass|contra|txt_?clave/i.test(name)) {
+      if (!passField) passField = name;
+    } else if (type === 'text' && /cuenta|usuario|user|txt_?cuenta/i.test(name)) {
+      if (!userField) userField = name;
+    }
+
+    hiddenAndText[name] = val;
   }
-  return fields;
+
+  if (!userField) {
+    userField =
+      Object.keys(hiddenAndText).find((k) => /cuenta|usuario|user|txt_?cuenta/i.test(k)) ||
+      'ctl00$MainContent$txt_cuenta';
+  }
+  if (!passField) {
+    passField =
+      Object.keys(hiddenAndText).find((k) => /clave|pass|contra|txt_?clave/i.test(k)) ||
+      'ctl00$MainContent$txt_clave';
+  }
+
+  const chosenButton =
+    submitButtons.find((b) =>
+      /button1|btnIngresar|btnEntrar|btnLogin|btnAceptar|ingresar|entrar|login/i.test(
+        `${b.name} ${b.value}`
+      )
+    ) || submitButtons[0];
+
+  const form = new URLSearchParams();
+  for (const [k, v] of Object.entries(hiddenAndText)) {
+    form.set(k, v);
+  }
+  form.set(userField, accountNumber);
+  form.set(passField, password);
+  if (chosenButton) {
+    form.set(chosenButton.name, chosenButton.value || 'Ingresar');
+  }
+
+  return {
+    actionUrl,
+    formBody: form.toString(),
+    hasCredentialFields: Boolean(hiddenAndText[userField] !== undefined || Object.keys(hiddenAndText).length > 0),
+  };
+}
+
+function isRegistroInvalidCredentialsText(plainLower: string): boolean {
+  return (
+    plainLower.includes('cuenta o contraseña incorrecta') ||
+    plainLower.includes('cuenta o contrasena incorrecta') ||
+    plainLower.includes('contraseña incorrecta') ||
+    plainLower.includes('datos incorrectos') ||
+    plainLower.includes('usuario o clave') ||
+    plainLower.includes('credenciales incorrectas') ||
+    plainLower.includes('credenciales inválidas') ||
+    plainLower.includes('credenciales invalidas') ||
+    plainLower.includes('clave incorrecta') ||
+    plainLower.includes('número de cuenta no existe') ||
+    plainLower.includes('usuario no existe') ||
+    plainLower.includes('usuario bloqueado')
+  );
+}
+
+function isRegistroLoginPage(finalUrl: string, html: string): boolean {
+  const lowerUrl = finalUrl.toLowerCase();
+  if (lowerUrl.includes('loginestudiantes.aspx')) {
+    return /txt_?cuenta|txt_?clave|button1/i.test(html);
+  }
+  return /name=["'][^"']*txt_?clave[^"']*["']/i.test(html) && /LoginEstudiantes/i.test(html);
+}
+
+function discoverRegistroStudentLinks(html: string, baseUrl: string): string[] {
+  const discovered = new Set<string>();
+  const hrefRe = /<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = hrefRe.exec(html)) !== null) {
+    const rawHref = (m[1] || '').trim().replace(/&amp;/g, '&');
+    const linkText = htmlToStructuredText(m[2] || '').toLowerCase();
+    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
+    const combined = `${rawHref.toLowerCase()} ${linkText}`;
+    if (
+      !/historial|calificaci|notas|forma\s*0?3|matricul|carnet|credencial|voae|140|estudiante|academ/i.test(
+        combined
+      )
+    ) {
+      continue;
+    }
+    if (/logout|salir|cerrar|recuperar|crear\s*expediente/i.test(combined)) continue;
+    try {
+      const resolved = new URL(rawHref, baseUrl);
+      if (isAllowedUnahHost(resolved.hostname) && /\.aspx/i.test(resolved.pathname)) {
+        discovered.add(resolved.toString());
+      }
+    } catch {
+      // Ignore malformed relative href
+    }
+  }
+  return Array.from(discovered);
 }
 
 function isAllowedUnahHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
-  return host === 'unah.edu.hn' || host.endsWith('.unah.edu.hn');
+  return (
+    host === 'unah.edu.hn' ||
+    host.endsWith('.unah.edu.hn') ||
+    host === 'unah.hn' ||
+    host.endsWith('.unah.hn')
+  );
 }
 
 async function fetchUnahImageAsDataUrl(
@@ -907,6 +1163,7 @@ async function createRegistroSessionJar(
   ok: boolean;
   jar: SimpleCookieJar;
   postHtml?: string;
+  postUrl?: string;
   challengeReason?: 'invalid_credentials' | 'portal_challenge' | 'unreachable';
   message?: string;
 }> {
@@ -914,16 +1171,10 @@ async function createRegistroSessionJar(
   const jar = new SimpleCookieJar();
 
   try {
-    const getResp = await fetch(loginUrl, {
+    const { response: getResp, finalUrl: getFinalUrl } = await fetchWithCookies(jar, loginUrl, {
       method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(7000),
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-        Accept: 'text/html,application/xhtml+xml',
-      },
+      timeoutMs: 9000,
     });
-    jar.absorbFromHeaders(getResp.headers);
 
     if (!getResp.ok) {
       return {
@@ -935,7 +1186,7 @@ async function createRegistroSessionJar(
     }
 
     const loginHtml = await getResp.text();
-    const hasCaptcha = /recaptcha|g-recaptcha|hcaptcha|captcha/i.test(loginHtml);
+    const hasCaptcha = /g-recaptcha|hcaptcha|cf-turnstile|captcha/i.test(loginHtml);
     if (hasCaptcha) {
       return {
         ok: false,
@@ -946,56 +1197,47 @@ async function createRegistroSessionJar(
       };
     }
 
-    const hidden = extractHiddenInputs(loginHtml);
-    const userField =
-      Object.keys(hidden).find((k) => /cuenta|usuario|user|txtCuenta/i.test(k)) ||
-      'ctl00$ContentPlaceHolder1$txtCuenta';
-    const passField =
-      Object.keys(hidden).find((k) => /clave|pass|contra|txtClave/i.test(k)) ||
-      'ctl00$ContentPlaceHolder1$txtClave';
-    const btnField =
-      Object.keys(hidden).find((k) => /btnIngresar|btnEntrar|btnLogin|btnAceptar/i.test(k)) || '';
+    const { actionUrl, formBody } = extractAspNetLoginForm(
+      loginHtml,
+      getFinalUrl,
+      accountNumber,
+      unahPassword
+    );
 
-    const form = new URLSearchParams();
-    for (const [k, v] of Object.entries(hidden)) {
-      form.set(k, v);
-    }
-    form.set(userField, accountNumber);
-    form.set(passField, unahPassword);
-    if (btnField) {
-      form.set(btnField, 'Ingresar');
-    }
-
-    const postResp = await fetch(loginUrl, {
+    const { response: postResp, finalUrl: postFinalUrl } = await fetchWithCookies(jar, actionUrl, {
       method: 'POST',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
+      timeoutMs: 10000,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Cookie: jar.toHeader(),
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-        Referer: loginUrl,
+        Origin: 'https://serviciosestudiantiles.unah.edu.hn',
+        Referer: getFinalUrl,
       },
-      body: form.toString(),
+      body: formBody,
     });
-    jar.absorbFromHeaders(postResp.headers);
+
     const postHtml = await postResp.text();
     const postTextLower = htmlToStructuredText(postHtml).toLowerCase();
 
-    if (
-      postTextLower.includes('contraseña incorrecta') ||
-      postTextLower.includes('datos incorrectos') ||
-      postTextLower.includes('usuario o clave')
-    ) {
+    if (isRegistroInvalidCredentialsText(postTextLower)) {
       return {
         ok: false,
         jar,
         challengeReason: 'invalid_credentials',
-        message: 'Registro UNAH rechazó las credenciales ingresadas.',
+        message: 'Registro UNAH (serviciosestudiantiles.unah.edu.hn) indicó: Cuenta o contraseña incorrecta.',
       };
     }
 
-    return { ok: true, jar, postHtml };
+    if (isRegistroLoginPage(postFinalUrl, postHtml)) {
+      return {
+        ok: false,
+        jar,
+        challengeReason: 'portal_challenge',
+        message:
+          'Registro UNAH no inició sesión con las credenciales enviadas. Verifica tu número de cuenta (11 dígitos) y contraseña de Registro.',
+      };
+    }
+
+    return { ok: true, jar, postHtml, postUrl: postFinalUrl };
   } catch {
     return {
       ok: false,
@@ -1036,6 +1278,9 @@ interface PortalSyncOutcome {
   enrolledCourses?: UnahSyncCourse[];
   art140Hours?: Art140HoursServer;
   detectedCareer?: string;
+  detectedFaculty?: string;
+  studentName?: string;
+  studentAccountNumber?: string;
   carnetImageUrl?: string;
 }
 
@@ -1528,160 +1773,150 @@ async function attemptRegistroUnahSync(
   unahPassword: string,
   existingCourses: Array<{ code: string; name: string }>
 ): Promise<PortalSyncOutcome> {
-  const loginUrl = 'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/LoginEstudiantes.aspx';
   const historialUrl = 'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/HistorialEstudiante.aspx';
-  const jar = new SimpleCookieJar();
+  const cleanAccount = accountNumber.replace(/\D+/g, '').trim();
+
+  if (!/^\d{8,15}$/.test(cleanAccount) || unahPassword.length < 4) {
+    return {
+      portal: 'registro',
+      status: 'unreachable',
+      message: 'Se requiere número de cuenta UNAH (11 dígitos) y contraseña de Registro para vincular.',
+      courses: [],
+    };
+  }
 
   try {
-    const getResp = await fetch(loginUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(7000),
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-        Accept: 'text/html,application/xhtml+xml',
-      },
-    });
-    jar.absorbFromHeaders(getResp.headers);
-
-    if (!getResp.ok) {
+    const loginSession = await createRegistroSessionJar(cleanAccount, unahPassword);
+    if (!loginSession.ok) {
       return {
         portal: 'registro',
-        status: 'unreachable',
-        message: `Registro UNAH respondió con estado HTTP ${getResp.status}.`,
+        status: loginSession.challengeReason || 'unreachable',
+        message: loginSession.message || 'No se pudo iniciar sesión en Registro UNAH.',
         courses: [],
       };
     }
 
-    const loginHtml = await getResp.text();
-    const hasCaptcha = /recaptcha|g-recaptcha|hcaptcha|captcha/i.test(loginHtml);
-    if (hasCaptcha) {
-      return {
-        portal: 'registro',
-        status: 'portal_challenge',
-        message:
-          'Registro UNAH requiere verificación interactiva (reCAPTCHA) en el portal oficial. Tu vinculación quedó guardada; puedes actualizar notas aprobadas desde "Actualizar Notas" importando tu Historial oficial.',
-        courses: [],
-      };
-    }
+    const jar = loginSession.jar;
+    const postHtml = loginSession.postHtml || '';
+    const postUrl = loginSession.postUrl || historialUrl;
 
-    const hidden = extractHiddenInputs(loginHtml);
-    const userField =
-      Object.keys(hidden).find((k) => /cuenta|usuario|user|txtCuenta/i.test(k)) ||
-      'ctl00$ContentPlaceHolder1$txtCuenta';
-    const passField =
-      Object.keys(hidden).find((k) => /clave|pass|contra|txtClave/i.test(k)) ||
-      'ctl00$ContentPlaceHolder1$txtClave';
-    const btnField =
-      Object.keys(hidden).find((k) => /btnIngresar|btnEntrar|btnLogin|btnAceptar/i.test(k)) || '';
-
-    const form = new URLSearchParams();
-    for (const [k, v] of Object.entries(hidden)) {
-      form.set(k, v);
-    }
-    form.set(userField, accountNumber);
-    form.set(passField, unahPassword);
-    if (btnField) {
-      form.set(btnField, 'Ingresar');
-    }
-
-    const postResp = await fetch(loginUrl, {
-      method: 'POST',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Cookie: jar.toHeader(),
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-        Referer: loginUrl,
-      },
-      body: form.toString(),
-    });
-    jar.absorbFromHeaders(postResp.headers);
-    const postHtml = await postResp.text();
-    const postTextLower = htmlToStructuredText(postHtml).toLowerCase();
-
-    if (
-      postTextLower.includes('contraseña incorrecta') ||
-      postTextLower.includes('datos incorrectos') ||
-      postTextLower.includes('usuario o clave')
-    ) {
-      return {
-        portal: 'registro',
-        status: 'invalid_credentials',
-        message: 'Registro UNAH rechazó las credenciales ingresadas.',
-        courses: [],
-      };
-    }
-
-    const histResp = await fetch(historialUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        Cookie: jar.toHeader(),
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-      },
-    });
-    const histHtml = await histResp.text();
+    const { response: histResp, finalUrl: histFinalUrl } = await fetchWithCookies(
+      jar,
+      historialUrl,
+      { method: 'GET', timeoutMs: 9000 }
+    );
+    const histHtml = histResp.ok ? await histResp.text() : '';
     const histPlain = htmlToStructuredText(histHtml);
-    const histLower = histPlain.toLowerCase();
+    const histBouncedToLogin = isRegistroLoginPage(histFinalUrl, histHtml);
 
-    if (
-      histLower.includes('iniciar sesión') ||
-      histLower.includes('iniciar sesion') ||
-      histLower.includes('txtcuenta') ||
-      histHtml.includes('LoginEstudiantes')
-    ) {
-      return {
-        portal: 'registro',
-        status: 'portal_challenge',
-        message:
-          'Registro UNAH solicitó verificación adicional de sesión. Vinculación guardada; usa "Actualizar Notas" si el portal oficial bloquea consultas automáticas.',
-        courses: [],
-      };
+    let detectedCareer = '';
+    let studentName = '';
+    let detectedFaculty = '';
+    let carnetImageUrl: string | undefined;
+
+    const existingByNorm = new Map<string, { code: string; name: string }>();
+    for (const c of existingCourses) {
+      existingByNorm.set(normalizeCourseCode(c.code), c);
     }
 
-    const { rows, detectedCareer } = extractRegistroUnahDeterministic(histPlain, existingCourses);
-    let carnetImageUrl =
-      (await extractStudentPhotoFromHtml(histHtml, historialUrl, jar.toHeader())) ||
-      (await extractStudentPhotoFromHtml(postHtml, loginUrl, jar.toHeader()));
+    let rows: DeterministicRegistroRow[] = [];
+    if (!histBouncedToLogin && histPlain) {
+      const det = extractRegistroUnahDeterministic(histPlain, existingCourses);
+      rows = det.rows;
+      detectedCareer = det.detectedCareer;
+    }
+
+    const histProfile = extractRegistroStudentProfile(histPlain, histFinalUrl);
+    const postProfile = extractRegistroStudentProfile(htmlToStructuredText(postHtml), postUrl);
+    detectedCareer = detectedCareer || histProfile.detectedCareer || postProfile.detectedCareer;
+    studentName = histProfile.studentName || postProfile.studentName;
+    detectedFaculty = histProfile.detectedFaculty || postProfile.detectedFaculty;
+
+    const cookieHeader = jar.toHeader();
+    carnetImageUrl =
+      (!histBouncedToLogin
+        ? await extractStudentPhotoFromHtml(histHtml, histFinalUrl, cookieHeader, cleanAccount)
+        : undefined) ||
+      (await extractStudentPhotoFromHtml(postHtml, postUrl, cookieHeader, cleanAccount));
 
     let forma03Courses: UnahSyncCourse[] = [];
     let art140Hours: Art140HoursServer | undefined;
 
-    const extraRegistroPages = [
+    const extraPagesSet = new Set<string>([
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/MainEstudiantes.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/estudiantes/MainEstudiantes.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Forma03.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Matricula/Forma03.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/HistorialAcademico.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CalificacionesPeriodo.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/MenuEstudiantes.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CarnetEstudiantil.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/VOAE.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/HorasVOAE.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Articulo140.aspx',
-    ];
+      ...discoverRegistroStudentLinks(postHtml, postUrl),
+      ...(!histBouncedToLogin ? discoverRegistroStudentLinks(histHtml, histFinalUrl) : []),
+    ]);
+    extraPagesSet.delete(historialUrl);
+
+    const extraRegistroPages = Array.from(extraPagesSet).slice(0, 16);
+    const seenVisitedUrls = new Set<string>([histFinalUrl]);
+    let altHistPlain = '';
 
     for (const pageUrl of extraRegistroPages) {
       try {
-        const extraResp = await fetch(pageUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(4000),
-          headers: {
-            Cookie: jar.toHeader(),
-            'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-          },
-        });
+        const { response: extraResp, finalUrl: extraFinalUrl } = await fetchWithCookies(
+          jar,
+          pageUrl,
+          { method: 'GET', timeoutMs: 5500 }
+        );
         if (!extraResp.ok) continue;
+        if (seenVisitedUrls.has(extraFinalUrl)) continue;
+        seenVisitedUrls.add(extraFinalUrl);
+
         const extraHtml = await extraResp.text();
+        if (isRegistroLoginPage(extraFinalUrl, extraHtml)) continue;
+
+        const extraPlain = htmlToStructuredText(extraHtml);
+        const extraProfile = extractRegistroStudentProfile(extraPlain, extraFinalUrl);
+        if (!studentName && extraProfile.studentName) studentName = extraProfile.studentName;
+        if (!detectedCareer && extraProfile.detectedCareer) detectedCareer = extraProfile.detectedCareer;
+        if (!detectedFaculty && extraProfile.detectedFaculty) detectedFaculty = extraProfile.detectedFaculty;
 
         if (!carnetImageUrl) {
           carnetImageUrl = await extractStudentPhotoFromHtml(
             extraHtml,
-            extraResp.url || pageUrl,
-            jar.toHeader()
+            extraFinalUrl,
+            jar.toHeader(),
+            cleanAccount
           );
         }
 
-        if (pageUrl.includes('Forma03')) {
+        // If MainEstudiantes/MenuEstudiantes exposes links for Historial/Forma03, discover them
+        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio/i.test(extraFinalUrl)) {
+          for (const nestedUrl of discoverRegistroStudentLinks(extraHtml, extraFinalUrl)) {
+            if (!seenVisitedUrls.has(nestedUrl) && !extraPagesSet.has(nestedUrl) && extraPagesSet.size < 24) {
+              extraPagesSet.add(nestedUrl);
+              extraRegistroPages.push(nestedUrl);
+            }
+          }
+        }
+
+        // Parse history rows if a discovered Historial page works better than the default URL
+        if (rows.length === 0 && /historial|calificaci|record/i.test(extraFinalUrl)) {
+          if (!altHistPlain && /\b[A-Z]{2,5}-?\d{3,4}\b/.test(extraPlain)) {
+            altHistPlain = extraPlain;
+          }
+          const altHist = extractRegistroUnahDeterministic(extraPlain, existingCourses);
+          if (altHist.rows.length > 0) {
+            rows = altHist.rows;
+            if (!detectedCareer && altHist.detectedCareer) {
+              detectedCareer = altHist.detectedCareer;
+            }
+          }
+        }
+
+        if (/forma\s*0?3|matricul/i.test(extraFinalUrl) || /forma\s*03/i.test(extraPlain)) {
           const parsedForma03 = extractForma03EnrolledCourses(extraHtml, existingCourses);
           if (parsedForma03.length > 0) {
             forma03Courses = parsedForma03;
@@ -1696,6 +1931,78 @@ async function attemptRegistroUnahSync(
         }
       } catch {
         // Ignore optional page failures
+      }
+    }
+
+    // Fallback: if Registro Historial page loaded (not bounced) and contains course codes in HTML, use AI structured parsing
+    const aiHistCandidate = !histBouncedToLogin && /\b[A-Z]{2,5}-?\d{3,4}\b/.test(histPlain)
+      ? histPlain
+      : altHistPlain;
+    if (rows.length === 0 && process.env.GEMINI_API_KEY && /\b[A-Z]{2,5}-?\d{3,4}\b/.test(aiHistCandidate)) {
+      try {
+        const aiResp = await generateWithResilience({
+          contents: `Extrae todas las asignaturas cursadas (código, nombre, nota numérica, UV, período, observación como APR/RPB/EQV) y la carrera/nombre del estudiante desde este Historial Académico oficial de Registro UNAH:\n${aiHistCandidate.slice(0, 24000)}`,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              studentName: { type: Type.STRING },
+              detectedCareer: { type: Type.STRING },
+              courses: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    code: { type: Type.STRING },
+                    name: { type: Type.STRING },
+                    grade: { type: Type.INTEGER },
+                    uv: { type: Type.INTEGER },
+                    period: { type: Type.STRING },
+                    observation: { type: Type.STRING },
+                  },
+                  required: ['code', 'name', 'grade', 'observation'],
+                },
+              },
+            },
+            required: ['courses'],
+          },
+        });
+        const aiParsed = JSON.parse((aiResp.text ?? '{}').trim()) as {
+          studentName?: string;
+          detectedCareer?: string;
+          courses?: Array<{
+            code?: string;
+            name?: string;
+            grade?: number;
+            uv?: number;
+            period?: string;
+            observation?: string;
+          }>;
+        };
+        if (!studentName && aiParsed.studentName) studentName = aiParsed.studentName.trim().slice(0, 120);
+        if (!detectedCareer && aiParsed.detectedCareer) {
+          detectedCareer = aiParsed.detectedCareer.trim().slice(0, 160);
+        }
+        if (Array.isArray(aiParsed.courses)) {
+          rows = aiParsed.courses
+            .filter((c) => c.code && c.name)
+            .map((c) => {
+              const norm = normalizeCourseCode(String(c.code));
+              const matched = existingByNorm.get(norm);
+              const name = (matched ? matched.name : String(c.name)).trim().slice(0, 160);
+              return {
+                code: matched ? matched.code : formatStandardUnahCode(String(c.code)),
+                name,
+                grade: typeof c.grade === 'number' ? Math.min(100, Math.max(0, Math.round(c.grade))) : null,
+                uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
+                period: String(c.period || '').slice(0, 48),
+                observation: String(c.observation || 'APR').trim().toUpperCase().slice(0, 24),
+                matchedExistingCode: matched ? matched.code : '',
+                courseType: inferCourseTypeServer(name),
+              };
+            });
+        }
+      } catch {
+        // Keep deterministic rows if AI fallback fails
       }
     }
 
@@ -1723,11 +2030,14 @@ async function attemptRegistroUnahSync(
           ? `Registro UNAH sincronizado: ${approvedCourses.length} aprobadas y ${forma03Courses.length} en curso (Forma 03).`
           : forma03Courses.length > 0
             ? `Forma 03 sincronizada: ${forma03Courses.length} clases matriculadas en curso.`
-            : 'Sesión en Registro UNAH verificada.',
+            : 'Sesión en Registro UNAH verificada y vinculada.',
       courses: approvedCourses,
       enrolledCourses: forma03Courses,
       art140Hours,
       detectedCareer,
+      detectedFaculty,
+      studentName,
+      studentAccountNumber: cleanAccount,
       carnetImageUrl,
     };
   } catch {
@@ -1741,13 +2051,14 @@ async function attemptRegistroUnahSync(
   }
 }
 
-async function attemptCampusVirtualSync(
+async function attemptCampusVirtualOnHost(
+  baseHost: string,
   unahUser: string,
   unahPassword: string,
   existingCourses: Array<{ code: string; name: string }>
 ): Promise<PortalSyncOutcome> {
-  const loginUrl = 'https://campusvirtualtrimestral.unah.edu.hn/login/index.php';
-  const overviewUrl = 'https://campusvirtualtrimestral.unah.edu.hn/grade/report/overview/index.php';
+  const loginUrl = `https://${baseHost}/login/index.php`;
+  const overviewUrl = `https://${baseHost}/grade/report/overview/index.php`;
   const jar = new SimpleCookieJar();
 
   const existingByNorm = new Map<string, { code: string; name: string }>();
@@ -1756,34 +2067,43 @@ async function attemptCampusVirtualSync(
   }
 
   try {
-    const getResp = await fetch(loginUrl, {
+    const { response: getResp, finalUrl: getFinalUrl } = await fetchWithCookies(jar, loginUrl, {
       method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(7000),
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)' },
+      timeoutMs: 8000,
     });
-    jar.absorbFromHeaders(getResp.headers);
     if (!getResp.ok) {
       return {
         portal: 'campus',
         status: 'unreachable',
-        message: `Campus Virtual UNAH respondió con estado HTTP ${getResp.status}.`,
+        message: `Campus Virtual UNAH (${baseHost}) respondió con estado HTTP ${getResp.status}.`,
         courses: [],
       };
     }
 
     const loginHtml = await getResp.text();
-    if (/microsoftonline|saml|oauth2/i.test(loginHtml) && !/name=["']logintoken["']/i.test(loginHtml)) {
+    const hasSsoLogin = /auth\/oauth2\/login\.php|microsoftonline|saml|oauth2/i.test(loginHtml);
+    if (hasSsoLogin && !/name=["']logintoken["']/i.test(loginHtml)) {
       return {
         portal: 'campus',
         status: 'portal_challenge',
         message:
-          'Campus Virtual UNAH utiliza inicio de sesión institucional externo (Microsoft/SSO) o protección anti-bot. Puedes consultar tus puntajes pegando la vista general o usando tu código QR.',
+          'Campus Virtual UNAH utiliza inicio de sesión institucional SSO (Microsoft 365). Tus clases matriculadas se vinculan vía Registro (Forma 03) o Código QR, o puedes importar tu reporte.',
         courses: [],
       };
     }
 
-    const tokenMatch = loginHtml.match(/name=["']logintoken["'][^>]*value=["']([^"']+)["']/i);
+    if (!/name=["']username["']/i.test(loginHtml) && !/name=["']logintoken["']/i.test(loginHtml)) {
+      return {
+        portal: 'campus',
+        status: 'unreachable',
+        message: `Campus Virtual (${baseHost}) no mostró formulario de acceso directo.`,
+        courses: [],
+      };
+    }
+
+    const tokenMatch =
+      loginHtml.match(/name=["']logintoken["'][^>]*value=["']([^"']+)["']/i) ||
+      loginHtml.match(/value=["']([^"']+)["'][^>]*name=["']logintoken["']/i);
     const form = new URLSearchParams();
     form.set('username', unahUser);
     form.set('password', unahPassword);
@@ -1791,41 +2111,53 @@ async function attemptCampusVirtualSync(
       form.set('logintoken', tokenMatch[1]);
     }
 
-    const postResp = await fetch(loginUrl, {
+    const { response: postResp, finalUrl: postFinalUrl } = await fetchWithCookies(jar, loginUrl, {
       method: 'POST',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
+      timeoutMs: 9000,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Cookie: jar.toHeader(),
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-        Referer: loginUrl,
+        Origin: `https://${baseHost}`,
+        Referer: getFinalUrl,
       },
       body: form.toString(),
     });
-    jar.absorbFromHeaders(postResp.headers);
     const postHtml = await postResp.text();
+    const postPlain = htmlToStructuredText(postHtml);
 
-    if (/invalid login|datos erróneos|acceso inválido/i.test(postHtml)) {
+    if (
+      /invalid login|datos err[oó]neos|acceso inv[aá]lido|nombre de usuario o contrase[nñ]a|usuario o contrase[nñ]a incorrect/i.test(
+        postPlain
+      ) ||
+      /invalid login|datos erróneos|acceso inválido/i.test(postHtml) ||
+      /loginredirect=1/i.test(postFinalUrl)
+    ) {
+      if (hasSsoLogin) {
+        return {
+          portal: 'campus',
+          status: 'portal_challenge',
+          message:
+            'Campus Virtual UNAH usa acceso Microsoft 365 (@unah.hn) en lugar de cuenta externa Moodle. Tus clases en curso se sincronizan desde Registro (Forma 03) o QR.',
+          courses: [],
+        };
+      }
       return {
         portal: 'campus',
         status: 'invalid_credentials',
-        message: 'Campus Virtual rechazó el usuario o contraseña.',
+        message: 'Campus Virtual rechazó el usuario/número de cuenta o contraseña.',
         courses: [],
       };
     }
 
-    const gradesResp = await fetch(overviewUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        Cookie: jar.toHeader(),
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-      },
-    });
+    const { response: gradesResp, finalUrl: gradesFinalUrl } = await fetchWithCookies(
+      jar,
+      overviewUrl,
+      {
+        method: 'GET',
+        timeoutMs: 9000,
+      }
+    );
     const gradesHtml = await gradesResp.text();
-    if (/login\/index\.php/i.test(gradesResp.url) || /name=["']logintoken["']/i.test(gradesHtml)) {
+    if (/login\/index\.php/i.test(gradesFinalUrl) || /name=["']logintoken["']/i.test(gradesHtml)) {
       return {
         portal: 'campus',
         status: 'portal_challenge',
@@ -1870,110 +2202,165 @@ async function attemptCampusVirtualSync(
       });
     }
 
-    // 2. Also fetch Moodle Dashboard (/my/) to discover enrolled courses WITHOUT grades yet & inspect their gradebook
+    // 2. Also fetch Moodle Dashboard (/my/ and /my/courses.php) + AJAX enrolled courses to discover active classes & inspect their gradebooks
     let myHtml = '';
     try {
-      const myResp = await fetch('https://campusvirtualtrimestral.unah.edu.hn/my/', {
-        method: 'GET',
-        redirect: 'follow',
-        signal: AbortSignal.timeout(7000),
-        headers: {
-          Cookie: jar.toHeader(),
-          'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-        },
-      });
+      const [{ response: myResp }, { response: myCoursesResp }] = await Promise.all([
+        fetchWithCookies(jar, `https://${baseHost}/my/`, {
+          method: 'GET',
+          timeoutMs: 7000,
+        }),
+        fetchWithCookies(jar, `https://${baseHost}/my/courses.php`, {
+          method: 'GET',
+          timeoutMs: 7000,
+        }).catch(() => ({ response: { ok: false, text: async () => '' } as globalThis.Response, finalUrl: '' })),
+      ]);
+
+      const myCoursesHtml = myCoursesResp.ok ? await myCoursesResp.text() : '';
       if (myResp.ok) {
         myHtml = await myResp.text();
-        const combinedHtml = `${gradesHtml}\n${myHtml}`;
-        const linkRe =
-          /<a\b[^>]*href=["']([^"']*(?:course\/view\.php|grade\/report\/user\/index\.php)\?id=(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
-        const moodleLinks: Array<{ courseId: string; text: string }> = [];
-        let lm: RegExpExecArray | null;
-        while ((lm = linkRe.exec(combinedHtml)) !== null) {
-          const cid = lm[2];
-          const text = lm[3].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-          if (text.length >= 4 && !moodleLinks.some((x) => x.courseId === cid)) {
-            moodleLinks.push({ courseId: cid, text });
-          }
-        }
+      }
+      const combinedHtml = `${gradesHtml}\n${myHtml}\n${myCoursesHtml}`;
 
-        // Capture any coded course lines on /my/ even when ungraded
-        const myPlain = htmlToStructuredText(myHtml);
-        for (const line of myPlain.split(/\r?\n/)) {
-          const cm = line.trim().match(/^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([^\n\t]{3,110})$/i);
-          if (!cm) continue;
-          const norm = normalizeCourseCode(cm[1]);
-          if (courseMap.has(norm)) continue;
-          const matched = existingByNorm.get(norm);
-          const name = (matched ? matched.name : cm[2]).trim().slice(0, 160);
-          courseMap.set(norm, {
-            code: matched ? matched.code : formatStandardUnahCode(cm[1]),
-            name,
-            grade: 0,
-            uv: 4,
-            period: 'Período Actual (Campus Virtual)',
-            observation: 'CAMPUS_ENROLLED',
-            courseType: inferCourseTypeServer(name),
-            difficulty: 'media',
-            difficultyScore: 5,
-            difficultyReason: 'Curso matriculado encontrado en Campus Virtual UNAH.',
-            matchedExistingCode: matched ? matched.code : '',
-            campusSummary: 'Curso activo en Campus Virtual (sin calificaciones acumuladas aún)',
-          });
-        }
+      // Try Moodle AJAX endpoint if sesskey is available (returns active Moodle 4 courses reliably)
+      const sesskeyMatch =
+        combinedHtml.match(/"sesskey"\s*:\s*"([A-Za-z0-9]+)"/) ||
+        combinedHtml.match(/sesskey=([A-Za-z0-9]+)/);
+      const moodleLinks: Array<{ courseId: string; text: string }> = [];
 
-        // Inspect up to 6 Moodle course user gradebooks to pull partial activity summaries
-        for (const link of moodleLinks.slice(0, 6)) {
-          const codeMatch = link.text.match(/([A-Z]{2,6}-?\d{2,4}[A-Z]?)/i);
-          if (!codeMatch?.[1]) continue;
-          const norm = normalizeCourseCode(codeMatch[1]);
-          const matched = existingByNorm.get(norm);
-          const existingEntry = courseMap.get(norm);
-          let detailGrade = existingEntry?.grade ?? 0;
-          let detailSummary = existingEntry?.campusSummary ?? '';
-
-          try {
-            const reportUrl = `https://campusvirtualtrimestral.unah.edu.hn/grade/report/user/index.php?id=${link.courseId}`;
-            const uResp = await fetch(reportUrl, {
-              method: 'GET',
-              redirect: 'follow',
-              signal: AbortSignal.timeout(4500),
-              headers: {
-                Cookie: jar.toHeader(),
-                'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
+      if (sesskeyMatch?.[1]) {
+        try {
+          const ajaxUrl = `https://${baseHost}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskeyMatch[1])}&info=core_course_get_enrolled_courses_by_timeline_classification`;
+          const { response: ajaxResp } = await fetchWithCookies(jar, ajaxUrl, {
+            method: 'POST',
+            timeoutMs: 6000,
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: `https://${baseHost}`,
+              Referer: `https://${baseHost}/my/`,
+            },
+            body: JSON.stringify([
+              {
+                index: 0,
+                methodname: 'core_course_get_enrolled_courses_by_timeline_classification',
+                args: {
+                  offset: 0,
+                  limit: 24,
+                  classification: 'inprogress',
+                  sort: 'fullname',
+                  customfieldname: '',
+                  customfieldvalue: '',
+                },
               },
-            });
-            if (uResp.ok) {
-              const uHtml = await uResp.text();
-              const extracted = extractCampusCourseDetails(uHtml);
-              if (extracted.grade > 0) detailGrade = extracted.grade;
-              if (extracted.campusSummary) detailSummary = extracted.campusSummary;
-            }
-          } catch {
-            // Skip single course gradebook timeout
-          }
-
-          const rawName = link.text.replace(codeMatch[1], '').replace(/^[\s-:]+/, '').trim();
-          const finalName = (matched ? matched.name : rawName || codeMatch[1]).slice(0, 160);
-          courseMap.set(norm, {
-            code: matched ? matched.code : formatStandardUnahCode(codeMatch[1]),
-            name: finalName,
-            grade: detailGrade,
-            uv: existingEntry?.uv ?? 4,
-            period: 'Período Actual (Campus Virtual)',
-            observation: detailGrade > 0 ? 'CAMPUS' : 'CAMPUS_ENROLLED',
-            courseType: inferCourseTypeServer(finalName),
-            difficulty: 'media',
-            difficultyScore: 5,
-            difficultyReason: 'Sincronizada desde Campus Virtual UNAH.',
-            matchedExistingCode: matched ? matched.code : '',
-            campusSummary:
-              detailSummary ||
-              (detailGrade > 0
-                ? `Puntaje Campus Virtual: ${detailGrade}%`
-                : 'Matriculada en Campus Virtual (sin puntaje publicado aún)'),
+            ]),
           });
+          if (ajaxResp.ok) {
+            const ajaxJson = (await ajaxResp.json().catch(() => [])) as Array<{
+              error?: boolean;
+              data?: {
+                courses?: Array<{
+                  id?: number;
+                  fullname?: string;
+                  shortname?: string;
+                }>;
+              };
+            }>;
+            const ajaxCourses = ajaxJson?.[0]?.data?.courses;
+            if (Array.isArray(ajaxCourses)) {
+              for (const mc of ajaxCourses) {
+                if (!mc.id) continue;
+                const label = `${mc.shortname || ''} ${mc.fullname || ''}`.replace(/\s+/g, ' ').trim();
+                if (label.length >= 3 && !moodleLinks.some((x) => x.courseId === String(mc.id))) {
+                  moodleLinks.push({ courseId: String(mc.id), text: label });
+                }
+              }
+            }
+          }
+        } catch {
+          // Continue with HTML link scraping below
         }
+      }
+
+      const linkRe =
+        /<a\b[^>]*href=["']([^"']*(?:course\/view\.php|grade\/report\/user\/index\.php)\?id=(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let lm: RegExpExecArray | null;
+      while ((lm = linkRe.exec(combinedHtml)) !== null) {
+        const cid = lm[2];
+        const text = lm[3].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (text.length >= 4 && !moodleLinks.some((x) => x.courseId === cid)) {
+          moodleLinks.push({ courseId: cid, text });
+        }
+      }
+
+      const myPlain = htmlToStructuredText(`${myHtml}\n${myCoursesHtml}`);
+      for (const line of myPlain.split(/\r?\n/)) {
+        const cm = line.trim().match(/^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([^\n\t]{3,110})$/i);
+        if (!cm) continue;
+        const norm = normalizeCourseCode(cm[1]);
+        if (courseMap.has(norm)) continue;
+        const matched = existingByNorm.get(norm);
+        const name = (matched ? matched.name : cm[2]).trim().slice(0, 160);
+        courseMap.set(norm, {
+          code: matched ? matched.code : formatStandardUnahCode(cm[1]),
+          name,
+          grade: 0,
+          uv: 4,
+          period: 'Período Actual (Campus Virtual)',
+          observation: 'CAMPUS_ENROLLED',
+          courseType: inferCourseTypeServer(name),
+          difficulty: 'media',
+          difficultyScore: 5,
+          difficultyReason: 'Curso matriculado encontrado en Campus Virtual UNAH.',
+          matchedExistingCode: matched ? matched.code : '',
+          campusSummary: 'Curso activo en Campus Virtual (sin calificaciones acumuladas aún)',
+        });
+      }
+
+      for (const link of moodleLinks.slice(0, 10)) {
+        const codeMatch = link.text.match(/([A-Z]{2,6}-?\d{2,4}[A-Z]?)/i);
+        if (!codeMatch?.[1]) continue;
+        const norm = normalizeCourseCode(codeMatch[1]);
+        const matched = existingByNorm.get(norm);
+        const existingEntry = courseMap.get(norm);
+        let detailGrade = existingEntry?.grade ?? 0;
+        let detailSummary = existingEntry?.campusSummary ?? '';
+
+        try {
+          const reportUrl = `https://${baseHost}/grade/report/user/index.php?id=${link.courseId}`;
+          const { response: uResp } = await fetchWithCookies(jar, reportUrl, {
+            method: 'GET',
+            timeoutMs: 4500,
+          });
+          if (uResp.ok) {
+            const uHtml = await uResp.text();
+            const extracted = extractCampusCourseDetails(uHtml);
+            if (extracted.grade > 0) detailGrade = extracted.grade;
+            if (extracted.campusSummary) detailSummary = extracted.campusSummary;
+          }
+        } catch {
+          // Skip single course gradebook timeout
+        }
+
+        const rawName = link.text.replace(codeMatch[1], '').replace(/^[\s-:]+/, '').trim();
+        const finalName = (matched ? matched.name : rawName || codeMatch[1]).slice(0, 160);
+        courseMap.set(norm, {
+          code: matched ? matched.code : formatStandardUnahCode(codeMatch[1]),
+          name: finalName,
+          grade: detailGrade,
+          uv: existingEntry?.uv ?? 4,
+          period: 'Período Actual (Campus Virtual)',
+          observation: detailGrade > 0 ? 'CAMPUS' : 'CAMPUS_ENROLLED',
+          courseType: inferCourseTypeServer(finalName),
+          difficulty: 'media',
+          difficultyScore: 5,
+          difficultyReason: 'Sincronizada desde Campus Virtual UNAH.',
+          matchedExistingCode: matched ? matched.code : '',
+          campusSummary:
+            detailSummary ||
+            (detailGrade > 0
+              ? `Puntaje Campus Virtual: ${detailGrade}%`
+              : 'Matriculada en Campus Virtual (sin puntaje publicado aún)'),
+        });
       }
     } catch {
       // Optional /my/ lookup failed gracefully
@@ -1983,32 +2370,44 @@ async function attemptCampusVirtualSync(
 
     let carnetImageUrl =
       (await extractStudentPhotoFromHtml(gradesHtml, overviewUrl, jar.toHeader())) ||
-      (myHtml ? await extractStudentPhotoFromHtml(myHtml, 'https://campusvirtualtrimestral.unah.edu.hn/my/', jar.toHeader()) : undefined) ||
+      (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${baseHost}/my/`, jar.toHeader()) : undefined) ||
       (await extractStudentPhotoFromHtml(postHtml, loginUrl, jar.toHeader()));
 
-    if (!carnetImageUrl) {
-      try {
-        const profileUrl = 'https://campusvirtualtrimestral.unah.edu.hn/user/profile.php';
-        const profResp = await fetch(profileUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(4500),
-          headers: {
-            Cookie: jar.toHeader(),
-            'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-          },
-        });
-        if (profResp.ok) {
-          const profHtml = await profResp.text();
+    let studentName = '';
+    let studentAccountNumber = '';
+    let detectedCareer = '';
+
+    try {
+      const profileUrl = `https://${baseHost}/user/profile.php`;
+      const { response: profResp, finalUrl: profFinalUrl } = await fetchWithCookies(jar, profileUrl, {
+        method: 'GET',
+        timeoutMs: 4500,
+      });
+      if (profResp.ok) {
+        const profHtml = await profResp.text();
+        if (!carnetImageUrl) {
           carnetImageUrl = await extractStudentPhotoFromHtml(
             profHtml,
-            profResp.url || profileUrl,
+            profFinalUrl || profileUrl,
             jar.toHeader()
           );
         }
-      } catch {
-        // Skip optional Moodle profile fetch
+        const profPlain = htmlToStructuredText(profHtml);
+        const extracted = extractRegistroStudentProfile(profPlain, profFinalUrl || profileUrl);
+        studentAccountNumber = extracted.studentAccountNumber || '';
+        detectedCareer = extracted.detectedCareer || '';
+        if (extracted.studentName) {
+          studentName = extracted.studentName;
+        } else {
+          const hMatch = profHtml.match(/<h[12][^>]*>([^<]{4,90})<\/h[12]>/i);
+          const candidate = hMatch?.[1]?.replace(/\s+/g, ' ').trim() || '';
+          if (candidate && !/campus|perfil|profile|moodle|unah/i.test(candidate)) {
+            studentName = candidate.slice(0, 120);
+          }
+        }
       }
+    } catch {
+      // Skip optional Moodle profile fetch
     }
 
     return {
@@ -2016,20 +2415,58 @@ async function attemptCampusVirtualSync(
       status: 'synced',
       message:
         courses.length > 0
-          ? `Campus Virtual sincronizado: ${courses.length} clases en curso detectadas.`
-          : 'Sesión verificada en Campus Virtual UNAH sin cursos activos visibles aún.',
+          ? `Campus Virtual (${baseHost}) sincronizado: ${courses.length} clases en curso detectadas.`
+          : `Sesión verificada en Campus Virtual (${baseHost}) sin cursos activos visibles aún.`,
       courses,
+      studentName,
+      studentAccountNumber,
+      detectedCareer,
       carnetImageUrl,
     };
   } catch {
     return {
       portal: 'campus',
       status: 'unreachable',
-      message:
-        'No se pudo conectar directamente con Campus Virtual UNAH en este momento.',
+      message: `No se pudo conectar directamente con Campus Virtual (${baseHost}) en este momento.`,
       courses: [],
     };
   }
+}
+
+async function attemptCampusVirtualSync(
+  unahUser: string,
+  unahPassword: string,
+  existingCourses: Array<{ code: string; name: string }>
+): Promise<PortalSyncOutcome> {
+  const hosts = ['campusvirtualtrimestral.unah.edu.hn', 'campusvirtualsemestral.unah.edu.hn'];
+  let bestOutcome: PortalSyncOutcome | null = null;
+
+  for (const host of hosts) {
+    const outcome = await attemptCampusVirtualOnHost(host, unahUser, unahPassword, existingCourses);
+    if (outcome.status === 'synced' && outcome.courses.length > 0) {
+      return outcome;
+    }
+    if (!bestOutcome) {
+      bestOutcome = outcome;
+      continue;
+    }
+    if (outcome.status === 'synced' && bestOutcome.status !== 'synced') {
+      bestOutcome = outcome;
+    } else if (outcome.status === 'portal_challenge' && bestOutcome.status === 'unreachable') {
+      bestOutcome = outcome;
+    } else if (outcome.status === 'invalid_credentials' && bestOutcome.status === 'unreachable') {
+      bestOutcome = outcome;
+    }
+  }
+
+  return (
+    bestOutcome ?? {
+      portal: 'campus',
+      status: 'unreachable',
+      message: 'No se pudo conectar directamente con Campus Virtual UNAH en este momento.',
+      courses: [],
+    }
+  );
 }
 
 function sanitizeAnalyzedCourse(raw: Record<string, unknown>, idx: number): AnalyzedCourse | null {
@@ -2087,7 +2524,38 @@ function sanitizeAnalyzedCourse(raw: Record<string, unknown>, idx: number): Anal
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '25mb' }));
+
+  app.use('/api', (req, res, next) => {
+    if (
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE'
+    ) {
+      const hasAuthHeader = Boolean(String(req.headers.authorization || '').trim());
+      const hasSessionCookie = Boolean(parseCookieHeaderValue(req, INST_SESSION_COOKIE));
+      const originHeader = String(req.headers.origin || '').trim();
+      if (!hasAuthHeader && hasSessionCookie && originHeader) {
+        const expectedHost = String(
+          req.headers['x-forwarded-host'] || req.headers.host || ''
+        )
+          .split(',')[0]
+          .trim()
+          .toLowerCase();
+        try {
+          const parsedOriginHost = new URL(originHeader).host.toLowerCase();
+          if (expectedHost && parsedOriginHost !== expectedHost) {
+            return res.status(403).json({ error: 'Origen de solicitud no autorizado.' });
+          }
+        } catch {
+          return res.status(403).json({ error: 'Encabezado Origin inválido.' });
+        }
+      }
+    }
+    return next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -2153,6 +2621,1573 @@ async function startServer() {
 
   // ---------- Permanent UNAH Account Link & Automatic Sync ----------
 
+  interface QrInspectionResult {
+    ok: boolean;
+    error?: string;
+    httpStatus?: number;
+    requiresAccountSwitch?: boolean;
+    requiresLogin: boolean;
+    unreachable: boolean;
+    authenticatedViaRegistro: boolean;
+    url: string;
+    studentName: string;
+    studentAccountNumber: string;
+    detectedCareer: string;
+    detectedFaculty: string;
+    carnetImageUrl: string;
+    courses: UnahSyncCourse[];
+    message: string;
+  }
+
+  function normalizeQrTarget(rawInput: string): string {
+    let text = String(rawInput ?? '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim();
+    if (!text) return '';
+
+    if (
+      (text.startsWith('"') && text.endsWith('"')) ||
+      (text.startsWith("'") && text.endsWith("'")) ||
+      (text.startsWith('<') && text.endsWith('>'))
+    ) {
+      text = text.slice(1, -1).trim();
+    }
+
+    // Extract embedded http(s) UNAH URL if wrapped inside redirect params or custom schemes
+    try {
+      const maybeDecoded = text.includes('%3A%2F%2F') || text.includes('%3a%2f%2f')
+        ? decodeURIComponent(text)
+        : text;
+      const unahEmbedded = maybeDecoded.match(
+        /https?:\/\/(?:[a-z0-9-]+\.)*unah\.(?:edu\.)?hn[^\s"'<>#]*/i
+      );
+      if (unahEmbedded) {
+        return unahEmbedded[0].replace(/^https?:\/\//i, (m) => m.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed percent-encoding
+    }
+
+    // Convert Android intent:// links into standard https:// or http:// URLs
+    const intentMatch = text.match(/^intent:\/\/([^\s#]+)(?:#Intent;([^]*))?/i);
+    if (intentMatch) {
+      const targetPath = intentMatch[1];
+      const extras = intentMatch[2] || '';
+      const schemeMatch = extras.match(/\bscheme=(https?)\b/i);
+      const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : 'https';
+      return `${scheme}://${targetPath}`;
+    }
+
+    // Repair missing colon or corrupted h/t/p prefixes (e.g. ttps://, htps://, httpss://, https//)
+    const missingColonMatch = text.match(/^(https?)\/\/(.+)$/i);
+    if (missingColonMatch) {
+      return `${missingColonMatch[1].toLowerCase()}://${missingColonMatch[2]}`;
+    }
+    const typoHttpsMatch = text.match(/^(?:ttps|tps|htps|httpss|hhttps):\/\/(.+)$/i);
+    if (typoHttpsMatch) {
+      return `https://${typoHttpsMatch[1]}`;
+    }
+    const typoHttpMatch = text.match(/^(?:ttp|htp|hhttp):\/\/(.+)$/i);
+    if (typoHttpMatch) {
+      return `http://${typoHttpMatch[1]}`;
+    }
+
+    // Extract wrapped http(s) URL inside prefixes like "URL:https://..." or "qr://https://..."
+    const wrappedHttpMatch = text.match(/\bhttps?:\/\/[^\s"'<>]+/i);
+    if (wrappedHttpMatch && !/^https?:\/\//i.test(text)) {
+      return wrappedHttpMatch[0].replace(/^https?:\/\//i, (m) => m.toLowerCase());
+    }
+
+    // Add https:// if a bare UNAH hostname/path was decoded or pasted
+    if (/^(?:[a-z0-9-]+\.)*unah\.(?:edu\.)?hn(?:[/?#:].*)?$/i.test(text)) {
+      return `https://${text}`;
+    }
+
+    return text;
+  }
+
+  async function inspectQrTargetWithCreds(params: {
+    qrUrl: string;
+    existingCourses?: Array<{ code: string; name: string }>;
+    storedCreds?: { accountNumber?: string; unahPassword?: string } | null;
+    authUser?: VerifiedInternalUser | null;
+  }): Promise<QrInspectionResult> {
+    const raw = normalizeQrTarget(String(params.qrUrl ?? ''));
+    const existingCourses = params.existingCourses ?? [];
+    const storedCreds = params.storedCreds ?? null;
+    const authUser = params.authUser ?? null;
+
+    if (!raw) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: 'Ingresa, pega o escanea tu código QR de Registro UNAH.',
+        requiresLogin: false,
+        unreachable: false,
+        authenticatedViaRegistro: false,
+        url: '',
+        studentName: '',
+        studentAccountNumber: '',
+        detectedCareer: '',
+        detectedFaculty: '',
+        carnetImageUrl: '',
+        courses: [],
+        message: '',
+      };
+    }
+
+    const existingByNorm = new Map<string, { code: string; name: string }>();
+    for (const c of existingCourses) {
+      existingByNorm.set(normalizeCourseCode(c.code), c);
+    }
+
+    const extractCoursesFromPlainText = (plainText: string): UnahSyncCourse[] => {
+      const { rows: registroRows } = extractRegistroUnahDeterministic(plainText, existingCourses);
+      const enrolledMap = new Map<string, UnahSyncCourse>();
+
+      for (const r of registroRows) {
+        enrolledMap.set(normalizeCourseCode(r.code), {
+          code: r.code,
+          name: r.name,
+          uv: r.uv,
+          period: r.period,
+          grade: r.grade ?? 0,
+          observation: r.observation,
+          courseType: r.courseType,
+          difficulty: 'media',
+          difficultyScore: 5,
+          difficultyReason: 'Detectada desde código QR de Registro UNAH.',
+          matchedExistingCode: r.matchedExistingCode,
+        });
+      }
+
+      if (enrolledMap.size === 0) {
+        const lines = plainText.split(/\r?\n/);
+        for (const line of lines) {
+          const cleaned = line.replace(/[\t;,]+/g, ' ').replace(/\s+/g, ' ').trim();
+          const m = cleaned.match(
+            /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([A-ZÁÉÍÓÚÑ0-9 ,./()-]{3,120})(?:\s+(\d{1,2})\b)?/i
+          );
+          if (!m) continue;
+          const rawCode = m[1];
+          const norm = normalizeCourseCode(rawCode);
+          const matched = existingByNorm.get(norm);
+          const stdCode = matched ? matched.code : formatStandardUnahCode(rawCode);
+          const candidateName = (matched ? matched.name : m[2]).trim().slice(0, 160);
+          if (candidateName.length < 3 || /^\d+$/.test(candidateName)) continue;
+          const uv = Math.min(12, Math.max(1, Number(m[3]) || 4));
+          if (!enrolledMap.has(norm)) {
+            enrolledMap.set(norm, {
+              code: stdCode,
+              name: candidateName,
+              uv,
+              period: '',
+              grade: 0,
+              observation: 'FORMA03',
+              courseType: inferCourseTypeServer(candidateName),
+              difficulty: 'media',
+              difficultyScore: 5,
+              difficultyReason: 'Detectada desde código QR de Registro UNAH.',
+              matchedExistingCode: matched ? matched.code : '',
+            });
+          }
+        }
+      }
+      return Array.from(enrolledMap.values());
+    };
+
+    const tryPlainTextOrUriFallback = async (
+      textPayload: string,
+      customScheme?: string
+    ): Promise<QrInspectionResult> => {
+      let decodedCandidate = textPayload;
+      try {
+        decodedCandidate = decodeURIComponent(textPayload);
+      } catch {
+        // Keep raw payload
+      }
+      const profileData = extractRegistroStudentProfile(decodedCandidate);
+      if (!profileData.studentAccountNumber) {
+        const acctHit = decodedCandidate.match(/\b(19\d{9}|20\d{9})\b/);
+        if (acctHit) {
+          profileData.studentAccountNumber = acctHit[1];
+        }
+      }
+      const foundCourses = extractCoursesFromPlainText(decodedCandidate);
+
+      if (
+        !profileData.studentName &&
+        !profileData.studentAccountNumber &&
+        !profileData.detectedCareer &&
+        foundCourses.length === 0
+      ) {
+        const isLocalFileUri = /^(?:file|content):/i.test(customScheme || textPayload);
+        return {
+          ok: false,
+          httpStatus: 400,
+          error: isLocalFileUri
+            ? 'Pegaste la ruta local de un archivo en lugar de leer la imagen. Usa el botón «Subir imagen» o arrastra la foto del código QR.'
+            : customScheme
+              ? `El código QR leído usa un formato interno («${customScheme}») sin dirección web oficial de la UNAH. Sube la imagen del QR oficial de Carnet/Forma 03 o vincula con tu número de cuenta y contraseña UNAH.`
+              : 'El contenido del QR no es una URL oficial de la UNAH ni contiene datos estudiantiles reconocibles.',
+          requiresLogin: false,
+          unreachable: false,
+          authenticatedViaRegistro: false,
+          url: '',
+          studentName: '',
+          studentAccountNumber: '',
+          detectedCareer: '',
+          detectedFaculty: '',
+          carnetImageUrl: '',
+          courses: [],
+          message: '',
+        };
+      }
+
+      if (authUser && profileData.studentAccountNumber) {
+        const check = await validateAndBindUniversityAccount({
+          accountNumber: profileData.studentAccountNumber,
+          uid: authUser.uid,
+          email: authUser.email,
+          persistBinding: false,
+        });
+        if (!check.ok) {
+          return {
+            ok: false,
+            httpStatus: 409,
+            error: check.error,
+            requiresAccountSwitch: true,
+            requiresLogin: false,
+            unreachable: false,
+            authenticatedViaRegistro: false,
+            url: '',
+            studentName: '',
+            studentAccountNumber: '',
+            detectedCareer: '',
+            detectedFaculty: '',
+            carnetImageUrl: '',
+            courses: [],
+            message: '',
+          };
+        }
+      }
+
+      return {
+        ok: true,
+        requiresLogin: false,
+        unreachable: false,
+        authenticatedViaRegistro: false,
+        url: '',
+        studentName: profileData.studentName,
+        studentAccountNumber: profileData.studentAccountNumber,
+        detectedCareer: profileData.detectedCareer,
+        detectedFaculty: profileData.detectedFaculty,
+        carnetImageUrl: '',
+        courses: foundCourses,
+        message: 'Información estudiantil leída directamente desde el código QR.',
+      };
+    };
+
+    const looksLikeUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
+    if (!looksLikeUrl) {
+      return tryPlainTextOrUriFallback(raw);
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(raw);
+    } catch {
+      return tryPlainTextOrUriFallback(raw);
+    }
+
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      return tryPlainTextOrUriFallback(raw, parsedUrl.protocol);
+    }
+
+    if (!isAllowedUnahHost(parsedUrl.hostname)) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: 'Por seguridad, solo se pueden consultar enlaces oficiales del dominio *.unah.edu.hn.',
+        requiresLogin: false,
+        unreachable: false,
+        authenticatedViaRegistro: false,
+        url: '',
+        studentName: '',
+        studentAccountNumber: '',
+        detectedCareer: '',
+        detectedFaculty: '',
+        carnetImageUrl: '',
+        courses: [],
+        message: '',
+      };
+    }
+
+    let html = '';
+    let finalUrl = parsedUrl.toString();
+    let cookieHeader = '';
+    let authenticatedViaRegistro = false;
+    let directImageDataUrl = '';
+    let fetchStatus = 0;
+
+    const fetchQrTarget = async (target: string, cookie = '') => {
+      const qrJar = new SimpleCookieJar();
+      const { response: resp, finalUrl: resolvedUrl } = await fetchWithCookies(qrJar, target, {
+        method: 'GET',
+        timeoutMs: 8500,
+        headers: {
+          ...(cookie ? { Cookie: cookie } : {}),
+          Accept: 'text/html,application/xhtml+xml,image/*,text/plain;q=0.9,*/*;q=0.8',
+        },
+      });
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.ok && ct.startsWith('image/') && !ct.includes('svg')) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.length > 200 && buf.length < 1_500_000) {
+          const mime = ct.split(';')[0].trim();
+          if (/^image\/(png|jpeg|jpg|webp|gif)$/i.test(mime)) {
+            return {
+              ok: true,
+              status: resp.status,
+              finalUrl: resolvedUrl,
+              html: '',
+              imageDataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+            };
+          }
+        }
+      }
+      const bodyText = resp.ok ? (await resp.text()).slice(0, 220000) : '';
+      return {
+        ok: resp.ok,
+        status: resp.status,
+        finalUrl: resolvedUrl,
+        html: bodyText,
+        imageDataUrl: '',
+      };
+    };
+
+    const checkIsLoginHtml = (pageUrl: string, rawHtml: string): boolean => {
+      const lowerHtml = htmlToStructuredText(rawHtml).toLowerCase();
+      return (
+        /LoginEstudiantes\.aspx|login\/index\.php/i.test(pageUrl) ||
+        /txt_?cuenta|txt_?clave|LoginEstudiantes/i.test(rawHtml) ||
+        ((lowerHtml.includes('iniciar sesión') || lowerHtml.includes('iniciar sesion')) &&
+          (lowerHtml.includes('contraseña') || lowerHtml.includes('clave')))
+      );
+    };
+
+    try {
+      let attempt = await fetchQrTarget(parsedUrl.toString());
+      fetchStatus = attempt.status;
+      finalUrl = attempt.finalUrl;
+      html = attempt.html;
+      directImageDataUrl = attempt.imageDataUrl;
+
+      const regPassword =
+        (storedCreds as { registroPassword?: string } | null)?.registroPassword ||
+        storedCreds?.unahPassword ||
+        '';
+      const needsAuthRetry =
+        Boolean(storedCreds?.accountNumber && regPassword) &&
+        !directImageDataUrl &&
+        (!attempt.ok || checkIsLoginHtml(finalUrl, html));
+
+      if (needsAuthRetry && storedCreds?.accountNumber && regPassword) {
+        const session = await createRegistroSessionJar(
+          storedCreds.accountNumber,
+          regPassword
+        );
+        if (session.ok) {
+          cookieHeader = session.jar.toHeader();
+          const authedAttempt = await fetchQrTarget(parsedUrl.toString(), cookieHeader);
+          if (authedAttempt.ok) {
+            attempt = authedAttempt;
+            fetchStatus = authedAttempt.status;
+            finalUrl = authedAttempt.finalUrl;
+            html = authedAttempt.html;
+            directImageDataUrl = authedAttempt.imageDataUrl;
+            authenticatedViaRegistro = !checkIsLoginHtml(finalUrl, html);
+          }
+        }
+      }
+
+      if (!attempt.ok && !directImageDataUrl) {
+        return {
+          ok: true,
+          requiresLogin: fetchStatus === 401 || fetchStatus === 403,
+          unreachable: fetchStatus !== 401 && fetchStatus !== 403,
+          authenticatedViaRegistro: false,
+          url: finalUrl,
+          studentName: '',
+          studentAccountNumber: storedCreds?.accountNumber || '',
+          detectedCareer: '',
+          detectedFaculty: '',
+          carnetImageUrl: '',
+          courses: [],
+          message: `Registro UNAH respondió con estado HTTP ${fetchStatus}. Si el portal requiere sesión activa, vincula tu cuenta UNAH primero.`,
+        };
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'OUTSIDE_UNAH') {
+        return {
+          ok: false,
+          httpStatus: 400,
+          error: 'El enlace redirigió fuera del dominio oficial unah.edu.hn.',
+          requiresLogin: false,
+          unreachable: true,
+          authenticatedViaRegistro: false,
+          url: finalUrl,
+          studentName: '',
+          studentAccountNumber: '',
+          detectedCareer: '',
+          detectedFaculty: '',
+          carnetImageUrl: '',
+          courses: [],
+          message: '',
+        };
+      }
+      return {
+        ok: true,
+        requiresLogin: false,
+        unreachable: true,
+        authenticatedViaRegistro: false,
+        url: finalUrl,
+        studentName: '',
+        studentAccountNumber: storedCreds?.accountNumber || '',
+        detectedCareer: '',
+        detectedFaculty: '',
+        carnetImageUrl: '',
+        courses: [],
+        message:
+          'No se pudo conectar directamente con el enlace de Registro UNAH (puede requerir sesión iniciada o estar temporalmente lento).',
+      };
+    }
+
+    if (directImageDataUrl) {
+      const urlProfile = extractRegistroStudentProfile('', finalUrl);
+      return {
+        ok: true,
+        requiresLogin: false,
+        unreachable: false,
+        authenticatedViaRegistro,
+        url: finalUrl,
+        studentName: '',
+        studentAccountNumber: urlProfile.studentAccountNumber || storedCreds?.accountNumber || '',
+        detectedCareer: '',
+        detectedFaculty: '',
+        carnetImageUrl: directImageDataUrl,
+        courses: [],
+        message: 'Fotografía de credencial obtenida directamente desde el código QR UNAH.',
+      };
+    }
+
+    const plainText = htmlToStructuredText(html);
+    const profileData = extractRegistroStudentProfile(plainText, finalUrl);
+    if (!profileData.studentAccountNumber && storedCreds?.accountNumber) {
+      profileData.studentAccountNumber = storedCreds.accountNumber;
+    }
+
+    let foundCourses = extractCoursesFromPlainText(plainText);
+    const looksLikeLogin =
+      foundCourses.length === 0 && !profileData.studentName && checkIsLoginHtml(finalUrl, html);
+
+    let carnetImageUrl =
+      (await extractStudentPhotoFromHtml(
+        html,
+        finalUrl,
+        cookieHeader,
+        profileData.studentAccountNumber
+      )) || '';
+
+    if (looksLikeLogin) {
+      return {
+        ok: true,
+        requiresLogin: true,
+        unreachable: false,
+        authenticatedViaRegistro: false,
+        url: finalUrl,
+        studentName: '',
+        studentAccountNumber: profileData.studentAccountNumber,
+        detectedCareer: profileData.detectedCareer,
+        detectedFaculty: profileData.detectedFaculty,
+        carnetImageUrl,
+        courses: [],
+        message:
+          'El código QR apunta al portal privado de Registro UNAH y requiere iniciar sesión. Vincula tu cuenta UNAH para habilitar acceso automático completo.',
+      };
+    }
+
+    if (!carnetImageUrl && cookieHeader) {
+      try {
+        const carnetResp = await fetch(
+          'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CarnetEstudiantil.aspx',
+          {
+            method: 'GET',
+            redirect: 'follow',
+            signal: AbortSignal.timeout(4500),
+            headers: {
+              Cookie: cookieHeader,
+              'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
+            },
+          }
+        );
+        if (carnetResp.ok) {
+          const carnetHtml = await carnetResp.text();
+          carnetImageUrl =
+            (await extractStudentPhotoFromHtml(
+              carnetHtml,
+              carnetResp.url,
+              cookieHeader,
+              profileData.studentAccountNumber
+            )) || '';
+        }
+      } catch {
+        // Skip optional secondary carnet fetch
+      }
+    }
+
+    if (
+      process.env.GEMINI_API_KEY &&
+      plainText.trim().length > 40 &&
+      (!profileData.studentName || (!profileData.detectedCareer && foundCourses.length === 0))
+    ) {
+      try {
+        const aiResp = await generateWithResilience({
+          contents: `Extrae datos académicos de esta página oficial de Registro UNAH / Carnet / Forma 03:\n${plainText.slice(0, 18000)}`,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              studentName: { type: Type.STRING },
+              studentAccountNumber: { type: Type.STRING },
+              detectedCareer: { type: Type.STRING },
+              detectedFaculty: { type: Type.STRING },
+              courses: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    code: { type: Type.STRING },
+                    name: { type: Type.STRING },
+                    uv: { type: Type.INTEGER },
+                    period: { type: Type.STRING },
+                  },
+                  required: ['code', 'name'],
+                },
+              },
+            },
+            required: [
+              'studentName',
+              'studentAccountNumber',
+              'detectedCareer',
+              'detectedFaculty',
+              'courses',
+            ],
+          },
+        });
+        const aiParsed = JSON.parse((aiResp.text ?? '{}').trim()) as {
+          studentName?: string;
+          studentAccountNumber?: string;
+          detectedCareer?: string;
+          detectedFaculty?: string;
+          courses?: Array<{ code?: string; name?: string; uv?: number; period?: string }>;
+        };
+        if (!profileData.studentName && aiParsed.studentName?.trim()) {
+          profileData.studentName = aiParsed.studentName.trim().slice(0, 120);
+        }
+        if (!profileData.studentAccountNumber && aiParsed.studentAccountNumber?.trim()) {
+          profileData.studentAccountNumber = aiParsed.studentAccountNumber.trim().slice(0, 32);
+        }
+        if (!profileData.detectedCareer && aiParsed.detectedCareer?.trim()) {
+          profileData.detectedCareer = aiParsed.detectedCareer.trim().slice(0, 160);
+        }
+        if (!profileData.detectedFaculty && aiParsed.detectedFaculty?.trim()) {
+          profileData.detectedFaculty = aiParsed.detectedFaculty.trim().slice(0, 120);
+        }
+        if (foundCourses.length === 0 && Array.isArray(aiParsed.courses) && aiParsed.courses.length > 0) {
+          foundCourses = aiParsed.courses
+            .map((item) => {
+              const rawCode = String(item.code ?? '').trim();
+              const rawName = String(item.name ?? '').trim();
+              if (rawCode.length < 2 || rawName.length < 2) return null;
+              const matched = existingByNorm.get(normalizeCourseCode(rawCode));
+              return {
+                code: matched ? matched.code : formatStandardUnahCode(rawCode),
+                name: (matched ? matched.name : rawName).slice(0, 160),
+                uv: Math.min(12, Math.max(1, Number(item.uv) || 4)),
+                period: String(item.period ?? '').trim().slice(0, 48),
+                grade: 0,
+                courseType: inferCourseTypeServer(rawName),
+              };
+            })
+            .filter((x): x is UnahSyncCourse => x !== null);
+        }
+      } catch {
+        // Continue with deterministic fields
+      }
+    }
+
+    if (authUser && profileData.studentAccountNumber) {
+      const qrBindingCheck = await validateAndBindUniversityAccount({
+        accountNumber: profileData.studentAccountNumber,
+        uid: authUser.uid,
+        email: authUser.email,
+        persistBinding: false,
+      });
+      if (!qrBindingCheck.ok) {
+        return {
+          ok: false,
+          httpStatus: 409,
+          error: qrBindingCheck.error,
+          requiresAccountSwitch: true,
+          requiresLogin: false,
+          unreachable: false,
+          authenticatedViaRegistro: false,
+          url: '',
+          studentName: '',
+          studentAccountNumber: '',
+          detectedCareer: '',
+          detectedFaculty: '',
+          carnetImageUrl: '',
+          courses: [],
+          message: '',
+        };
+      }
+    }
+
+    const detectedSummaryParts: string[] = [];
+    if (carnetImageUrl) detectedSummaryParts.push('foto de credencial');
+    if (profileData.studentName) detectedSummaryParts.push('nombre');
+    if (profileData.studentAccountNumber) detectedSummaryParts.push('número de cuenta');
+    if (profileData.detectedCareer) detectedSummaryParts.push('carrera');
+    if (foundCourses.length > 0) detectedSummaryParts.push(`${foundCourses.length} clases`);
+
+    return {
+      ok: true,
+      requiresLogin: false,
+      unreachable: false,
+      authenticatedViaRegistro,
+      url: finalUrl,
+      studentName: profileData.studentName,
+      studentAccountNumber: profileData.studentAccountNumber,
+      detectedCareer: profileData.detectedCareer,
+      detectedFaculty: profileData.detectedFaculty,
+      carnetImageUrl,
+      courses: foundCourses,
+      message:
+        detectedSummaryParts.length > 0
+          ? `Acceso a Registro UNAH mediante QR completado (${detectedSummaryParts.join(', ')}).`
+          : 'El enlace QR de la UNAH respondió correctamente, pero no expuso datos estudiantiles públicos.',
+    };
+  }
+
+  function isRequestHttps(req: Request): boolean {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return req.secure || proto === 'https';
+  }
+
+  function setInstitutionalCookie(req: Request, res: Response, token: string) {
+    const isHttps = isRequestHttps(req);
+    const attrs = isHttps
+      ? `Path=/; Max-Age=${180 * 24 * 3600}; HttpOnly; Secure; SameSite=None; Partitioned`
+      : `Path=/; Max-Age=${180 * 24 * 3600}; HttpOnly; SameSite=Lax`;
+    res.setHeader(
+      'Set-Cookie',
+      `${INST_SESSION_COOKIE}=${encodeURIComponent(token)}; ${attrs}`
+    );
+  }
+
+  function clearInstitutionalCookie(req: Request, res: Response) {
+    const isHttps = isRequestHttps(req);
+    const attrs = isHttps
+      ? 'Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned'
+      : 'Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
+    res.setHeader('Set-Cookie', `${INST_SESSION_COOKIE}=; ${attrs}`);
+  }
+
+  async function runUnifiedUnahExtraction(params: {
+    unahUser?: string;
+    unahPassword?: string;
+    registroPassword?: string;
+    accountNumber?: string;
+    institutionalEmail?: string;
+    qrProfileUrl?: string;
+    voaeAccountNumber?: string;
+    voaePassword?: string;
+    existingCourses?: Array<{ code: string; name: string }>;
+  }) {
+    const cleanUser = String(params.unahUser ?? '').trim().slice(0, 120);
+    const cleanPass = String(params.unahPassword ?? '').slice(0, 160);
+    const cleanRegPass = String(params.registroPassword || cleanPass).slice(0, 160);
+    const rawAccount = String(params.accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
+    const cleanAccount = /^\d{8,15}$/.test(rawAccount) ? rawAccount : '';
+    const cleanQr = String(params.qrProfileUrl ?? '').trim().slice(0, 1000);
+    const existingCourses = params.existingCourses ?? [];
+
+    const userDigits = cleanUser.replace(/\D+/g, '');
+    const preKnownAccount = cleanAccount || (/^\d{8,15}$/.test(userDigits) ? userDigits : '');
+    const initialCampusUsers = Array.from(
+      new Set(
+        [
+          cleanUser,
+          cleanUser.includes('@') ? cleanUser.split('@')[0]?.trim() || '' : '',
+          preKnownAccount,
+        ].filter((u) => u.length >= 3)
+      )
+    );
+    const candidatePasswords = Array.from(
+      new Set([cleanPass, cleanRegPass].filter((p) => p.length >= 4))
+    );
+
+    const tryCampusWithUsers = async (users: string[]): Promise<PortalSyncOutcome> => {
+      if (users.length === 0 || candidatePasswords.length === 0) {
+        return {
+          portal: 'campus',
+          status: 'unreachable',
+          message:
+            'Ingresa tu número de cuenta UNAH (o correo institucional) y contraseña para sincronizar Campus Virtual.',
+          courses: [],
+        };
+      }
+      let best: PortalSyncOutcome | null = null;
+      const priority = (s: PortalSyncOutcome['status']) =>
+        s === 'synced' ? 4 : s === 'portal_challenge' ? 3 : s === 'invalid_credentials' ? 2 : 1;
+
+      for (const candidateUser of users) {
+        for (const candidatePass of candidatePasswords) {
+          const res = await attemptCampusVirtualSync(candidateUser, candidatePass, existingCourses);
+          if (res.status === 'synced' && res.courses.length > 0) {
+            return res;
+          }
+          if (!best || priority(res.status) > priority(best.status)) {
+            best = res;
+          }
+        }
+      }
+      return (
+        best ?? {
+          portal: 'campus',
+          status: 'unreachable',
+          message: 'No se pudo conectar con Campus Virtual UNAH en este momento.',
+          courses: [],
+        }
+      );
+    };
+
+    const [initialQrResult, initialCampusSync] = await Promise.all([
+      cleanQr
+        ? inspectQrTargetWithCreds({
+            qrUrl: cleanQr,
+            existingCourses,
+            storedCreds:
+              cleanAccount && cleanRegPass.length >= 4
+                ? { accountNumber: cleanAccount, unahPassword: cleanRegPass }
+                : null,
+          })
+        : Promise.resolve(null),
+      tryCampusWithUsers(initialCampusUsers),
+    ]);
+
+    const effectiveAccountNumber =
+      cleanAccount ||
+      (initialQrResult?.studentAccountNumber && /^\d{8,15}$/.test(initialQrResult.studentAccountNumber)
+        ? initialQrResult.studentAccountNumber
+        : '') ||
+      (initialCampusSync.studentAccountNumber && /^\d{8,15}$/.test(initialCampusSync.studentAccountNumber)
+        ? initialCampusSync.studentAccountNumber
+        : '') ||
+      (/^\d{8,15}$/.test(userDigits) ? userDigits : '');
+
+    const campusSync =
+      initialCampusSync.status !== 'synced' &&
+      effectiveAccountNumber &&
+      !initialCampusUsers.includes(effectiveAccountNumber)
+        ? await tryCampusWithUsers([effectiveAccountNumber]).then((retryRes) =>
+            retryRes.status === 'synced' || retryRes.status === 'portal_challenge'
+              ? retryRes
+              : initialCampusSync
+          )
+        : initialCampusSync;
+
+    const registroPromise: Promise<PortalSyncOutcome> =
+      effectiveAccountNumber && cleanRegPass.length >= 4
+        ? attemptRegistroUnahSync(effectiveAccountNumber, cleanRegPass, existingCourses)
+        : Promise.resolve({
+            portal: 'registro',
+            status: 'unreachable',
+            message: effectiveAccountNumber
+              ? 'Ingresa la contraseña de Registro UNAH para consultar tu historial.'
+              : 'Agrega tu número de cuenta UNAH (11 dígitos) o código QR para extraer tu historial de Registro UNAH.',
+            courses: [],
+          });
+
+    const voaeAcct = params.voaeAccountNumber?.replace(/\D+/g, '') || effectiveAccountNumber;
+    const voaePrimaryPass = params.voaePassword || cleanRegPass;
+    const voaePromise = (async () => {
+      if (!voaeAcct || !/^\d{8,15}$/.test(voaeAcct) || voaePrimaryPass.length < 4) {
+        return {
+          status: 'unreachable' as const,
+          message: 'Se requiere número de cuenta UNAH y contraseña para consultar Artículo 140.',
+          hours: null,
+          activities: [] as VoaeActivitySummary[],
+        };
+      }
+      const primaryVoae = await attemptArticulo140PortalSync(voaeAcct, voaePrimaryPass);
+      if (
+        primaryVoae.status === 'invalid_credentials' &&
+        cleanPass.length >= 4 &&
+        cleanPass !== voaePrimaryPass
+      ) {
+        const secondaryVoae = await attemptArticulo140PortalSync(voaeAcct, cleanPass);
+        if (secondaryVoae.status === 'synced') return secondaryVoae;
+      }
+      return primaryVoae;
+    })();
+
+    const needQrAuthRetry =
+      Boolean(cleanQr) &&
+      Boolean(initialQrResult?.requiresLogin) &&
+      !cleanAccount &&
+      Boolean(effectiveAccountNumber) &&
+      cleanRegPass.length >= 4;
+
+    const [registroSync, voaePortalSync, retriedQrResult] = await Promise.all([
+      registroPromise,
+      voaePromise,
+      needQrAuthRetry
+        ? inspectQrTargetWithCreds({
+            qrUrl: cleanQr,
+            existingCourses,
+            storedCreds: { accountNumber: effectiveAccountNumber, unahPassword: cleanRegPass },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const qrResult = retriedQrResult ?? initialQrResult;
+
+    const resolvedArt140 =
+      voaePortalSync.status === 'synced' && voaePortalSync.hours
+        ? voaePortalSync.hours
+        : registroSync.art140Hours || null;
+
+    const mergedInProgressMap = new Map<string, UnahSyncCourse>();
+    for (const c of registroSync.enrolledCourses || []) {
+      mergedInProgressMap.set(normalizeCourseCode(c.code), c);
+    }
+    if (qrResult?.ok && Array.isArray(qrResult.courses)) {
+      for (const c of qrResult.courses) {
+        const key = normalizeCourseCode(c.code);
+        const prev = mergedInProgressMap.get(key);
+        mergedInProgressMap.set(key, {
+          ...(prev ?? c),
+          ...c,
+          uv: prev?.uv || c.uv,
+        });
+      }
+    }
+    for (const c of campusSync.courses) {
+      const key = normalizeCourseCode(c.code);
+      const prev = mergedInProgressMap.get(key);
+      mergedInProgressMap.set(key, {
+        ...(prev ?? c),
+        ...c,
+        uv: prev?.uv || c.uv,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    return {
+      ok: true,
+      syncedAt: nowIso,
+      accountNumber: effectiveAccountNumber,
+      institutionalEmail: String(params.institutionalEmail || (cleanUser.includes('@') ? cleanUser : ''))
+        .trim()
+        .toLowerCase(),
+      studentName:
+        registroSync.studentName ||
+        qrResult?.studentName ||
+        campusSync.studentName ||
+        '',
+      detectedCareer:
+        registroSync.detectedCareer ||
+        qrResult?.detectedCareer ||
+        campusSync.detectedCareer ||
+        '',
+      detectedFaculty: registroSync.detectedFaculty || qrResult?.detectedFaculty || '',
+      carnetImageUrl:
+        registroSync.carnetImageUrl ||
+        qrResult?.carnetImageUrl ||
+        campusSync.carnetImageUrl ||
+        '',
+      qrProfileUrl: qrResult?.url || cleanQr,
+      approvedCourses: registroSync.courses,
+      inProgressCourses: Array.from(mergedInProgressMap.values()),
+      art140Hours: resolvedArt140,
+      voaeLinked: voaePortalSync.status === 'synced' || Boolean(resolvedArt140),
+      voaeActivities: voaePortalSync.activities,
+      registroSync: {
+        status: registroSync.status,
+        message: registroSync.message,
+      },
+      campusSync: {
+        status: campusSync.status,
+        message: campusSync.message,
+      },
+      voaeSync: {
+        status: voaePortalSync.status,
+        message: voaePortalSync.message,
+      },
+      qrSync: qrResult
+        ? {
+            status: qrResult.ok && !qrResult.requiresLogin && !qrResult.unreachable ? 'synced' : qrResult.requiresLogin ? 'requires_login' : 'warning',
+            message: qrResult.message || qrResult.error || '',
+            url: qrResult.url,
+          }
+        : undefined,
+    };
+  }
+
+  // ---------- Permanent UNAH Account Link, Institutional Login & Automatic Sync ----------
+
+  async function resolveInstitutionalId(params: {
+    accountNumber?: string;
+    email?: string;
+    fallbackSeed: string;
+  }): Promise<string> {
+    const cleanAcct = (params.accountNumber || '').replace(/\D+/g, '').trim();
+    const cleanEmail = (params.email || '').toLowerCase().trim();
+    const makeId = (seed: string) =>
+      `inst_${crypto.createHash('sha256').update(seed.toLowerCase().trim()).digest('hex').slice(0, 28)}`;
+
+    const acctId = /^\d{8,15}$/.test(cleanAcct) ? makeId(cleanAcct) : '';
+    const emailId = cleanEmail ? makeId(cleanEmail) : '';
+
+    if (acctId) {
+      const acctExists = await loadEncryptedUnahCredentials(acctId);
+      if (acctExists) return acctId;
+      if (emailId) {
+        const emailExists = await loadEncryptedUnahCredentials(emailId);
+        if (emailExists) return emailId;
+      }
+      return acctId;
+    }
+    if (emailId) return emailId;
+    return makeId(params.fallbackSeed);
+  }
+
+  app.post('/api/unah/institutional-login', async (req, res) => {
+    const {
+      institutionalEmail,
+      password,
+      registroPassword,
+      accountNumber,
+      qrProfileUrl,
+      existingCourses = [],
+    } = (req.body || {}) as {
+      institutionalEmail?: string;
+      password?: string;
+      registroPassword?: string;
+      accountNumber?: string;
+      qrProfileUrl?: string;
+      existingCourses?: Array<{ code: string; name: string }>;
+    };
+
+    const cleanEmail = String(institutionalEmail ?? '').trim().toLowerCase().slice(0, 120);
+    const cleanPass = String(password ?? '').slice(0, 160);
+    const cleanRegPass = String(registroPassword || cleanPass).slice(0, 160);
+    const cleanAccount = String(accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
+    const cleanQr = String(qrProfileUrl ?? '').trim().slice(0, 1000);
+
+    const isUnahEmail = /^[^\s@]+@(?:[a-z0-9-]+\.)*unah\.(?:edu\.)?hn$/i.test(cleanEmail);
+    const isLegacyUserOrAcct = /^[a-z0-9._-]{3,60}$/i.test(cleanEmail);
+    const acctFromInput = /^\d{8,15}$/.test(cleanEmail) ? cleanEmail : '';
+    const effectiveInputAccount = cleanAccount || acctFromInput;
+
+    if ((!isUnahEmail && !isLegacyUserOrAcct) || cleanPass.length < 4) {
+      return res.status(400).json({
+        error:
+          'Ingresa tu número de cuenta UNAH (11 dígitos) o correo institucional (@unah.hn) y tu contraseña.',
+      });
+    }
+
+    const extraction = await runUnifiedUnahExtraction({
+      unahUser: cleanEmail,
+      unahPassword: cleanPass,
+      registroPassword: cleanRegPass,
+      accountNumber: effectiveInputAccount,
+      institutionalEmail: isUnahEmail ? cleanEmail : '',
+      qrProfileUrl: cleanQr,
+      existingCourses,
+    });
+
+    const anyPortalSynced =
+      extraction.registroSync.status === 'synced' ||
+      extraction.campusSync.status === 'synced' ||
+      extraction.voaeSync.status === 'synced';
+
+    // Only block with 401 when logging in directly with numeric account (no @unah.hn email)
+    // and Registro explicitly rejects the account/password while no other portal synced.
+    if (
+      !isUnahEmail &&
+      extraction.registroSync.status === 'invalid_credentials' &&
+      !anyPortalSynced
+    ) {
+      return res.status(401).json({
+        error:
+          extraction.registroSync.message ||
+          'Registro UNAH rechazó el número de cuenta o la contraseña ingresada. Verifica tus credenciales o indica una contraseña distinta de Registro.',
+        registroRejectedPassword: true,
+        registroSync: extraction.registroSync,
+        campusSync: extraction.campusSync,
+        voaeSync: extraction.voaeSync,
+      });
+    }
+
+    const resolvedAccount = extraction.accountNumber || effectiveInputAccount;
+    const instId = await resolveInstitutionalId({
+      accountNumber: resolvedAccount,
+      email: isUnahEmail ? cleanEmail : '',
+      fallbackSeed: cleanEmail,
+    });
+
+    if (resolvedAccount && anyPortalSynced) {
+      await validateAndBindUniversityAccount({
+        accountNumber: resolvedAccount,
+        uid: instId,
+        email: isUnahEmail ? cleanEmail : '',
+        persistBinding: true,
+      }).catch(() => undefined);
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingCreds = await loadEncryptedUnahCredentials(instId);
+    await saveEncryptedUnahCredentials(instId, {
+      unahUser: cleanEmail,
+      unahPassword: cleanPass,
+      registroPassword: cleanRegPass,
+      accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
+      institutionalEmail: isUnahEmail ? cleanEmail : existingCreds?.institutionalEmail,
+      qrProfileUrl: extraction.qrProfileUrl || cleanQr || existingCreds?.qrProfileUrl || undefined,
+      linkedAt: existingCreds?.linkedAt || nowIso,
+      lastSyncAt: nowIso,
+    });
+
+    if (extraction.voaeLinked && resolvedAccount) {
+      await saveEncryptedVoaeCredentials(instId, {
+        accountNumber: resolvedAccount,
+        voaePassword: cleanRegPass,
+        linkedAt: nowIso,
+        lastSyncAt: nowIso,
+      });
+    }
+
+    const token = await signInstitutionalSessionToken({
+      instId,
+      email: isUnahEmail ? cleanEmail : existingCreds?.institutionalEmail || '',
+      accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
+    });
+    setInstitutionalCookie(req, res, token);
+
+    return res.json({
+      ...extraction,
+      ok: true,
+      linked: true,
+      authKind: 'institutional',
+      instId,
+      institutionalToken: token,
+      unahUserMasked: maskUsername(cleanEmail),
+      linkedAt: existingCreds?.linkedAt || nowIso,
+    });
+  });
+
+  app.post('/api/unah/qr-login', async (req, res) => {
+    const {
+      qrProfileUrl,
+      unahUser,
+      password,
+      registroPassword,
+      accountNumber,
+      carnetImageUrl: clientCarnetImageUrl,
+      existingCourses = [],
+    } = (req.body || {}) as {
+      qrProfileUrl?: string;
+      unahUser?: string;
+      password?: string;
+      registroPassword?: string;
+      accountNumber?: string;
+      carnetImageUrl?: string;
+      existingCourses?: Array<{ code: string; name: string }>;
+    };
+
+    const rawClientCarnet = String(clientCarnetImageUrl ?? '').trim();
+    const safeFallbackCarnet =
+      rawClientCarnet.length <= 180000 &&
+      (/^https:\/\/.+/i.test(rawClientCarnet) ||
+        /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawClientCarnet))
+        ? rawClientCarnet
+        : '';
+
+    const cleanQr = String(qrProfileUrl ?? '').trim().slice(0, 1000);
+    if (!cleanQr) {
+      return res.status(400).json({ error: 'Pega el enlace o escanea tu código QR UNAH primero.' });
+    }
+
+    const cleanPass = String(password ?? '').slice(0, 160);
+    const cleanRegPass = String(registroPassword || cleanPass).slice(0, 160);
+    const cleanUser = String(unahUser ?? '').trim().toLowerCase().slice(0, 120);
+    const cleanAccount = String(accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
+
+    const qrInspect = await inspectQrTargetWithCreds({
+      qrUrl: cleanQr,
+      existingCourses,
+      storedCreds:
+        cleanAccount && cleanRegPass.length >= 4
+          ? { accountNumber: cleanAccount, unahPassword: cleanRegPass }
+          : null,
+    });
+
+    const hasExplicitCreds = Boolean(cleanUser || cleanAccount) && cleanPass.length >= 4;
+    if (!qrInspect.ok && !hasExplicitCreds) {
+      return res.status(qrInspect.httpStatus || 400).json({
+        error: qrInspect.error || 'No se pudo validar el código QR de la UNAH.',
+      });
+    }
+
+    const detectedAcct =
+      qrInspect.ok &&
+      qrInspect.studentAccountNumber &&
+      /^\d{8,15}$/.test(qrInspect.studentAccountNumber)
+        ? qrInspect.studentAccountNumber
+        : cleanAccount;
+
+    if (cleanPass.length >= 4) {
+      const effectiveUser = cleanUser || detectedAcct;
+      if (!effectiveUser) {
+        return res.status(400).json({
+          error: 'Ingresa tu número de cuenta o correo @unah.hn junto con tu contraseña.',
+          detectedAccount: detectedAcct,
+        });
+      }
+      const isEmail = /^[^\s@]+@(?:[a-z0-9-]+\.)*unah\.(?:edu\.)?hn$/i.test(effectiveUser);
+      const extraction = await runUnifiedUnahExtraction({
+        unahUser: effectiveUser,
+        unahPassword: cleanPass,
+        registroPassword: cleanRegPass,
+        accountNumber: detectedAcct,
+        institutionalEmail: isEmail ? effectiveUser : '',
+        qrProfileUrl: qrInspect.url || cleanQr,
+        existingCourses,
+      });
+
+      const anyPortalSynced =
+        extraction.registroSync.status === 'synced' ||
+        extraction.campusSync.status === 'synced' ||
+        extraction.voaeSync.status === 'synced';
+
+      if (
+        !isEmail &&
+        extraction.registroSync.status === 'invalid_credentials' &&
+        !anyPortalSynced
+      ) {
+        return res.status(401).json({
+          error:
+            extraction.registroSync.message ||
+            'Registro UNAH rechazó el número de cuenta o la contraseña ingresada junto al QR.',
+          detectedAccount: extraction.accountNumber || detectedAcct,
+          requiresPassword: true,
+        });
+      }
+
+      const resolvedAccount = extraction.accountNumber || detectedAcct;
+      const instId = await resolveInstitutionalId({
+        accountNumber: resolvedAccount,
+        email: isEmail ? effectiveUser : '',
+        fallbackSeed: effectiveUser,
+      });
+      const nowIso = new Date().toISOString();
+      const existingCreds = await loadEncryptedUnahCredentials(instId);
+
+      await saveEncryptedUnahCredentials(instId, {
+        unahUser: effectiveUser,
+        unahPassword: cleanPass,
+        registroPassword: cleanRegPass,
+        accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
+        institutionalEmail: isEmail ? effectiveUser : existingCreds?.institutionalEmail,
+        qrProfileUrl: extraction.qrProfileUrl || qrInspect.url || cleanQr,
+        linkedAt: existingCreds?.linkedAt || nowIso,
+        lastSyncAt: nowIso,
+      });
+
+      if (extraction.voaeLinked && resolvedAccount) {
+        await saveEncryptedVoaeCredentials(instId, {
+          accountNumber: resolvedAccount,
+          voaePassword: cleanRegPass,
+          linkedAt: nowIso,
+          lastSyncAt: nowIso,
+        });
+      }
+
+      const token = await signInstitutionalSessionToken({
+        instId,
+        email: isEmail ? effectiveUser : existingCreds?.institutionalEmail || '',
+        accountNumber: resolvedAccount,
+      });
+      setInstitutionalCookie(req, res, token);
+
+      return res.json({
+        ...extraction,
+        carnetImageUrl: extraction.carnetImageUrl || safeFallbackCarnet,
+        ok: true,
+        linked: true,
+        authKind: 'institutional',
+        instId,
+        institutionalToken: token,
+        unahUserMasked: maskUsername(effectiveUser),
+        linkedAt: existingCreds?.linkedAt || nowIso,
+      });
+    }
+
+    const hasPublicQrData =
+      Boolean(detectedAcct) ||
+      Boolean(qrInspect.studentName) ||
+      Boolean(qrInspect.carnetImageUrl) ||
+      Boolean(safeFallbackCarnet) ||
+      qrInspect.courses.length > 0;
+
+    if (qrInspect.requiresLogin && !hasPublicQrData) {
+      return res.status(401).json({
+        requiresPassword: true,
+        detectedAccount: detectedAcct,
+        error:
+          'Este código QR solicita sesión activa en Registro UNAH. Ingresa tu cuenta/correo y contraseña UNAH abajo para vincular Registro, Campus Virtual, Art. 140 y QR automáticamente.',
+      });
+    }
+
+    const instId = await resolveInstitutionalId({
+      accountNumber: detectedAcct,
+      fallbackSeed: qrInspect.url || cleanQr,
+    });
+    const existingCreds = await loadEncryptedUnahCredentials(instId);
+    const nowIso = new Date().toISOString();
+    const resolvedAccount = detectedAcct || existingCreds?.accountNumber || '';
+
+    await saveEncryptedUnahCredentials(instId, {
+      unahUser: existingCreds?.unahUser || resolvedAccount || 'qr_unah',
+      unahPassword: existingCreds?.unahPassword || '',
+      registroPassword: existingCreds?.registroPassword,
+      accountNumber: resolvedAccount,
+      institutionalEmail: existingCreds?.institutionalEmail,
+      qrProfileUrl: qrInspect.url || cleanQr,
+      linkedAt: existingCreds?.linkedAt || nowIso,
+      lastSyncAt: nowIso,
+    });
+
+    const token = await signInstitutionalSessionToken({
+      instId,
+      email: existingCreds?.institutionalEmail || '',
+      accountNumber: resolvedAccount,
+    });
+    setInstitutionalCookie(req, res, token);
+
+    return res.json({
+      ok: true,
+      linked: true,
+      authKind: 'institutional',
+      instId,
+      institutionalToken: token,
+      syncedAt: nowIso,
+      accountNumber: resolvedAccount,
+      institutionalEmail: existingCreds?.institutionalEmail || '',
+      studentName: qrInspect.studentName || '',
+      detectedCareer: qrInspect.detectedCareer || '',
+      detectedFaculty: qrInspect.detectedFaculty || '',
+      carnetImageUrl: qrInspect.carnetImageUrl || safeFallbackCarnet,
+      qrProfileUrl: qrInspect.url || cleanQr,
+      approvedCourses: [],
+      inProgressCourses: qrInspect.courses,
+      art140Hours: null,
+      voaeLinked: false,
+      voaeActivities: [],
+      qrSync: {
+        status: 'synced',
+        message: qrInspect.message,
+        url: qrInspect.url || cleanQr,
+      },
+    });
+  });
+
+  app.get('/api/unah/institutional-session', async (req, res) => {
+    const instUser = await verifyInstitutionalSession(req);
+    if (!instUser) {
+      return res.json({ authenticated: false });
+    }
+    const stored = await loadEncryptedUnahCredentials(instUser.uid);
+    const localAccounts = await readLocalAccounts();
+    const localAcc = Object.values(localAccounts).find((a) => a.uid === instUser.uid);
+    const effectiveEmail = instUser.email || stored?.institutionalEmail || localAcc?.email || '';
+    const effectiveAccount = stored?.accountNumber || instUser.accountNumber || '';
+    const freshToken = await signInstitutionalSessionToken({
+      instId: instUser.uid,
+      email: effectiveEmail,
+      accountNumber: effectiveAccount,
+    });
+    setInstitutionalCookie(req, res, freshToken);
+
+    return res.json({
+      authenticated: true,
+      instId: instUser.uid,
+      authToken: freshToken,
+      email: effectiveEmail,
+      displayName: localAcc?.displayName || '',
+      accountNumber: effectiveAccount,
+      unahLinked: Boolean(stored),
+      unahUserMasked: stored ? maskUsername(stored.unahUser) : '',
+      qrProfileUrl: stored?.qrProfileUrl || '',
+      lastSyncAt: stored?.lastSyncAt || stored?.linkedAt || '',
+    });
+  });
+
+  app.post('/api/unah/institutional-logout', (req, res) => {
+    clearInstitutionalCookie(req, res);
+    return res.json({ ok: true });
+  });
+
+  // ---------- Internal Local Accounts & Internal Workspace Persistence ----------
+
+  app.post('/api/auth/register', async (req, res) => {
+    const { displayName, usernameOrEmail, password } = (req.body || {}) as {
+      displayName?: string;
+      usernameOrEmail?: string;
+      password?: string;
+    };
+
+    const cleanLogin = String(usernameOrEmail ?? '').trim().toLowerCase().slice(0, 120);
+    const cleanName = String(displayName ?? '').trim().slice(0, 120);
+    const cleanPass = String(password ?? '').slice(0, 160);
+
+    if (!/^[a-z0-9._@+-]{3,120}$/i.test(cleanLogin)) {
+      return res.status(400).json({
+        error: 'Ingresa un usuario o correo electrónico válido (mínimo 3 caracteres).',
+      });
+    }
+    if (cleanName.length < 2) {
+      return res.status(400).json({ error: 'Ingresa tu nombre completo.' });
+    }
+    if (cleanPass.length < 6) {
+      return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+    }
+
+    const accounts = await readLocalAccounts();
+    if (accounts[cleanLogin]) {
+      return res.status(409).json({
+        error: 'Ya existe una cuenta interna registrada con ese usuario o correo. Inicia sesión.',
+      });
+    }
+
+    const uid = `local_${crypto.createHash('sha256').update(`local:${cleanLogin}`).digest('hex').slice(0, 28)}`;
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPasswordScrypt(cleanPass, salt);
+    const email = cleanLogin.includes('@') ? cleanLogin : '';
+
+    accounts[cleanLogin] = {
+      uid,
+      username: cleanLogin,
+      email,
+      displayName: cleanName,
+      salt,
+      passwordHash,
+      createdAt: new Date().toISOString(),
+    };
+    await writeLocalAccounts(accounts);
+
+    const token = await signInstitutionalSessionToken({
+      instId: uid,
+      email: email || cleanLogin,
+      accountNumber: '',
+    });
+    setInstitutionalCookie(req, res, token);
+
+    return res.json({
+      ok: true,
+      uid,
+      email: email || cleanLogin,
+      displayName: cleanName,
+      accountNumber: '',
+      authToken: token,
+    });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const { usernameOrEmail, password } = (req.body || {}) as {
+      usernameOrEmail?: string;
+      password?: string;
+    };
+
+    const cleanLogin = String(usernameOrEmail ?? '').trim().toLowerCase().slice(0, 120);
+    const cleanPass = String(password ?? '').slice(0, 160);
+
+    if (!cleanLogin || cleanPass.length < 4) {
+      return res.status(400).json({ error: 'Ingresa tu usuario/correo y contraseña.' });
+    }
+
+    const accounts = await readLocalAccounts();
+    const record = accounts[cleanLogin];
+    if (!record) {
+      return res.status(401).json({ error: 'Usuario/correo o contraseña incorrectos.' });
+    }
+
+    const computed = hashPasswordScrypt(cleanPass, record.salt);
+    const a = Buffer.from(computed, 'hex');
+    const b = Buffer.from(record.passwordHash, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: 'Usuario/correo o contraseña incorrectos.' });
+    }
+
+    const storedCreds = await loadEncryptedUnahCredentials(record.uid);
+    const acct = storedCreds?.accountNumber || '';
+    const effectiveEmail = record.email || storedCreds?.institutionalEmail || record.username;
+
+    const token = await signInstitutionalSessionToken({
+      instId: record.uid,
+      email: effectiveEmail,
+      accountNumber: acct,
+    });
+    setInstitutionalCookie(req, res, token);
+
+    return res.json({
+      ok: true,
+      uid: record.uid,
+      email: effectiveEmail,
+      displayName: record.displayName,
+      accountNumber: acct,
+      authToken: token,
+    });
+  });
+
+  app.get('/api/internal/workspace', async (req, res) => {
+    const authUser = await requireAuthenticatedUser(req, res);
+    if (!authUser) return;
+
+    const workspace = await readInternalWorkspace(authUser.uid);
+    return res.json({ ok: true, workspace });
+  });
+
+  app.put('/api/internal/workspace', async (req, res) => {
+    const authUser = await requireAuthenticatedUser(req, res);
+    if (!authUser) return;
+
+    const body = (req.body || {}) as {
+      profile?: Record<string, unknown>;
+      courses?: unknown[];
+      plans?: unknown[];
+      voaeActivities?: unknown[];
+    };
+
+    if (!body || typeof body !== 'object' || !body.profile || typeof body.profile !== 'object') {
+      return res.status(400).json({ error: 'Formato de datos internos inválido.' });
+    }
+
+    const rawCourses = Array.isArray(body.courses) ? body.courses.slice(0, 350) : [];
+    const rawPlans = Array.isArray(body.plans) ? body.plans.slice(0, 60) : [];
+    const rawVoae = Array.isArray(body.voaeActivities) ? body.voaeActivities.slice(0, 120) : [];
+
+    const p = body.profile;
+    const rawHours = (p.art140Hours && typeof p.art140Hours === 'object'
+      ? p.art140Hours
+      : {}) as Record<string, unknown>;
+    const clampHour = (v: unknown) => Math.min(200, Math.max(0, Math.round(Number(v) || 0)));
+
+    const sanitizedWorkspace = {
+      profile: {
+        uid: authUser.uid,
+        displayName: String(p.displayName ?? 'Estudiante UNAH').trim().slice(0, 120),
+        careerName: String(p.careerName ?? 'Carrera UNAH').trim().slice(0, 160),
+        facultyName: String(p.facultyName ?? '').trim().slice(0, 120),
+        facultyImageUrl: String(p.facultyImageUrl ?? '').slice(0, 75000),
+        careerLogoUrl: String(p.careerLogoUrl ?? '').slice(0, 75000),
+        carnetImageUrl: String(p.carnetImageUrl ?? '').slice(0, 180000),
+        studentAccountNumber: String(p.studentAccountNumber ?? '').replace(/\D/g, '').slice(0, 20),
+        institutionalEmail: String(p.institutionalEmail ?? '').trim().toLowerCase().slice(0, 120),
+        unahLinked: Boolean(p.unahLinked),
+        registroLinked: Boolean(p.registroLinked),
+        campusLinked: Boolean(p.campusLinked),
+        unahLastSyncAt: String(p.unahLastSyncAt ?? '').slice(0, 64),
+        registroLastSyncAt: String(p.registroLastSyncAt ?? '').slice(0, 64),
+        campusLastSyncAt: String(p.campusLastSyncAt ?? '').slice(0, 64),
+        qrProfileUrl: String(p.qrProfileUrl ?? '').trim().slice(0, 2048),
+        trayectoriaAvatarMode:
+          p.trayectoriaAvatarMode === 'custom' || p.trayectoriaAvatarMode === 'faculty'
+            ? p.trayectoriaAvatarMode
+            : 'carnet',
+        trayectoriaAvatarUrl: String(p.trayectoriaAvatarUrl ?? '').slice(0, 120000),
+        art140Hours: {
+          cientifico: clampHour(rawHours.cientifico),
+          cultural: clampHour(rawHours.cultural),
+          deportivo: clampHour(rawHours.deportivo),
+          social: clampHour(rawHours.social),
+        },
+        art140LastSyncAt: String(p.art140LastSyncAt ?? '').slice(0, 64),
+        voaeLinked: Boolean(p.voaeLinked),
+        autoSyncEnabled: p.autoSyncEnabled !== false,
+        lastSyncSummary: String(p.lastSyncSummary ?? '').trim().slice(0, 280),
+      },
+      courses: rawCourses
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => ({
+          id: String(c.id ?? '').slice(0, 64),
+          ownerId: authUser.uid,
+          code: String(c.code ?? '').trim().toUpperCase().slice(0, 24),
+          name: String(c.name ?? '').trim().slice(0, 160),
+          uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
+          courseType: inferCourseTypeServer(String(c.name ?? ''), c.courseType),
+          difficulty:
+            c.difficulty === 'facil' || c.difficulty === 'dificil' ? c.difficulty : 'media',
+          difficultyScore: Math.min(10, Math.max(1, Math.round(Number(c.difficultyScore) || 5))),
+          difficultyReason: String(c.difficultyReason ?? '').trim().slice(0, 280),
+          prerequisites: Array.isArray(c.prerequisites)
+            ? c.prerequisites.map((pr) => String(pr ?? '').trim().toUpperCase().slice(0, 24)).slice(0, 12)
+            : [],
+          blockOrder: Math.min(20, Math.max(0, Math.round(Number(c.blockOrder) || 1))),
+          approved: Boolean(c.approved),
+          grade: Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0))),
+          approvedPeriod: String(c.approvedPeriod ?? '').trim().slice(0, 48),
+          campusSummary: String(c.campusSummary ?? '').trim().slice(0, 280),
+        })),
+      plans: rawPlans
+        .filter((pl): pl is Record<string, unknown> => Boolean(pl && typeof pl === 'object'))
+        .map((pl) => ({
+          id: String(pl.id ?? '').slice(0, 64),
+          ownerId: authUser.uid,
+          label: String(pl.label ?? '').trim().slice(0, 64),
+          orderIndex: Math.min(50, Math.max(0, Math.round(Number(pl.orderIndex) || 0))),
+          targetTotal: Math.min(12, Math.max(1, Math.round(Number(pl.targetTotal) || 4))),
+          targetEasy: Math.min(12, Math.max(0, Math.round(Number(pl.targetEasy) || 0))),
+          targetMedium: Math.min(12, Math.max(0, Math.round(Number(pl.targetMedium) || 0))),
+          targetHard: Math.min(12, Math.max(0, Math.round(Number(pl.targetHard) || 0))),
+          courseIds: Array.isArray(pl.courseIds)
+            ? pl.courseIds.map((cid) => String(cid ?? '').slice(0, 64)).slice(0, 15)
+            : [],
+        })),
+      voaeActivities: rawVoae
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .map((a) => ({
+          id: String(a.id ?? '').slice(0, 64),
+          ownerId: authUser.uid,
+          title: String(a.title ?? '').trim().slice(0, 160),
+          ambit: String(a.ambit ?? '').trim().slice(0, 64),
+          hours: clampHour(a.hours),
+          status: String(a.status ?? '').trim().slice(0, 48),
+          date: String(a.date ?? '').trim().slice(0, 32),
+        })),
+      updatedAt: new Date().toISOString(),
+    };
+
+    await writeInternalWorkspace(authUser.uid, sanitizedWorkspace);
+    return res.json({ ok: true, updatedAt: sanitizedWorkspace.updatedAt });
+  });
+
   app.get('/api/unah/link-status', async (req, res) => {
     const authUser = await requireAuthenticatedUser(req, res);
     if (!authUser) return;
@@ -2164,8 +4199,12 @@ async function startServer() {
 
     return res.json({
       linked: true,
+      hasAccountNumber: /^\d{8,15}$/.test((stored.accountNumber || '').replace(/\D+/g, '')),
+      hasRegistroPassword: Boolean(stored.registroPassword || stored.unahPassword),
       unahUserMasked: maskUsername(stored.unahUser),
       accountNumber: stored.accountNumber,
+      institutionalEmail: stored.institutionalEmail || '',
+      qrProfileUrl: stored.qrProfileUrl || '',
       linkedAt: stored.linkedAt,
       lastSyncAt: stored.lastSyncAt || stored.linkedAt,
     });
@@ -2175,21 +4214,37 @@ async function startServer() {
     const authUser = await requireAuthenticatedUser(req, res);
     if (!authUser) return;
 
-    const { unahUser, unahPassword, accountNumber, existingCourses = [] } = req.body as {
+    const {
+      unahUser,
+      unahPassword,
+      registroPassword,
+      accountNumber,
+      qrProfileUrl,
+      existingCourses = [],
+    } = req.body as {
       unahUser?: string;
       unahPassword?: string;
+      registroPassword?: string;
       accountNumber?: string;
+      qrProfileUrl?: string;
       existingCourses?: Array<{ code: string; name: string }>;
     };
 
-    const cleanUser = String(unahUser ?? '').trim().slice(0, 120);
-    const cleanPass = String(unahPassword ?? '').slice(0, 160);
-    const cleanAccount = String(accountNumber ?? '').replace(/\s+/g, '').slice(0, 32);
+    const existingStored = await loadEncryptedUnahCredentials(authUser.uid);
+    const cleanAccount = String(accountNumber || existingStored?.accountNumber || '')
+      .replace(/\D+/g, '')
+      .slice(0, 15);
+    const rawUser = String(unahUser ?? '').trim().slice(0, 120);
+    const cleanUser = rawUser.length >= 3 ? rawUser : existingStored?.unahUser || cleanAccount;
+    const cleanRegPass = String(registroPassword ?? '').slice(0, 160);
+    const cleanPass = String(unahPassword || cleanRegPass || existingStored?.unahPassword || '').slice(0, 160);
+    const effectiveRegPass = String(cleanRegPass || cleanPass || existingStored?.registroPassword || '').slice(0, 160);
+    const cleanQr = String(qrProfileUrl || existingStored?.qrProfileUrl || '').trim().slice(0, 1000);
 
-    if (cleanUser.length < 3 || cleanPass.length < 4 || !/^\d{8,15}$/.test(cleanAccount)) {
+    if (!/^\d{8,15}$/.test(cleanAccount) || effectiveRegPass.length < 4) {
       return res.status(400).json({
         error:
-          'Ingresa tu usuario institucional, contraseña y número de cuenta UNAH válido (11 dígitos).',
+          'Ingresa tu número de cuenta UNAH válido (11 dígitos) y tu contraseña de Registro UNAH.',
       });
     }
 
@@ -2197,152 +4252,162 @@ async function startServer() {
       accountNumber: cleanAccount,
       uid: authUser.uid,
       email: authUser.email,
-      persistBinding: true,
+      persistBinding: false,
     });
     if (!bindingCheck.ok) {
       return res.status(409).json({
         error: bindingCheck.error,
-        requiresSeparateFirestoreAccount: true,
+        requiresAccountSwitch: true,
       });
     }
+
+    const isEmail = cleanUser.includes('@');
+    const savedVoaeCreds = await loadEncryptedVoaeCredentials(authUser.uid);
+    const extraction = await runUnifiedUnahExtraction({
+      unahUser: cleanUser,
+      unahPassword: cleanPass,
+      registroPassword: effectiveRegPass,
+      accountNumber: cleanAccount,
+      institutionalEmail: isEmail ? cleanUser.toLowerCase() : existingStored?.institutionalEmail,
+      qrProfileUrl: cleanQr,
+      voaeAccountNumber: savedVoaeCreds?.accountNumber || cleanAccount,
+      voaePassword: savedVoaeCreds?.voaePassword || effectiveRegPass,
+      existingCourses,
+    });
+
+    const regStatus = extraction.registroSync.status;
+    const campusStatus = extraction.campusSync.status;
+    const voaeStatus = extraction.voaeSync.status;
+    const anySynced =
+      regStatus === 'synced' || campusStatus === 'synced' || voaeStatus === 'synced';
+
+    if (regStatus === 'invalid_credentials' && voaeStatus !== 'synced') {
+      return res.status(401).json({
+        error:
+          extraction.registroSync.message ||
+          'Registro UNAH rechazó el número de cuenta o la contraseña ingresada. Si tu contraseña de Registro es distinta a la de Campus Virtual, ingrésala en el campo correspondiente.',
+        registroRejectedPassword: true,
+        registroSync: extraction.registroSync,
+        campusSync: extraction.campusSync,
+        voaeSync: extraction.voaeSync,
+      });
+    }
+
+    if (!anySynced && regStatus === 'invalid_credentials') {
+      return res.status(401).json({
+        error: extraction.registroSync.message || 'Credenciales rechazadas por Registro UNAH.',
+        registroRejectedPassword: true,
+        registroSync: extraction.registroSync,
+        campusSync: extraction.campusSync,
+        voaeSync: extraction.voaeSync,
+      });
+    }
+
+    await validateAndBindUniversityAccount({
+      accountNumber: cleanAccount,
+      uid: authUser.uid,
+      email: authUser.email,
+      persistBinding: true,
+    });
 
     const nowIso = new Date().toISOString();
     await saveEncryptedUnahCredentials(authUser.uid, {
       unahUser: cleanUser,
       unahPassword: cleanPass,
+      registroPassword: effectiveRegPass,
       accountNumber: cleanAccount,
-      linkedAt: nowIso,
+      institutionalEmail: isEmail ? cleanUser.toLowerCase() : existingStored?.institutionalEmail,
+      qrProfileUrl: extraction.qrProfileUrl || cleanQr || undefined,
+      linkedAt: existingStored?.linkedAt || nowIso,
       lastSyncAt: nowIso,
     });
 
-    const savedVoaeCreds = await loadEncryptedVoaeCredentials(authUser.uid);
-    const [registroSync, campusSync, voaePortalSync] = await Promise.all([
-      attemptRegistroUnahSync(cleanAccount, cleanPass, existingCourses),
-      attemptCampusVirtualSync(cleanUser, cleanPass, existingCourses),
-      attemptArticulo140PortalSync(
-        savedVoaeCreds?.accountNumber || cleanAccount,
-        savedVoaeCreds?.voaePassword || cleanPass
-      ),
-    ]);
-
-    const resolvedArt140 =
-      voaePortalSync.status === 'synced' && voaePortalSync.hours
-        ? voaePortalSync.hours
-        : registroSync.art140Hours || null;
-
-    const mergedInProgressMap = new Map<string, UnahSyncCourse>();
-    for (const c of registroSync.enrolledCourses || []) {
-      mergedInProgressMap.set(normalizeCourseCode(c.code), c);
-    }
-    for (const c of campusSync.courses) {
-      const key = normalizeCourseCode(c.code);
-      const prev = mergedInProgressMap.get(key);
-      mergedInProgressMap.set(key, {
-        ...(prev ?? c),
-        ...c,
-        uv: prev?.uv || c.uv,
+    if (extraction.voaeLinked || regStatus === 'synced') {
+      await saveEncryptedVoaeCredentials(authUser.uid, {
+        accountNumber: cleanAccount,
+        voaePassword: effectiveRegPass,
+        linkedAt: savedVoaeCreds?.linkedAt || nowIso,
+        lastSyncAt: nowIso,
       });
     }
 
     return res.json({
+      ...extraction,
       ok: true,
       linked: true,
       unahUserMasked: maskUsername(cleanUser),
-      accountNumber: cleanAccount,
-      linkedAt: nowIso,
-      syncedAt: nowIso,
-      registroSync: {
-        status: registroSync.status,
-        message: registroSync.message,
-      },
-      campusSync: {
-        status: campusSync.status,
-        message: campusSync.message,
-      },
-      approvedCourses: registroSync.courses,
-      inProgressCourses: Array.from(mergedInProgressMap.values()),
-      art140Hours: resolvedArt140,
-      voaeLinked: voaePortalSync.status === 'synced' || Boolean(resolvedArt140),
-      voaeActivities: voaePortalSync.activities,
-      detectedCareer: registroSync.detectedCareer || '',
-      carnetImageUrl: registroSync.carnetImageUrl || campusSync.carnetImageUrl || '',
+      linkedAt: existingStored?.linkedAt || nowIso,
     });
   });
 
-  app.post('/api/unah/sync', async (req, res) => {
+  const handleUnifiedSyncRoute = async (req: Request, res: Response) => {
     const authUser = await requireAuthenticatedUser(req, res);
     if (!authUser) return;
 
+    const { existingCourses = [], qrProfileUrl } = (req.body || {}) as {
+      existingCourses?: Array<{ code: string; name: string }>;
+      qrProfileUrl?: string;
+    };
+
     const stored = await loadEncryptedUnahCredentials(authUser.uid);
-    if (!stored) {
+    const savedVoaeCreds = await loadEncryptedVoaeCredentials(authUser.uid);
+    const effectiveQr = String(qrProfileUrl || stored?.qrProfileUrl || '').trim();
+
+    if (!stored && !savedVoaeCreds && !effectiveQr) {
       return res.status(404).json({
-        error: 'No hay una cuenta UNAH vinculada todavía en este perfil.',
+        error: 'No hay una cuenta UNAH o código QR vinculado todavía en este perfil.',
         requiresLink: true,
       });
     }
 
-    const { existingCourses = [] } = req.body as {
-      existingCourses?: Array<{ code: string; name: string }>;
-    };
-
-    const savedVoaeCreds = await loadEncryptedVoaeCredentials(authUser.uid);
-    const [registroSync, campusSync, voaePortalSync] = await Promise.all([
-      attemptRegistroUnahSync(stored.accountNumber, stored.unahPassword, existingCourses),
-      attemptCampusVirtualSync(stored.unahUser, stored.unahPassword, existingCourses),
-      attemptArticulo140PortalSync(
-        savedVoaeCreds?.accountNumber || stored.accountNumber,
-        savedVoaeCreds?.voaePassword || stored.unahPassword
-      ),
-    ]);
-
-    const resolvedArt140 =
-      voaePortalSync.status === 'synced' && voaePortalSync.hours
-        ? voaePortalSync.hours
-        : registroSync.art140Hours || null;
-
-    const nowIso = new Date().toISOString();
-    await saveEncryptedUnahCredentials(authUser.uid, {
-      ...stored,
-      lastSyncAt: nowIso,
+    const extraction = await runUnifiedUnahExtraction({
+      unahUser: stored?.unahUser || '',
+      unahPassword: stored?.unahPassword || '',
+      registroPassword: stored?.registroPassword || stored?.unahPassword || '',
+      accountNumber: stored?.accountNumber || savedVoaeCreds?.accountNumber || '',
+      institutionalEmail: stored?.institutionalEmail || '',
+      qrProfileUrl: effectiveQr,
+      voaeAccountNumber: savedVoaeCreds?.accountNumber || stored?.accountNumber || '',
+      voaePassword: savedVoaeCreds?.voaePassword || stored?.registroPassword || stored?.unahPassword || '',
+      existingCourses,
     });
 
-    const mergedInProgressMap = new Map<string, UnahSyncCourse>();
-    for (const c of registroSync.enrolledCourses || []) {
-      mergedInProgressMap.set(normalizeCourseCode(c.code), c);
-    }
-    for (const c of campusSync.courses) {
-      const key = normalizeCourseCode(c.code);
-      const prev = mergedInProgressMap.get(key);
-      mergedInProgressMap.set(key, {
-        ...(prev ?? c),
-        ...c,
-        uv: prev?.uv || c.uv,
+    const nowIso = extraction.syncedAt;
+    if (stored) {
+      await saveEncryptedUnahCredentials(authUser.uid, {
+        ...stored,
+        accountNumber: extraction.accountNumber || stored.accountNumber,
+        qrProfileUrl: extraction.qrProfileUrl || stored.qrProfileUrl,
+        lastSyncAt: nowIso,
       });
+    }
+    if (
+      extraction.voaeSync.status === 'synced' &&
+      extraction.art140Hours &&
+      !savedVoaeCreds &&
+      (extraction.accountNumber || stored?.accountNumber)
+    ) {
+      const effectivePass = stored?.registroPassword || stored?.unahPassword || '';
+      if (effectivePass.length >= 4) {
+        await saveEncryptedVoaeCredentials(authUser.uid, {
+          accountNumber: extraction.accountNumber || stored?.accountNumber || '',
+          voaePassword: effectivePass,
+          linkedAt: nowIso,
+          lastSyncAt: nowIso,
+        });
+      }
     }
 
     return res.json({
+      ...extraction,
       ok: true,
-      linked: true,
-      unahUserMasked: maskUsername(stored.unahUser),
-      accountNumber: stored.accountNumber,
-      syncedAt: nowIso,
-      registroSync: {
-        status: registroSync.status,
-        message: registroSync.message,
-      },
-      campusSync: {
-        status: campusSync.status,
-        message: campusSync.message,
-      },
-      approvedCourses: registroSync.courses,
-      inProgressCourses: Array.from(mergedInProgressMap.values()),
-      art140Hours: resolvedArt140,
-      voaeLinked: voaePortalSync.status === 'synced' || Boolean(resolvedArt140),
-      voaeActivities: voaePortalSync.activities,
-      detectedCareer: registroSync.detectedCareer || '',
-      carnetImageUrl: registroSync.carnetImageUrl || campusSync.carnetImageUrl || '',
+      linked: Boolean(stored),
+      unahUserMasked: stored ? maskUsername(stored.unahUser) : '',
     });
-  });
+  };
+
+  app.post('/api/unah/sync', handleUnifiedSyncRoute);
+  app.post('/api/unah/sync-all', handleUnifiedSyncRoute);
 
   app.post('/api/unah/sync-carnet', async (req, res) => {
     const authUser = await requireAuthenticatedUser(req, res);
@@ -2357,8 +4422,16 @@ async function startServer() {
 
     if (stored) {
       const [registroSync, campusSync] = await Promise.all([
-        attemptRegistroUnahSync(stored.accountNumber, stored.unahPassword, []),
-        attemptCampusVirtualSync(stored.unahUser, stored.unahPassword, []),
+        attemptRegistroUnahSync(
+          stored.accountNumber,
+          stored.registroPassword || stored.unahPassword,
+          []
+        ),
+        attemptCampusVirtualSync(
+          stored.unahUser || stored.accountNumber,
+          stored.unahPassword || stored.registroPassword || '',
+          []
+        ),
       ]);
       if (registroSync.carnetImageUrl) {
         carnetImageUrl = registroSync.carnetImageUrl;
@@ -2372,30 +4445,17 @@ async function startServer() {
       }
     }
 
-    const cleanQr = String(qrProfileUrl ?? '').trim();
+    const cleanQr = String(qrProfileUrl || stored?.qrProfileUrl || '').trim();
     if (!carnetImageUrl && cleanQr) {
       try {
-        const parsedQr = new URL(cleanQr);
-        if (
-          (parsedQr.protocol === 'https:' || parsedQr.protocol === 'http:') &&
-          isAllowedUnahHost(parsedQr.hostname)
-        ) {
-          const qrResp = await fetch(parsedQr.toString(), {
-            redirect: 'follow',
-            signal: AbortSignal.timeout(6000),
-            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)' },
-          });
-          if (qrResp.ok) {
-            const qrFinal = qrResp.url ? new URL(qrResp.url) : parsedQr;
-            if (isAllowedUnahHost(qrFinal.hostname)) {
-              const qrHtml = (await qrResp.text()).slice(0, 220000);
-              const found = await extractStudentPhotoFromHtml(qrHtml, qrFinal.toString(), '');
-              if (found) {
-                carnetImageUrl = found;
-                source = 'Código QR UNAH';
-              }
-            }
-          }
+        const qrOutcome = await inspectQrTargetWithCreds({
+          qrUrl: cleanQr,
+          storedCreds: stored,
+          authUser,
+        });
+        if (qrOutcome.ok && qrOutcome.carnetImageUrl) {
+          carnetImageUrl = qrOutcome.carnetImageUrl;
+          source = 'Código QR UNAH';
         }
       } catch {
         // Ignore QR fallback error
@@ -2466,7 +4526,7 @@ async function startServer() {
       if (!bindingCheck.ok) {
         return res.status(409).json({
           error: bindingCheck.error,
-          requiresSeparateFirestoreAccount: true,
+          requiresAccountSwitch: true,
         });
       }
 
@@ -2602,16 +4662,17 @@ async function startServer() {
       });
     }
 
+    const effectiveRegPass = storedUnah.registroPassword || storedUnah.unahPassword;
     const [portalFromUnah, registroRes] = await Promise.all([
-      attemptArticulo140PortalSync(storedUnah.accountNumber, storedUnah.unahPassword),
-      attemptRegistroUnahSync(storedUnah.accountNumber, storedUnah.unahPassword, []),
+      attemptArticulo140PortalSync(storedUnah.accountNumber, effectiveRegPass),
+      attemptRegistroUnahSync(storedUnah.accountNumber, effectiveRegPass, []),
     ]);
 
     if (portalFromUnah.status === 'synced' && portalFromUnah.hours) {
       const nowIso = new Date().toISOString();
       await saveEncryptedVoaeCredentials(authUser.uid, {
         accountNumber: storedUnah.accountNumber,
-        voaePassword: storedUnah.unahPassword,
+        voaePassword: effectiveRegPass,
         linkedAt: nowIso,
         lastSyncAt: nowIso,
       });
@@ -3929,468 +5990,39 @@ Reglas:
         existingCourses?: Array<{ code: string; name: string }>;
       };
 
-      const raw = String(qrUrl ?? '').trim();
-      if (!raw) {
-        return res.status(400).json({ error: 'Ingresa, pega o escanea tu código QR de Registro UNAH.' });
-      }
-
-      const existingByNorm = new Map<string, { code: string; name: string }>();
-      for (const c of existingCourses) {
-        existingByNorm.set(normalizeCourseCode(c.code), c);
-      }
-
-      const extractCoursesFromPlainText = (plainText: string) => {
-        const { rows: registroRows } = extractRegistroUnahDeterministic(plainText, existingCourses);
-        const enrolledMap = new Map<
-          string,
-          { code: string; name: string; uv: number; period: string; grade?: number; courseType: CourseType }
-        >();
-
-        for (const r of registroRows) {
-          enrolledMap.set(normalizeCourseCode(r.code), {
-            code: r.code,
-            name: r.name,
-            uv: r.uv,
-            period: r.period,
-            grade: r.grade ?? 0,
-            courseType: r.courseType,
-          });
-        }
-
-        if (enrolledMap.size === 0) {
-          const lines = plainText.split(/\r?\n/);
-          for (const line of lines) {
-            const cleaned = line.replace(/[\t;,]+/g, ' ').replace(/\s+/g, ' ').trim();
-            const m = cleaned.match(
-              /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([A-ZÁÉÍÓÚÑ0-9 ,./()-]{3,120})(?:\s+(\d{1,2})\b)?/i
-            );
-            if (!m) continue;
-            const rawCode = m[1];
-            const norm = normalizeCourseCode(rawCode);
-            const matched = existingByNorm.get(norm);
-            const stdCode = matched ? matched.code : formatStandardUnahCode(rawCode);
-            const candidateName = (matched ? matched.name : m[2]).trim().slice(0, 160);
-            if (candidateName.length < 3 || /^\d+$/.test(candidateName)) continue;
-            const uv = Math.min(12, Math.max(1, Number(m[3]) || 4));
-            if (!enrolledMap.has(norm)) {
-              enrolledMap.set(norm, {
-                code: stdCode,
-                name: candidateName,
-                uv,
-                period: '',
-                courseType: inferCourseTypeServer(candidateName),
-              });
-            }
-          }
-        }
-        return Array.from(enrolledMap.values());
-      };
-
-      const looksLikeUrl = /^[a-z]+:\/\//i.test(raw);
-      if (!looksLikeUrl) {
-        // Handle structured text encoded directly in some UNAH QRs (Carnet / Forma 03 summary)
-        const profileData = extractRegistroStudentProfile(raw);
-        const foundCourses = extractCoursesFromPlainText(raw);
-        if (
-          !profileData.studentName &&
-          !profileData.studentAccountNumber &&
-          !profileData.detectedCareer &&
-          foundCourses.length === 0
-        ) {
-          return res.status(400).json({
-            error:
-              'El contenido del QR no es una URL oficial de la UNAH ni contiene datos estudiantiles reconocibles.',
-          });
-        }
-
-        const verifiedPlainUser = await verifyFirebaseBearerToken(req);
-        if (verifiedPlainUser?.emailVerified && profileData.studentAccountNumber) {
-          const check = await validateAndBindUniversityAccount({
-            accountNumber: profileData.studentAccountNumber,
-            uid: verifiedPlainUser.uid,
-            email: verifiedPlainUser.email,
-            persistBinding: false,
-          });
-          if (!check.ok) {
-            return res.status(409).json({
-              error: check.error,
-              requiresSeparateFirestoreAccount: true,
-            });
-          }
-        }
-
-        return res.json({
-          ok: true,
-          requiresLogin: false,
-          unreachable: false,
-          authenticatedViaRegistro: false,
-          url: '',
-          studentName: profileData.studentName,
-          studentAccountNumber: profileData.studentAccountNumber,
-          detectedCareer: profileData.detectedCareer,
-          detectedFaculty: profileData.detectedFaculty,
-          carnetImageUrl: '',
-          courses: foundCourses,
-          message: 'Información estudiantil leída directamente desde el código QR.',
-        });
-      }
-
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(raw);
-      } catch {
-        return res.status(400).json({
-          error: 'La dirección del código QR no tiene un formato URL válido.',
-        });
-      }
-
-      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-        return res.status(400).json({ error: 'Solo se permiten enlaces http:// o https://.' });
-      }
-
-      if (!isAllowedUnahHost(parsedUrl.hostname)) {
-        return res.status(400).json({
-          error:
-            'Por seguridad, solo se pueden consultar enlaces oficiales del dominio *.unah.edu.hn.',
-        });
-      }
-
-      const verifiedUser = await verifyFirebaseBearerToken(req);
+      const verifiedUser = await verifyAnyAuthenticatedUser(req);
       const storedCreds =
         verifiedUser && verifiedUser.emailVerified
           ? await loadEncryptedUnahCredentials(verifiedUser.uid)
           : null;
 
-      let html = '';
-      let finalUrl = parsedUrl.toString();
-      let cookieHeader = '';
-      let authenticatedViaRegistro = false;
-      let directImageDataUrl = '';
-      let fetchStatus = 0;
+      const outcome = await inspectQrTargetWithCreds({
+        qrUrl: String(qrUrl ?? ''),
+        existingCourses,
+        storedCreds,
+        authUser: verifiedUser,
+      });
 
-      const fetchQrTarget = async (target: string, cookie = '') => {
-        const resp = await fetch(target, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(7500),
-          headers: {
-            ...(cookie ? { Cookie: cookie } : {}),
-            'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-            Accept: 'text/html,application/xhtml+xml,image/*,text/plain;q=0.9,*/*;q=0.8',
-          },
-        });
-        let resolvedUrl = target;
-        if (resp.url) {
-          const redirected = new URL(resp.url);
-          if (!isAllowedUnahHost(redirected.hostname)) {
-            throw new Error('OUTSIDE_UNAH');
-          }
-          resolvedUrl = redirected.toString();
-        }
-        const ct = (resp.headers.get('content-type') || '').toLowerCase();
-        if (resp.ok && ct.startsWith('image/') && !ct.includes('svg')) {
-          const buf = Buffer.from(await resp.arrayBuffer());
-          if (buf.length > 200 && buf.length < 1_500_000) {
-            const mime = ct.split(';')[0].trim();
-            if (/^image\/(png|jpeg|jpg|webp|gif)$/i.test(mime)) {
-              return {
-                ok: true,
-                status: resp.status,
-                finalUrl: resolvedUrl,
-                html: '',
-                imageDataUrl: `data:${mime};base64,${buf.toString('base64')}`,
-              };
-            }
-          }
-        }
-        const bodyText = resp.ok ? (await resp.text()).slice(0, 220000) : '';
-        return {
-          ok: resp.ok,
-          status: resp.status,
-          finalUrl: resolvedUrl,
-          html: bodyText,
-          imageDataUrl: '',
-        };
-      };
-
-      const checkIsLoginHtml = (pageUrl: string, rawHtml: string): boolean => {
-        const lowerHtml = htmlToStructuredText(rawHtml).toLowerCase();
-        return (
-          /LoginEstudiantes\.aspx|login\/index\.php/i.test(pageUrl) ||
-          /txtCuenta|LoginEstudiantes/i.test(rawHtml) ||
-          ((lowerHtml.includes('iniciar sesión') || lowerHtml.includes('iniciar sesion')) &&
-            (lowerHtml.includes('contraseña') || lowerHtml.includes('clave')))
-        );
-      };
-
-      try {
-        let attempt = await fetchQrTarget(parsedUrl.toString());
-        fetchStatus = attempt.status;
-        finalUrl = attempt.finalUrl;
-        html = attempt.html;
-        directImageDataUrl = attempt.imageDataUrl;
-
-        const needsAuthRetry =
-          storedCreds &&
-          !directImageDataUrl &&
-          (!attempt.ok || checkIsLoginHtml(finalUrl, html));
-
-        if (needsAuthRetry && storedCreds) {
-          const session = await createRegistroSessionJar(
-            storedCreds.accountNumber,
-            storedCreds.unahPassword
-          );
-          if (session.ok) {
-            cookieHeader = session.jar.toHeader();
-            const authedAttempt = await fetchQrTarget(parsedUrl.toString(), cookieHeader);
-            if (authedAttempt.ok) {
-              attempt = authedAttempt;
-              fetchStatus = authedAttempt.status;
-              finalUrl = authedAttempt.finalUrl;
-              html = authedAttempt.html;
-              directImageDataUrl = authedAttempt.imageDataUrl;
-              authenticatedViaRegistro = !checkIsLoginHtml(finalUrl, html);
-            }
-          }
-        }
-
-        if (!attempt.ok && !directImageDataUrl) {
-          return res.json({
-            ok: true,
-            requiresLogin: fetchStatus === 401 || fetchStatus === 403,
-            unreachable: fetchStatus !== 401 && fetchStatus !== 403,
-            authenticatedViaRegistro: false,
-            url: finalUrl,
-            studentName: '',
-            studentAccountNumber: storedCreds?.accountNumber || '',
-            detectedCareer: '',
-            detectedFaculty: '',
-            carnetImageUrl: '',
-            courses: [],
-            message: `Registro UNAH respondió con estado HTTP ${fetchStatus}. Si el portal requiere sesión activa, vincula tu cuenta UNAH primero.`,
-          });
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message === 'OUTSIDE_UNAH') {
-          return res.status(400).json({
-            error: 'El enlace redirigió fuera del dominio oficial unah.edu.hn.',
-          });
-        }
-        return res.json({
-          ok: true,
-          requiresLogin: false,
-          unreachable: true,
-          authenticatedViaRegistro: false,
-          url: finalUrl,
-          studentName: '',
-          studentAccountNumber: storedCreds?.accountNumber || '',
-          detectedCareer: '',
-          detectedFaculty: '',
-          carnetImageUrl: '',
-          courses: [],
-          message:
-            'No se pudo conectar directamente con el enlace de Registro UNAH (puede requerir sesión iniciada o estar temporalmente lento).',
+      if (!outcome.ok) {
+        return res.status(outcome.httpStatus || 400).json({
+          error: outcome.error || 'No se pudo consultar el enlace del código QR.',
+          ...(outcome.requiresAccountSwitch ? { requiresAccountSwitch: true } : {}),
         });
       }
-
-      if (directImageDataUrl) {
-        const urlProfile = extractRegistroStudentProfile('', finalUrl);
-        return res.json({
-          ok: true,
-          requiresLogin: false,
-          unreachable: false,
-          authenticatedViaRegistro,
-          url: finalUrl,
-          studentName: '',
-          studentAccountNumber: urlProfile.studentAccountNumber || storedCreds?.accountNumber || '',
-          detectedCareer: '',
-          detectedFaculty: '',
-          carnetImageUrl: directImageDataUrl,
-          courses: [],
-          message: 'Fotografía de credencial obtenida directamente desde el código QR UNAH.',
-        });
-      }
-
-      const plainText = htmlToStructuredText(html);
-      const profileData = extractRegistroStudentProfile(plainText, finalUrl);
-      if (!profileData.studentAccountNumber && storedCreds?.accountNumber) {
-        profileData.studentAccountNumber = storedCreds.accountNumber;
-      }
-
-      let foundCourses = extractCoursesFromPlainText(plainText);
-      const looksLikeLogin =
-        foundCourses.length === 0 &&
-        !profileData.studentName &&
-        checkIsLoginHtml(finalUrl, html);
-
-      let carnetImageUrl =
-        (await extractStudentPhotoFromHtml(
-          html,
-          finalUrl,
-          cookieHeader,
-          profileData.studentAccountNumber
-        )) || '';
-
-      if (looksLikeLogin) {
-        return res.json({
-          ok: true,
-          requiresLogin: true,
-          unreachable: false,
-          authenticatedViaRegistro: false,
-          url: finalUrl,
-          studentName: '',
-          studentAccountNumber: profileData.studentAccountNumber,
-          detectedCareer: profileData.detectedCareer,
-          detectedFaculty: profileData.detectedFaculty,
-          carnetImageUrl,
-          courses: [],
-          message:
-            'El código QR apunta al portal privado de Registro UNAH y requiere iniciar sesión. Vincula tu cuenta UNAH (pestaña Usuario y Contraseña) para habilitar acceso automático completo.',
-        });
-      }
-
-      // If authenticated and photo wasn't on the QR page itself, check CarnetEstudiantil.aspx with the same session cookie
-      if (!carnetImageUrl && cookieHeader) {
-        try {
-          const carnetResp = await fetch(
-            'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CarnetEstudiantil.aspx',
-            {
-              method: 'GET',
-              redirect: 'follow',
-              signal: AbortSignal.timeout(4500),
-              headers: {
-                Cookie: cookieHeader,
-                'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-              },
-            }
-          );
-          if (carnetResp.ok) {
-            const carnetHtml = await carnetResp.text();
-            carnetImageUrl =
-              (await extractStudentPhotoFromHtml(
-                carnetHtml,
-                carnetResp.url,
-                cookieHeader,
-                profileData.studentAccountNumber
-              )) || '';
-          }
-        } catch {
-          // Skip optional secondary carnet page fetch
-        }
-      }
-
-      // Optional Gemini fallback if the Registro QR HTML is non-login but lacks name/career/courses
-      if (
-        process.env.GEMINI_API_KEY &&
-        plainText.trim().length > 40 &&
-        (!profileData.studentName || (!profileData.detectedCareer && foundCourses.length === 0))
-      ) {
-        try {
-          const aiResp = await generateWithResilience({
-            contents: `Extrae datos académicos de esta página oficial de Registro UNAH / Carnet / Forma 03:\n${plainText.slice(0, 18000)}`,
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                studentName: { type: Type.STRING },
-                studentAccountNumber: { type: Type.STRING },
-                detectedCareer: { type: Type.STRING },
-                detectedFaculty: { type: Type.STRING },
-                courses: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      code: { type: Type.STRING },
-                      name: { type: Type.STRING },
-                      uv: { type: Type.INTEGER },
-                      period: { type: Type.STRING },
-                    },
-                    required: ['code', 'name'],
-                  },
-                },
-              },
-              required: ['studentName', 'studentAccountNumber', 'detectedCareer', 'detectedFaculty', 'courses'],
-            },
-          });
-          const aiParsed = JSON.parse((aiResp.text ?? '{}').trim()) as {
-            studentName?: string;
-            studentAccountNumber?: string;
-            detectedCareer?: string;
-            detectedFaculty?: string;
-            courses?: Array<{ code?: string; name?: string; uv?: number; period?: string }>;
-          };
-          if (!profileData.studentName && aiParsed.studentName?.trim()) {
-            profileData.studentName = aiParsed.studentName.trim().slice(0, 120);
-          }
-          if (!profileData.studentAccountNumber && aiParsed.studentAccountNumber?.trim()) {
-            profileData.studentAccountNumber = aiParsed.studentAccountNumber.trim().slice(0, 32);
-          }
-          if (!profileData.detectedCareer && aiParsed.detectedCareer?.trim()) {
-            profileData.detectedCareer = aiParsed.detectedCareer.trim().slice(0, 160);
-          }
-          if (!profileData.detectedFaculty && aiParsed.detectedFaculty?.trim()) {
-            profileData.detectedFaculty = aiParsed.detectedFaculty.trim().slice(0, 120);
-          }
-          if (foundCourses.length === 0 && Array.isArray(aiParsed.courses) && aiParsed.courses.length > 0) {
-            foundCourses = aiParsed.courses
-              .map((item) => {
-                const rawCode = String(item.code ?? '').trim();
-                const rawName = String(item.name ?? '').trim();
-                if (rawCode.length < 2 || rawName.length < 2) return null;
-                const matched = existingByNorm.get(normalizeCourseCode(rawCode));
-                return {
-                  code: matched ? matched.code : formatStandardUnahCode(rawCode),
-                  name: (matched ? matched.name : rawName).slice(0, 160),
-                  uv: Math.min(12, Math.max(1, Number(item.uv) || 4)),
-                  period: String(item.period ?? '').trim().slice(0, 48),
-                  courseType: inferCourseTypeServer(rawName),
-                };
-              })
-              .filter((x): x is NonNullable<typeof x> => x !== null);
-          }
-        } catch {
-          // Continue with deterministic fields
-        }
-      }
-
-      if (verifiedUser?.emailVerified && profileData.studentAccountNumber) {
-        const qrBindingCheck = await validateAndBindUniversityAccount({
-          accountNumber: profileData.studentAccountNumber,
-          uid: verifiedUser.uid,
-          email: verifiedUser.email,
-          persistBinding: false,
-        });
-        if (!qrBindingCheck.ok) {
-          return res.status(409).json({
-            error: qrBindingCheck.error,
-            requiresSeparateFirestoreAccount: true,
-          });
-        }
-      }
-
-      const detectedSummaryParts: string[] = [];
-      if (carnetImageUrl) detectedSummaryParts.push('foto de credencial');
-      if (profileData.studentName) detectedSummaryParts.push('nombre');
-      if (profileData.studentAccountNumber) detectedSummaryParts.push('número de cuenta');
-      if (profileData.detectedCareer) detectedSummaryParts.push('carrera');
-      if (foundCourses.length > 0) detectedSummaryParts.push(`${foundCourses.length} clases`);
 
       return res.json({
         ok: true,
-        requiresLogin: false,
-        unreachable: false,
-        authenticatedViaRegistro,
-        url: finalUrl,
-        studentName: profileData.studentName,
-        studentAccountNumber: profileData.studentAccountNumber,
-        detectedCareer: profileData.detectedCareer,
-        detectedFaculty: profileData.detectedFaculty,
-        carnetImageUrl,
-        courses: foundCourses,
-        message:
-          detectedSummaryParts.length > 0
-            ? `Acceso a Registro UNAH mediante QR completado (${detectedSummaryParts.join(', ')}).`
-            : 'El enlace QR de la UNAH respondió correctamente, pero no expuso datos estudiantiles públicos.',
+        requiresLogin: outcome.requiresLogin,
+        unreachable: outcome.unreachable,
+        authenticatedViaRegistro: outcome.authenticatedViaRegistro,
+        url: outcome.url,
+        studentName: outcome.studentName,
+        studentAccountNumber: outcome.studentAccountNumber,
+        detectedCareer: outcome.detectedCareer,
+        detectedFaculty: outcome.detectedFaculty,
+        carnetImageUrl: outcome.carnetImageUrl,
+        courses: outcome.courses,
+        message: outcome.message,
       });
     } catch (error) {
       console.error('Error inspecting UNAH QR URL:', error);

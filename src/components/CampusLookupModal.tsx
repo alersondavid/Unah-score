@@ -10,7 +10,6 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import type { CourseRecord } from '../types/academic';
 
 interface CampusActivityItem {
@@ -35,6 +34,7 @@ interface CampusLookupModalProps {
   course: CourseRecord | null;
   unahLinked: boolean;
   defaultPeriodLabel?: string;
+  getAuthHeaders?: () => Promise<Record<string, string>>;
   onClose: () => void;
   onOpenUnahLink: () => void;
   onSaveCampusInfo: (
@@ -49,6 +49,7 @@ export const CampusLookupModal: React.FC<CampusLookupModalProps> = ({
   course,
   unahLinked,
   defaultPeriodLabel = '2026 - III PAC',
+  getAuthHeaders,
   onClose,
   onOpenUnahLink,
   onSaveCampusInfo,
@@ -67,15 +68,13 @@ export const CampusLookupModal: React.FC<CampusLookupModalProps> = ({
     setError(null);
     setSavedOk(false);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        throw new Error('Debes iniciar sesión para consultar Campus Virtual.');
-      }
+      const authHeaders = getAuthHeaders ? await getAuthHeaders() : {};
       const res = await fetch('/api/unah/campus-lookup', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...authHeaders,
         },
         body: JSON.stringify({
           courseCode: course.code,

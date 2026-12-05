@@ -68,8 +68,9 @@ interface InProgressViewProps {
   ) => Promise<void>;
   onCarnetDetected?: (carnetUrl: string) => Promise<void>;
   onQrProfileDataDetected?: (info: QrProfileExtractedInfo) => Promise<void>;
-  onSwitchFirestoreAccount?: () => Promise<void> | void;
+  onSwitchAccount?: () => Promise<void> | void;
   onNavigateToApproved: () => void;
+  getAuthHeaders?: () => Promise<Record<string, string>>;
 }
 
 const PEDAGOGIA_ORIENTATIONS: Array<'all' | PedagogiaOrientation> = [
@@ -100,8 +101,9 @@ export function InProgressView({
   onSyncQrCourses,
   onCarnetDetected,
   onQrProfileDataDetected,
-  onSwitchFirestoreAccount,
+  onSwitchAccount,
   onNavigateToApproved,
+  getAuthHeaders,
 }: InProgressViewProps) {
   const projected = useMemo(() => computeProjectedPeriodStats(courses), [courses]);
 
@@ -313,13 +315,18 @@ export function InProgressView({
       <QrEnrollmentPanel
         qrProfileUrl={profile?.qrProfileUrl}
         boundAccountNumber={profile?.studentAccountNumber}
+        currentCarnetImageUrl={profile?.carnetImageUrl}
+        studentName={profile?.displayName}
+        careerName={profile?.careerName}
+        facultyName={profile?.facultyName}
         existingCourses={courses}
         currentPeriodLabel={currentPeriod}
+        getAuthHeaders={getAuthHeaders}
         onSaveQrProfileUrl={onSaveQrProfileUrl}
         onSyncQrCourses={onSyncQrCourses}
         onCarnetDetected={onCarnetDetected}
         onQrProfileDataDetected={onQrProfileDataDetected}
-        onSwitchFirestoreAccount={onSwitchFirestoreAccount}
+        onSwitchAccount={onSwitchAccount}
       />
 
       {/* 3-Card Live Summary */}

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
+  Building2,
   Camera,
   Check,
   CheckCircle2,
@@ -14,8 +15,11 @@ import {
   IdCard,
   ImagePlus,
   Link2,
+  ListChecks,
   Loader2,
   Lock,
+  Maximize2,
+  Minimize2,
   Play,
   QrCode,
   RefreshCw,
@@ -31,6 +35,8 @@ import campusDayImg from '../assets/images/trayectoria_campus_day_1796115412881.
 import campusNightImg from '../assets/images/trayectoria_campus_night_1796115413479.jpg';
 import { DifficultyText } from '../components/DifficultyText';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
+import type { SamplePensum } from '../data/samplePensums';
+import { computeFacultyCoursesCoverage } from '../services/internalStorageService';
 import {
   getCourseTypeLabel,
   isCourseInProgress,
@@ -44,6 +50,7 @@ import { getCourseUnmetPrerequisites } from '../utils/studyPlanGenerator';
 interface TrayectoriaViewProps {
   profile: UserProfile | null;
   courses: CourseRecord[];
+  activeFacultyPlan?: SamplePensum | null;
   isDark?: boolean;
   onOpenUploadPensum: () => void;
   onOpenFacultyModal?: () => void;
@@ -56,6 +63,7 @@ interface TrayectoriaViewProps {
     trayectoriaAvatarUrl?: string;
     carnetImageUrl?: string;
   }) => Promise<void>;
+  onSyncMissingFacultyCourses?: () => void;
 }
 
 interface StationPoint {
@@ -93,6 +101,7 @@ function buildSegmentPath(
 export function TrayectoriaView({
   profile,
   courses,
+  activeFacultyPlan = null,
   isDark = false,
   onOpenUploadPensum,
   onOpenFacultyModal,
@@ -101,9 +110,16 @@ export function TrayectoriaView({
   onLookupCampusCourse,
   onAutoSyncCarnet,
   onSaveTrayectoriaAvatar,
+  onSyncMissingFacultyCourses,
 }: TrayectoriaViewProps) {
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [blockFilter, setBlockFilter] = useState<number | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'to_take' | 'approved' | 'in_progress' | 'unlocked' | 'locked'
+  >('all');
+  const [classSearch, setClassSearch] = useState('');
+  const [showFacultyClassIndex, setShowFacultyClassIndex] = useState(false);
+  const [expandFullMap, setExpandFullMap] = useState(false);
   const [mapBgError, setMapBgError] = useState(false);
   const [tokenImgError, setTokenImgError] = useState(false);
   const [facultyBadgeError, setFacultyBadgeError] = useState(false);
@@ -348,22 +364,46 @@ export function TrayectoriaView({
     }
   };
 
+  const ownerId = profile?.uid || courses[0]?.ownerId || 'local';
+
+  const coverage = useMemo(
+    () => computeFacultyCoursesCoverage(ownerId, courses, activeFacultyPlan),
+    [ownerId, courses, activeFacultyPlan]
+  );
+
+  const facultyCourses = coverage.effectiveCourses;
+
   const approvedCodes = useMemo(
-    () => new Set(courses.filter((c) => c.approved).map((c) => c.code.toUpperCase())),
-    [courses]
+    () => new Set(facultyCourses.filter((c) => c.approved).map((c) => c.code.toUpperCase())),
+    [facultyCourses]
   );
 
   const availableBlocks = useMemo(() => {
     const set = new Set<number>();
-    courses.forEach((c) => set.add(Math.max(1, c.blockOrder || 1)));
+    facultyCourses.forEach((c) => set.add(Math.max(1, c.blockOrder || 1)));
     return Array.from(set).sort((a, b) => a - b);
-  }, [courses]);
+  }, [facultyCourses]);
 
   const orderedCourses = useMemo(() => {
-    const base =
-      blockFilter === 'all'
-        ? courses
-        : courses.filter((c) => Math.max(1, c.blockOrder || 1) === blockFilter);
+    const q = classSearch.trim().toLowerCase();
+    const base = facultyCourses.filter((c) => {
+      if (blockFilter !== 'all' && Math.max(1, c.blockOrder || 1) !== blockFilter) {
+        return false;
+      }
+      if (q && !c.code.toLowerCase().includes(q) && !c.name.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (statusFilter !== 'all') {
+        const inProg = isCourseInProgress(c);
+        const unmet = getCourseUnmetPrerequisites(c, approvedCodes);
+        if (statusFilter === 'to_take' && c.approved) return false;
+        if (statusFilter === 'approved' && !c.approved) return false;
+        if (statusFilter === 'in_progress' && !inProg) return false;
+        if (statusFilter === 'unlocked' && (c.approved || inProg || unmet.length > 0)) return false;
+        if (statusFilter === 'locked' && (c.approved || inProg || unmet.length === 0)) return false;
+      }
+      return true;
+    });
 
     return [...base].sort((a, b) => {
       const ba = Math.max(1, a.blockOrder || 1);
@@ -375,7 +415,7 @@ export function TrayectoriaView({
       if (ra !== rb) return ra - rb;
       return a.code.localeCompare(b.code);
     });
-  }, [courses, blockFilter]);
+  }, [facultyCourses, blockFilter, statusFilter, classSearch, approvedCodes]);
 
   const { stations, canvasHeight, segments } = useMemo(() => {
     const pts: StationPoint[] = orderedCourses.map((course, idx) => {
@@ -461,26 +501,32 @@ export function TrayectoriaView({
   }, [selectedCourseId, stations, activeLogoStation]);
 
   const summary = useMemo(() => {
-    const approved = courses.filter((c) => c.approved).length;
-    const inProgCourses = courses.filter(isCourseInProgress);
-    const unlocked = courses.filter(
+    const approved = facultyCourses.filter((c) => c.approved).length;
+    const inProgCourses = facultyCourses.filter(isCourseInProgress);
+    const unlocked = facultyCourses.filter(
       (c) =>
         !c.approved &&
         !isCourseInProgress(c) &&
         getCourseUnmetPrerequisites(c, approvedCodes).length === 0
     ).length;
-    const locked = Math.max(0, courses.length - approved - inProgCourses.length - unlocked);
-    const pct = courses.length > 0 ? Math.round((approved / courses.length) * 100) : 0;
+    const locked = Math.max(
+      0,
+      facultyCourses.length - approved - inProgCourses.length - unlocked
+    );
+    const toTake = Math.max(0, facultyCourses.length - approved);
+    const pct =
+      facultyCourses.length > 0 ? Math.round((approved / facultyCourses.length) * 100) : 0;
     return {
       approved,
       inProg: inProgCourses.length,
       inProgCourses,
       unlocked,
       locked,
-      total: courses.length,
+      toTake,
+      total: facultyCourses.length,
       pct,
     };
-  }, [courses, approvedCodes]);
+  }, [facultyCourses, approvedCodes]);
 
   const handleStepStation = (delta: -1 | 1) => {
     if (stations.length === 0) return;
@@ -511,7 +557,7 @@ export function TrayectoriaView({
     setIsTourPlaying(true);
   };
 
-  if (courses.length === 0) {
+  if (facultyCourses.length === 0) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
         <Compass className="w-10 h-10 text-sky-600 dark:text-sky-400 mx-auto" />
@@ -519,15 +565,27 @@ export function TrayectoriaView({
           Mapa Interactivo de Trayectoria Académica
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-          Carga el pensum oficial de tu carrera para desplegar el camino visual sobre el campus y ver tu fotografía del carnet universitario o imagen de usuario avanzar estación por estación.
+          Selecciona tu facultad o carga el pensum oficial de tu carrera para desplegar todas las clases de la facultad estación por estación sin que se escape ninguna.
         </p>
-        <button
-          type="button"
-          onClick={onOpenUploadPensum}
-          className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors"
-        >
-          Cargar Pensum para Iniciar Trayectoria
-        </button>
+        <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+          {onOpenFacultyModal && (
+            <button
+              type="button"
+              onClick={onOpenFacultyModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Elegir Facultad y Su Plan
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenUploadPensum}
+            className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
+          >
+            Cargar Pensum para Iniciar Trayectoria
+          </button>
+        </div>
       </div>
     );
   }
@@ -573,26 +631,42 @@ export function TrayectoriaView({
 
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
-                Trayectoria Visual · {profile?.careerName || 'Carrera UNAH'}
+                Trayectoria Visual ·{' '}
+                {(profile?.careerName && profile.careerName !== 'Carrera UNAH'
+                  ? profile.careerName
+                  : activeFacultyPlan?.careerName) || 'Carrera UNAH'}
               </h1>
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                <span>Imagen activa: {tokenDisplay.kindLabel}</span>
+                <span>
+                  {profile?.facultyName || activeFacultyPlan?.faculty || visual.facultyDefault}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span>
                   Estación:{' '}
                   <strong className="font-mono text-slate-900 dark:text-slate-100">
-                    {activeLogoIndex + 1}/{stations.length}
+                    {stations.length > 0 ? activeLogoIndex + 1 : 0}/{stations.length}
                   </strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {summary.approved} aprobadas · {summary.inProg} en curso · {summary.pct}% avance
+                  <strong className="text-slate-900 dark:text-slate-100">{summary.total}</strong> clases de la facultad ({summary.toTake} por cursar · {summary.approved} aprobadas · {summary.pct}%)
                 </span>
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {coverage.missingCount > 0 && onSyncMissingFacultyCourses && (
+              <button
+                type="button"
+                onClick={onSyncMissingFacultyCourses}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Guardar {coverage.missingCount} clases faltantes
+              </button>
+            )}
+
             {realTravelerIndex > 0 && (
               <button
                 type="button"
@@ -994,68 +1068,201 @@ export function TrayectoriaView({
         </section>
       )}
 
-      {/* Block Filter & Map Legend Controls */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setIsTourPlaying(false);
-              setTourIndex(null);
-              setBlockFilter('all');
-            }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              blockFilter === 'all'
-                ? 'bg-slate-900 dark:bg-sky-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            Camino Completo ({courses.length})
-          </button>
-          {availableBlocks.map((b) => {
-            const countInBlock = courses.filter((c) => Math.max(1, c.blockOrder || 1) === b).length;
-            return (
-              <button
-                key={b}
-                type="button"
-                onClick={() => {
-                  setIsTourPlaying(false);
-                  setTourIndex(null);
-                  setBlockFilter(b);
-                }}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  blockFilter === b
-                    ? 'bg-slate-900 dark:bg-sky-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                Bloque {b} ({countInBlock})
-              </button>
-            );
-          })}
+      {/* Block Filter, Faculty Completeness Controls & Map Legend */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setIsTourPlaying(false);
+                setTourIndex(null);
+                setBlockFilter('all');
+              }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                blockFilter === 'all'
+                  ? 'bg-slate-900 dark:bg-sky-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              Camino Completo ({facultyCourses.length})
+            </button>
+            {availableBlocks.map((b) => {
+              const countInBlock = facultyCourses.filter(
+                (c) => Math.max(1, c.blockOrder || 1) === b
+              ).length;
+              return (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => {
+                    setIsTourPlaying(false);
+                    setTourIndex(null);
+                    setBlockFilter(b);
+                  }}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    blockFilter === b
+                      ? 'bg-slate-900 dark:bg-sky-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  Bloque {b} ({countInBlock})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={classSearch}
+                onChange={(e) => setClassSearch(e.target.value)}
+                placeholder="Buscar clase en ruta..."
+                aria-label="Buscar clase en la trayectoria"
+                className="pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg w-44 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setIsTourPlaying(false);
+                setTourIndex(null);
+                setStatusFilter(
+                  e.target.value as
+                    | 'all'
+                    | 'to_take'
+                    | 'approved'
+                    | 'in_progress'
+                    | 'unlocked'
+                    | 'locked'
+                );
+              }}
+              aria-label="Filtrar clases en trayectoria"
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg"
+            >
+              <option value="all">Todas ({summary.total})</option>
+              <option value="to_take">Por cursar ({summary.toTake})</option>
+              <option value="approved">Aprobadas ({summary.approved})</option>
+              <option value="in_progress">En curso ({summary.inProg})</option>
+              <option value="unlocked">Habilitadas ({summary.unlocked})</option>
+              <option value="locked">Pendientes ({summary.locked})</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setShowFacultyClassIndex((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                showFacultyClassIndex
+                  ? 'bg-slate-900 dark:bg-sky-600 text-white border-slate-900 dark:border-sky-500'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              Lista de Clases ({orderedCourses.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExpandFullMap((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
+            >
+              {expandFullMap ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  Compactar Mapa
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  Ver Mapa Completo
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-          <span className="inline-flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            Aprobadas ({summary.approved})
-          </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1">
-            <Clock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-            En Curso ({summary.inProg})
-          </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1">
-            <Flag className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            Habilitadas ({summary.unlocked})
-          </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1">
-            <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-            Pendientes ({summary.locked})
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              Aprobadas ({summary.approved})
+            </span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+            <span className="inline-flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              En Curso ({summary.inProg})
+            </span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+            <span className="inline-flex items-center gap-1">
+              <Flag className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              Habilitadas ({summary.unlocked})
+            </span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+            <span className="inline-flex items-center gap-1">
+              <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+              Pendientes ({summary.locked})
+            </span>
+          </div>
+          <span className="font-semibold text-slate-800 dark:text-slate-200">
+            Total por cursar: {summary.toTake} de {summary.total} clases de la facultad
           </span>
         </div>
+
+        {showFacultyClassIndex && (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+              {stations.map((st) => {
+                const active = selectedStation?.course.id === st.course.id;
+                return (
+                  <button
+                    key={st.course.id}
+                    type="button"
+                    onClick={() => {
+                      setIsTourPlaying(false);
+                      setSelectedCourseId(st.course.id);
+                    }}
+                    className={`text-left px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 transition-colors ${
+                      active
+                        ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono font-bold text-[11px] text-slate-700 dark:text-slate-300">
+                        #{st.index + 1} · {st.course.code} · Bloque {st.course.blockOrder || 1}
+                      </p>
+                      <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {st.course.name}
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[10px] font-semibold shrink-0 ${
+                        st.status === 'approved'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : st.status === 'in_progress'
+                            ? 'text-sky-700 dark:text-sky-400'
+                            : st.status === 'unlocked'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {st.status === 'approved'
+                        ? `${st.course.grade}%`
+                        : st.status === 'in_progress'
+                          ? 'En curso'
+                          : st.status === 'unlocked'
+                            ? 'Habilitada'
+                            : 'Pendiente'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main Split: Interactive Visual Map Canvas + Station Inspector */}
@@ -1064,7 +1271,11 @@ export function TrayectoriaView({
           aria-label="Mapa visual interactivo de trayectoria universitaria"
           className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
         >
-          <div className="relative max-h-[640px] overflow-y-auto bg-slate-100 dark:bg-slate-950">
+          <div
+            className={`relative bg-slate-100 dark:bg-slate-950 ${
+              expandFullMap ? '' : 'max-h-[640px] overflow-y-auto'
+            }`}
+          >
             {/* Sticky Illustrated Campus Backdrop */}
             <div className="sticky top-0 h-[620px] -mb-[620px] w-full pointer-events-none select-none overflow-hidden">
               {!mapBgError ? (
@@ -1173,6 +1384,7 @@ export function TrayectoriaView({
                         setIsTourPlaying(false);
                         setSelectedCourseId(course.id);
                       }}
+                      title={`${course.code} — ${course.name}`}
                       aria-label={`Estación ${index + 1}: ${course.code} ${course.name}`}
                       className={`group relative w-11 h-11 sm:w-12 sm:h-12 rounded-full border-2 flex items-center justify-center transition-transform duration-200 hover:scale-110 focus-visible:outline-hidden focus-visible:ring-4 focus-visible:ring-sky-400 ${nodeStyle} ${
                         isSelected
@@ -1201,6 +1413,7 @@ export function TrayectoriaView({
                         setIsTourPlaying(false);
                         setSelectedCourseId(course.id);
                       }}
+                      title={course.name}
                       className={`mt-1.5 px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-mono font-bold tracking-tight whitespace-nowrap shadow-xs border transition-colors ${
                         isSelected
                           ? 'bg-slate-900 dark:bg-sky-500 text-white border-slate-900 dark:border-sky-400'

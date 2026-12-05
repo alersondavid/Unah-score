@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { DifficultyText } from './DifficultyText';
-import type { ImportGradesSummary } from '../services/firestoreService';
+import type { ImportGradesSummary } from '../services/internalStorageService';
 import type { CourseRecord, CourseType, DifficultyLevel } from '../types/academic';
 
 export const CAMPUS_VIRTUAL_GRADES_URL =

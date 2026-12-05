@@ -14,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
+import {
+  getFacultyPlansForFaculty,
+  resolveBuiltInFacultyPlan,
+  type SamplePensum,
+} from '../data/samplePensums';
 import type { UserProfile } from '../types/academic';
 import { compressImageFileToDataUrl } from '../utils/imageCompression';
 import { FacultyEmblem } from './FacultyEmblem';
@@ -43,6 +48,8 @@ interface FacultyImageModalProps {
     facultyImageUrl: string;
     careerLogoUrl?: string;
     carnetImageUrl?: string;
+    selectedPlanId?: string;
+    autoLinkPlan?: boolean;
   }) => Promise<void>;
   onAutoSyncCarnet?: () => Promise<{ found: boolean; message: string }>;
   onOpenUnahLink?: () => void;
@@ -73,10 +80,42 @@ export function FacultyImageModal({
   const [processingImage, setProcessingImage] = useState(false);
   const [syncingCarnet, setSyncingCarnet] = useState(false);
   const [carnetStatusNote, setCarnetStatusNote] = useState<{ found: boolean; text: string } | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(() => {
+    const initialPlan = resolveBuiltInFacultyPlan(profile?.careerName, profile?.facultyName);
+    return initialPlan?.id || '';
+  });
+  const [autoLinkPlan, setAutoLinkPlan] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const facultyPlans: SamplePensum[] = getFacultyPlansForFaculty(facultyName);
+  const resolvedFallbackPlan =
+    facultyPlans.find((p) => p.id === selectedPlanId) ||
+    facultyPlans[0] ||
+    resolveBuiltInFacultyPlan(careerName, facultyName);
+
+  const applyFacultySelection = (nextFaculty: string, explicitLogoUrl?: string) => {
+    setFacultyName(nextFaculty);
+    const plans = getFacultyPlansForFaculty(nextFaculty);
+    const preferred =
+      resolveBuiltInFacultyPlan(careerName, nextFaculty) || plans[0] || null;
+    if (preferred) {
+      setSelectedPlanId(preferred.id);
+      if (!careerName.trim() || careerName.trim() === 'Carrera UNAH' || plans.every((p) => p.careerName !== careerName.trim())) {
+        setCareerName(preferred.careerName);
+      }
+    }
+    const visual = resolveCareerVisualIdentity(preferred?.careerName || careerName, nextFaculty, explicitLogoUrl);
+    if (explicitLogoUrl) {
+      setFacultyImageUrl(explicitLogoUrl);
+      setUrlInput(explicitLogoUrl.startsWith('https://') ? explicitLogoUrl : '');
+    } else if (!facultyImageUrl || facultyImageUrl.includes('unah.edu.hn/assets/UNAH/portafolio')) {
+      setFacultyImageUrl(visual.logoUrl);
+      setUrlInput(visual.logoUrl.startsWith('https://') ? visual.logoUrl : '');
+    }
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, target: 'faculty' | 'carnet') => {
     const file = e.target.files?.[0];
@@ -173,11 +212,13 @@ export function FacultyImageModal({
     setSaving(true);
     try {
       await onSave({
-        careerName: careerName.trim() || 'Carrera UNAH',
-        facultyName: facultyName.trim(),
-        facultyImageUrl: facultyImageUrl.trim(),
+        careerName: careerName.trim() || resolvedFallbackPlan?.careerName || 'Carrera UNAH',
+        facultyName: facultyName.trim() || resolvedFallbackPlan?.faculty || '',
+        facultyImageUrl: facultyImageUrl.trim() || visual.logoUrl,
         careerLogoUrl: visual.logoUrl,
         carnetImageUrl: carnetImageUrl.trim(),
+        selectedPlanId: resolvedFallbackPlan?.id,
+        autoLinkPlan: Boolean(autoLinkPlan && resolvedFallbackPlan),
       });
       onClose();
     } catch (err) {
@@ -283,7 +324,7 @@ export function FacultyImageModal({
 
           <div className="space-y-2">
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Facultades UNAH
+              Facultades UNAH (cada facultad incluye su plan de estudio)
             </p>
             <div className="flex flex-wrap gap-1.5">
               {UNAH_FACULTIES.map((fac) => {
@@ -292,7 +333,7 @@ export function FacultyImageModal({
                   <button
                     key={fac}
                     type="button"
-                    onClick={() => setFacultyName(fac)}
+                    onClick={() => applyFacultySelection(fac)}
                     className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
                       active
                         ? 'bg-slate-900 dark:bg-sky-600 text-white border-slate-900 dark:border-sky-600'
@@ -305,6 +346,53 @@ export function FacultyImageModal({
               })}
             </div>
           </div>
+
+          {resolvedFallbackPlan && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-sky-950 dark:text-sky-200">
+                    Plan de Estudio Incorporado · {resolvedFallbackPlan.faculty}
+                  </p>
+                  <p className="text-[11px] text-sky-800/90 dark:text-sky-300/90">
+                    {resolvedFallbackPlan.careerName} ({resolvedFallbackPlan.courses.length} unidades · {resolvedFallbackPlan.totalUv} UV)
+                  </p>
+                </div>
+                {facultyPlans.length > 1 && (
+                  <select
+                    value={resolvedFallbackPlan.id}
+                    onChange={(e) => {
+                      const chosen = facultyPlans.find((p) => p.id === e.target.value);
+                      if (chosen) {
+                        setSelectedPlanId(chosen.id);
+                        setCareerName(chosen.careerName);
+                      }
+                    }}
+                    aria-label="Seleccionar plan de estudio de la facultad"
+                    className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  >
+                    {facultyPlans.map((plan) => (
+                      <option key={plan.id} value={plan.id}>
+                        {plan.careerName} ({plan.totalUv} UV)
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoLinkPlan}
+                  onChange={(e) => setAutoLinkPlan(e.target.checked)}
+                  className="rounded border-sky-400 text-sky-600 focus:ring-sky-500"
+                />
+                <span>
+                  Vincular automáticamente todas las clases de este plan al guardar (conserva tus clases aprobadas y en curso).
+                </span>
+              </label>
+            </div>
+          )}
 
           <div className="space-y-3 pt-1">
             <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
@@ -364,9 +452,7 @@ export function FacultyImageModal({
                 selectedFacultyName={facultyName}
                 selectedFacultyImageUrl={facultyImageUrl}
                 onSelectFaculty={(facName, facImgUrl) => {
-                  setFacultyName(facName);
-                  setFacultyImageUrl(facImgUrl);
-                  setUrlInput(facImgUrl.startsWith('https://') ? facImgUrl : '');
+                  applyFacultySelection(facName, facImgUrl);
                 }}
               />
             ) : imageSourceMode === 'file' ? (

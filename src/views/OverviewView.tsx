@@ -24,6 +24,7 @@ import {
   Art140Card,
   type SyncVoaeInput,
   type SyncVoaeResponse,
+  type VoaeActivitySummary,
 } from '../components/Art140Card';
 import { DifficultyText } from '../components/DifficultyText';
 import { FacultyEmblem } from '../components/FacultyEmblem';
@@ -74,6 +75,7 @@ interface OverviewViewProps {
     options?: { voaeLinked?: boolean; art140LastSyncAt?: string }
   ) => Promise<void>;
   onSyncVoae: (input?: SyncVoaeInput) => Promise<SyncVoaeResponse>;
+  voaeActivities?: VoaeActivitySummary[];
 }
 
 export function OverviewView({
@@ -95,6 +97,7 @@ export function OverviewView({
   onUploadCarnetImage,
   onSaveArt140,
   onSyncVoae,
+  voaeActivities,
 }: OverviewViewProps) {
   const [syncingCarnet, setSyncingCarnet] = useState(false);
   const [uploadingCarnet, setUploadingCarnet] = useState(false);
@@ -462,6 +465,39 @@ export function OverviewView({
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {profile?.facultyName || visual.matchedLabel || 'Agrega el nombre e imagen de tu facultad UNAH'}
               </p>
+              {(profile?.registroLinked || profile?.campusLinked || profile?.voaeLinked || profile?.qrProfileUrl) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {profile?.registroLinked && (
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Registro
+                    </span>
+                  )}
+                  {profile?.campusLinked && (
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Campus Virtual
+                    </span>
+                  )}
+                  {profile?.voaeLinked && (
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Art. 140 VOAE
+                    </span>
+                  )}
+                  {profile?.qrProfileUrl && (
+                    <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium">
+                      <QrCode className="w-3 h-3" />
+                      QR Activo
+                    </span>
+                  )}
+                  {profile?.unahLastSyncAt && (
+                    <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                      · {new Date(profile.unahLastSyncAt).toLocaleTimeString('es-HN', { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {onOpenUnahQrLink && (
                   <button
@@ -759,6 +795,7 @@ export function OverviewView({
       {/* Artículo 140 VOAE Hours by Area */}
       <Art140Card
         profile={profile}
+        voaeActivities={voaeActivities}
         onSaveArt140={onSaveArt140}
         onSyncVoae={onSyncVoae}
         onOpenUnahLink={onOpenUnahLink}

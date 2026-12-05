@@ -12,6 +12,7 @@ import {
   type UnahFacultyOption,
   type UnahFacultySearchResponse,
 } from '../services/unahFacultyService';
+import { getFacultyPlansForFaculty } from '../data/samplePensums';
 import { FacultyEmblem } from './FacultyEmblem';
 
 interface UnahFacultySearchPanelProps {
@@ -146,12 +147,19 @@ export function UnahFacultySearchPanel({
           />
           <div className="min-w-0">
             <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-              {selectedFacultyName || 'Selecciona una facultad para asociar su logo'}
+              {selectedFacultyName || 'Selecciona una facultad para asociar su logo y plan de estudio'}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-              {selectedFacultyImageUrl
-                ? 'Logo oficial UNAH listo'
-                : 'Elige "Usar logo" en una facultad'}
+              {(() => {
+                const plans = getFacultyPlansForFaculty(selectedFacultyName);
+                if (selectedFacultyImageUrl && plans.length > 0) {
+                  return `Logo oficial y plan incorporado listo (${plans[0].careerName})`;
+                }
+                if (selectedFacultyImageUrl) {
+                  return 'Logo oficial UNAH listo';
+                }
+                return 'Elige "Usar facultad" para vincular su logo y pensum';
+              })()}
             </p>
           </div>
         </div>
@@ -188,6 +196,8 @@ export function UnahFacultySearchPanel({
               (item.id === 'registro-unah' ||
                 selectedFacultyName.toLowerCase() === item.name.toLowerCase());
             const isRecommended = result?.recommendedId === item.id;
+            const builtInPlans =
+              item.id === 'registro-unah' ? [] : getFacultyPlansForFaculty(item.name);
 
             return (
               <div
@@ -225,6 +235,15 @@ export function UnahFacultySearchPanel({
                       <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                     </a>
                   </div>
+                  {builtInPlans.length > 0 && (
+                    <p
+                      className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate mt-0.5"
+                      title={builtInPlans.map((p) => p.careerName).join(', ')}
+                    >
+                      Plan: {builtInPlans[0].careerName}
+                      {builtInPlans.length > 1 ? ` (+${builtInPlans.length - 1})` : ''} · {builtInPlans[0].courses.length} clases
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -235,7 +254,7 @@ export function UnahFacultySearchPanel({
                       : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
                 >
-                  {isSelected ? 'Seleccionado' : 'Usar logo'}
+                  {isSelected ? 'Seleccionada' : 'Usar facultad'}
                 </button>
               </div>
             );

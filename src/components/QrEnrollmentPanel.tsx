@@ -1,5 +1,4 @@
-import jsQR from 'jsqr';
-import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import {
   BookOpen,
   Camera,
@@ -14,9 +13,14 @@ import {
   Loader2,
   QrCode,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import type { CourseRecord, CourseType } from '../types/academic';
+import {
+  compressImageFileToDataUrl,
+  compressImageSourceToDataUrl,
+} from '../utils/imageCompression';
+import { decodeQrImageFile } from '../utils/qrImageDecoder';
 
 export interface QrProfileExtractedInfo {
   qrUrl?: string;
@@ -30,6 +34,10 @@ export interface QrProfileExtractedInfo {
 interface QrEnrollmentPanelProps {
   qrProfileUrl?: string;
   boundAccountNumber?: string;
+  currentCarnetImageUrl?: string;
+  studentName?: string;
+  careerName?: string;
+  facultyName?: string;
   existingCourses: CourseRecord[];
   currentPeriodLabel: string;
   compact?: boolean;
@@ -48,68 +56,18 @@ interface QrEnrollmentPanelProps {
   ) => Promise<void>;
   onCarnetDetected?: (carnetUrl: string) => Promise<void>;
   onQrProfileDataDetected?: (info: QrProfileExtractedInfo) => Promise<void>;
-  onSwitchFirestoreAccount?: () => Promise<void> | void;
+  onSwitchAccount?: () => Promise<void> | void;
   onJumpToInProgress?: () => void;
-}
-
-async function decodeQrImageBlob(blob: Blob): Promise<string | null> {
-  const bitmapUrl = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = reject;
-      el.src = bitmapUrl;
-    });
-
-    const canvas = document.createElement('canvas');
-    const maxDim = 1400;
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
-    canvas.width = Math.max(1, Math.round(img.width * scale));
-    canvas.height = Math.max(1, Math.round(img.height * scale));
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const code = jsQR(imageData.data, imageData.width, imageData.height);
-      if (code?.data) {
-        return code.data.trim();
-      }
-    }
-  } finally {
-    URL.revokeObjectURL(bitmapUrl);
-  }
-
-  // Fallback to server Gemini Vision QR decoding if local canvas scan could not decode
-  const base64 = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      const idx = res.indexOf(',');
-      resolve(idx >= 0 ? res.slice(idx + 1) : res);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-
-  const resp = await fetch('/api/qr/decode', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileBase64: base64,
-      mimeType: blob.type || 'image/png',
-    }),
-  });
-  const payload = (await resp.json()) as { decodedText?: string; error?: string };
-  if (!resp.ok || !payload.decodedText) {
-    throw new Error(payload.error || 'No se pudo leer el código QR de la imagen.');
-  }
-  return payload.decodedText;
+  getAuthHeaders?: () => Promise<Record<string, string>>;
 }
 
 export function QrEnrollmentPanel({
   qrProfileUrl = '',
   boundAccountNumber = '',
+  currentCarnetImageUrl = '',
+  studentName = '',
+  careerName = '',
+  facultyName = '',
   existingCourses,
   currentPeriodLabel,
   compact = false,
@@ -117,17 +75,22 @@ export function QrEnrollmentPanel({
   onSyncQrCourses,
   onCarnetDetected,
   onQrProfileDataDetected,
-  onSwitchFirestoreAccount,
+  onSwitchAccount,
   onJumpToInProgress,
+  getAuthHeaders,
 }: QrEnrollmentPanelProps) {
   const [qrInput, setQrInput] = useState(qrProfileUrl);
   const [guideOpen, setGuideOpen] = useState(!qrProfileUrl && !compact);
   const [decoding, setDecoding] = useState(false);
   const [inspecting, setInspecting] = useState(false);
+  const [attachingCarnet, setAttachingCarnet] = useState(false);
   const [copied, setCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [accountConflict, setAccountConflict] = useState(false);
+  const [qrImagePreview, setQrImagePreview] = useState<string | null>(null);
+  const [manualCarnetUrl, setManualCarnetUrl] = useState<string | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [lastExtracted, setLastExtracted] = useState<{
     studentName?: string;
     studentAccountNumber?: string;
@@ -139,12 +102,66 @@ export function QrEnrollmentPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const carnetFileInputRef = useRef<HTMLInputElement | null>(null);
+  const carnetCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (qrProfileUrl && !qrInput) {
       setQrInput(qrProfileUrl);
     }
   }, [qrProfileUrl, qrInput]);
+
+  const resolvedCarnetUrl =
+    manualCarnetUrl ?? lastExtracted?.carnetImageUrl ?? currentCarnetImageUrl ?? '';
+  const resolvedStudentName = lastExtracted?.studentName || studentName || '';
+  const resolvedAccountNumber = lastExtracted?.studentAccountNumber || boundAccountNumber || '';
+  const resolvedCareer = lastExtracted?.detectedCareer || careerName || '';
+  const resolvedFaculty = lastExtracted?.detectedFaculty || facultyName || '';
+
+  const persistCarnetUrl = async (compressedUrl: string) => {
+    setManualCarnetUrl(compressedUrl);
+    if (onCarnetDetected) {
+      await onCarnetDetected(compressedUrl);
+    } else if (onQrProfileDataDetected) {
+      await onQrProfileDataDetected({ carnetImageUrl: compressedUrl });
+    }
+  };
+
+  const handleCarnetFileSelected = async (file: File) => {
+    setAttachingCarnet(true);
+    setErrorMessage(null);
+    try {
+      const compressed = await compressImageFileToDataUrl(file, 480);
+      await persistCarnetUrl(compressed);
+      setStatusMessage('Credencial / Carnet estudiantil adjuntado y guardado junto al QR.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'No se pudo procesar la imagen del carnet.'
+      );
+    } finally {
+      setAttachingCarnet(false);
+    }
+  };
+
+  const handleUseQrImageAsCarnet = async () => {
+    if (!qrImagePreview) return;
+    setAttachingCarnet(true);
+    setErrorMessage(null);
+    try {
+      const compressed = await compressImageSourceToDataUrl(qrImagePreview, 480);
+      if (!compressed) {
+        throw new Error('No se pudo convertir la imagen seleccionada en carnet.');
+      }
+      await persistCarnetUrl(compressed);
+      setStatusMessage('Imagen del QR guardada como foto de tu credencial / carnet.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'No se pudo usar la imagen como carnet.'
+      );
+    } finally {
+      setAttachingCarnet(false);
+    }
+  };
 
   const inspectAndSyncUrl = async (targetValue: string) => {
     const clean = targetValue.trim();
@@ -159,13 +176,14 @@ export function QrEnrollmentPanel({
     setAccountConflict(false);
 
     try {
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+      const customHeaders = getAuthHeaders ? await getAuthHeaders() : {};
 
       const resp = await fetch('/api/unah/qr-inspect', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          ...customHeaders,
         },
         body: JSON.stringify({
           qrUrl: clean,
@@ -189,11 +207,11 @@ export function QrEnrollmentPanel({
         url?: string;
         message?: string;
         error?: string;
-        requiresSeparateFirestoreAccount?: boolean;
+        requiresAccountSwitch?: boolean;
       };
 
       if (!resp.ok) {
-        if (resp.status === 409 || data.requiresSeparateFirestoreAccount) {
+        if (resp.status === 409 || data.requiresAccountSwitch) {
           setAccountConflict(true);
         }
         throw new Error(data.error || 'No se pudo consultar el código QR en Registro UNAH.');
@@ -204,9 +222,14 @@ export function QrEnrollmentPanel({
       if (normBound && normIncoming && normBound !== normIncoming) {
         setAccountConflict(true);
         throw new Error(
-          `Esta cuenta de Firestore ya está asociada a la cuenta universitaria ${normBound}. Para usar la cuenta universitaria ${normIncoming}, cierra sesión y crea su propia cuenta de Firestore con correo electrónico o Gmail.`
+          `Esta sesión ya está asociada a la cuenta universitaria ${normBound}. Para usar la cuenta universitaria ${normIncoming}, cierra sesión e inicia con su propia cuenta.`
         );
       }
+
+      const effectiveCarnetUrl =
+        manualCarnetUrl !== null
+          ? manualCarnetUrl
+          : data.carnetImageUrl || currentCarnetImageUrl || '';
 
       if (onQrProfileDataDetected) {
         await onQrProfileDataDetected({
@@ -215,14 +238,14 @@ export function QrEnrollmentPanel({
           studentAccountNumber: data.studentAccountNumber,
           detectedCareer: data.detectedCareer,
           detectedFaculty: data.detectedFaculty,
-          carnetImageUrl: data.carnetImageUrl,
+          carnetImageUrl: effectiveCarnetUrl || undefined,
         });
       } else {
         if (/^https?:\/\/.+/i.test(clean)) {
           await onSaveQrProfileUrl(clean);
         }
-        if (data.carnetImageUrl && onCarnetDetected) {
-          await onCarnetDetected(data.carnetImageUrl);
+        if (effectiveCarnetUrl && onCarnetDetected) {
+          await onCarnetDetected(effectiveCarnetUrl);
         }
       }
 
@@ -241,7 +264,7 @@ export function QrEnrollmentPanel({
       }
 
       const filledItems: string[] = [];
-      if (data.carnetImageUrl) filledItems.push('foto de credencial');
+      if (effectiveCarnetUrl) filledItems.push('foto de credencial');
       if (data.studentName) filledItems.push(`nombre (${data.studentName})`);
       if (data.studentAccountNumber) filledItems.push(`cuenta ${data.studentAccountNumber}`);
       if (data.detectedCareer) filledItems.push(`carrera`);
@@ -252,7 +275,7 @@ export function QrEnrollmentPanel({
         studentAccountNumber: data.studentAccountNumber,
         detectedCareer: data.detectedCareer,
         detectedFaculty: data.detectedFaculty,
-        carnetImageUrl: data.carnetImageUrl,
+        carnetImageUrl: effectiveCarnetUrl || undefined,
         courseCount: foundCourses.length,
       });
 
@@ -268,7 +291,7 @@ export function QrEnrollmentPanel({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo verificar el código QR.';
-      if (msg.toLowerCase().includes('otra cuenta de firestore') || msg.toLowerCase().includes('propia cuenta de firestore')) {
+      if (msg.toLowerCase().includes('otra cuenta interna') || msg.toLowerCase().includes('propia sesión')) {
         setAccountConflict(true);
       }
       setErrorMessage(msg);
@@ -282,18 +305,31 @@ export function QrEnrollmentPanel({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const decoded = await decodeQrImageBlob(blob);
-      if (!decoded) {
+      const { decodedText, previewDataUrl } = await decodeQrImageFile(blob);
+      setQrImagePreview(previewDataUrl || null);
+      if (!decodedText) {
         throw new Error('No se detectó ningún código QR legible en la imagen.');
       }
-      setQrInput(decoded);
-      await inspectAndSyncUrl(decoded);
+      setQrInput(decodedText);
+      setStatusMessage('Código QR leído desde la imagen. Verificando en Registro UNAH...');
+      await inspectAndSyncUrl(decodedText);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'No se pudo decodificar la imagen QR.'
       );
     } finally {
       setDecoding(false);
+    }
+  };
+
+  const handleImageDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingImage(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      await handleImageBlob(file);
+    } else if (file) {
+      setErrorMessage('Arrastra un archivo de imagen válido (PNG, JPG, WebP, etc.) que contenga tu código QR.');
     }
   };
 
@@ -356,21 +392,32 @@ export function QrEnrollmentPanel({
     }
   };
 
-  const hasExtractedSummary =
+  const hasExtractedSummary = Boolean(
     lastExtracted &&
-    (lastExtracted.carnetImageUrl ||
-      lastExtracted.studentName ||
-      lastExtracted.studentAccountNumber ||
-      lastExtracted.detectedCareer ||
-      lastExtracted.courseCount > 0);
+      (lastExtracted.carnetImageUrl ||
+        lastExtracted.studentName ||
+        lastExtracted.studentAccountNumber ||
+        lastExtracted.detectedCareer ||
+        lastExtracted.courseCount > 0)
+  );
 
   return (
     <div
       onPaste={handlePaste}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingImage(true);
+      }}
+      onDragLeave={() => setIsDraggingImage(false)}
+      onDrop={handleImageDrop}
       className={
         compact
-          ? 'space-y-3.5'
-          : 'bg-white dark:bg-slate-900 border-2 border-sky-300 dark:border-sky-700/80 shadow-sm rounded-xl p-5 space-y-4'
+          ? `space-y-3.5 rounded-xl transition-colors ${isDraggingImage ? 'ring-2 ring-sky-500 bg-sky-50/40 dark:bg-sky-950/20 p-2' : ''}`
+          : `bg-white dark:bg-slate-900 border-2 shadow-sm rounded-xl p-5 space-y-4 transition-colors ${
+              isDraggingImage
+                ? 'border-sky-500 bg-sky-50/30 dark:bg-sky-950/20'
+                : 'border-sky-300 dark:border-sky-700/80'
+            }`
       }
     >
       {!compact && (
@@ -431,29 +478,38 @@ export function QrEnrollmentPanel({
       )}
 
       <div className="space-y-2.5">
-        <div className="relative flex items-center">
-          <input
-            type="text"
-            value={qrInput}
-            onChange={(e) => setQrInput(e.target.value)}
-            placeholder="https://serviciosestudiantiles.unah.edu.hn/... o pega aquí imagen Ctrl+V"
-            className="w-full pl-3 pr-10 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
-          />
-          <button
-            type="button"
-            onClick={handleCopyQr}
-            title="Copiar enlace QR"
-            aria-label="Copiar enlace QR"
-            className="absolute right-2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-          </button>
+        <div className="flex items-center gap-2.5">
+          {qrImagePreview && (
+            <img
+              src={qrImagePreview}
+              alt="Imagen QR cargada"
+              className="w-10 h-10 rounded-lg object-contain bg-white border border-slate-200 dark:border-slate-700 p-0.5 shrink-0"
+            />
+          )}
+          <div className="relative flex-1 flex items-center">
+            <input
+              type="text"
+              value={qrInput}
+              onChange={(e) => setQrInput(e.target.value)}
+              placeholder="Arrastra una imagen QR aquí, pégala con Ctrl+V o escribe el enlace..."
+              className="w-full pl-3 pr-10 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+            />
+            <button
+              type="button"
+              onClick={handleCopyQr}
+              title="Copiar enlace QR"
+              aria-label="Copiar enlace QR"
+              className="absolute right-2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
 
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
+          accept="image/*"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -522,50 +578,147 @@ export function QrEnrollmentPanel({
         </div>
       </div>
 
-      {hasExtractedSummary && lastExtracted && (
-        <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 flex items-center gap-3.5">
-          {lastExtracted.carnetImageUrl ? (
-            <img
-              src={lastExtracted.carnetImageUrl}
-              alt="Credencial detectada por QR"
-              referrerPolicy="no-referrer"
-              className="w-16 h-20 object-contain rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-0.5 shrink-0"
-            />
-          ) : (
-            <div className="w-12 h-14 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-              <IdCard className="w-6 h-6" />
-            </div>
-          )}
-          <div className="min-w-0 flex-1 space-y-0.5 text-xs">
-            <p className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              Datos detectados desde Registro UNAH
+      <input
+        ref={carnetFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            void handleCarnetFileSelected(f);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={carnetCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="user"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            void handleCarnetFileSelected(f);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Credencial / Carnet Estudiantil Card attached to QR linking */}
+      <div
+        className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center gap-3.5 ${
+          hasExtractedSummary || resolvedCarnetUrl
+            ? 'bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/70'
+            : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+        }`}
+      >
+        {resolvedCarnetUrl ? (
+          <img
+            src={resolvedCarnetUrl}
+            alt="Credencial / Carnet estudiantil UNAH"
+            referrerPolicy="no-referrer"
+            className="w-16 h-20 object-cover rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 shrink-0"
+          />
+        ) : (
+          <div className="w-16 h-20 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 gap-1">
+            <IdCard className="w-6 h-6" />
+            <span className="text-[9px] font-semibold uppercase tracking-wide">Carnet</span>
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <p className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+              {resolvedCarnetUrl || hasExtractedSummary ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <IdCard className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              )}
+              Credencial / Carnet Estudiantil UNAH
             </p>
-            {lastExtracted.studentName && (
-              <p className="text-emerald-800 dark:text-emerald-300 truncate">
-                Estudiante: <strong>{lastExtracted.studentName}</strong>
+            {resolvedAccountNumber && (
+              <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                Cuenta {resolvedAccountNumber}
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+            {resolvedStudentName ? (
+              <p className="truncate">
+                Estudiante: <strong className="text-slate-900 dark:text-slate-100">{resolvedStudentName}</strong>
+              </p>
+            ) : (
+              <p>
+                Coloca o verifica la foto de tu carnet universitario al vincular tu código QR para mantener tu credencial siempre disponible.
               </p>
             )}
-            {lastExtracted.studentAccountNumber && (
-              <p className="text-emerald-800 dark:text-emerald-300 font-mono tabular-nums">
-                Cuenta: {lastExtracted.studentAccountNumber}
+            {(resolvedCareer || resolvedFaculty) && (
+              <p className="truncate text-slate-600 dark:text-slate-400">
+                {resolvedCareer}
+                {resolvedCareer && resolvedFaculty ? ' · ' : ''}
+                {resolvedFaculty}
               </p>
             )}
-            {(lastExtracted.detectedCareer || lastExtracted.detectedFaculty) && (
-              <p className="text-emerald-800 dark:text-emerald-300 truncate">
-                {lastExtracted.detectedCareer}
-                {lastExtracted.detectedCareer && lastExtracted.detectedFaculty ? ' · ' : ''}
-                {lastExtracted.detectedFaculty}
-              </p>
-            )}
-            {lastExtracted.courseCount > 0 && (
-              <p className="text-emerald-800 dark:text-emerald-300">
-                {lastExtracted.courseCount} asignaturas en curso actualizadas
+            {lastExtracted && lastExtracted.courseCount > 0 && (
+              <p className="text-emerald-700 dark:text-emerald-300 font-medium">
+                {lastExtracted.courseCount} asignaturas en curso actualizadas desde el QR
               </p>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <button
+              type="button"
+              disabled={attachingCarnet}
+              onClick={() => carnetFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-60 rounded-md transition-colors"
+            >
+              {attachingCarnet ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <ImagePlus className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+              )}
+              {resolvedCarnetUrl ? 'Cambiar Carnet' : 'Subir Carnet'}
+            </button>
+
+            <button
+              type="button"
+              disabled={attachingCarnet}
+              onClick={() => carnetCameraInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-60 rounded-md transition-colors"
+            >
+              <Camera className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              Tomar Foto
+            </button>
+
+            {qrImagePreview && !resolvedCarnetUrl && (
+              <button
+                type="button"
+                disabled={attachingCarnet}
+                onClick={() => void handleUseQrImageAsCarnet()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-60 rounded-md transition-colors"
+              >
+                <IdCard className="w-3 h-3" />
+                Usar imagen del QR
+              </button>
+            )}
+
+            {manualCarnetUrl && (
+              <button
+                type="button"
+                onClick={() => setManualCarnetUrl(null)}
+                title="Restaurar vista anterior"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 rounded-md transition-colors"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
-      )}
+      </div>
 
       {statusMessage && (
         <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-3 py-2">
@@ -575,13 +728,13 @@ export function QrEnrollmentPanel({
       {errorMessage && (
         <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-3 py-2.5 space-y-2">
           <p>{errorMessage}</p>
-          {accountConflict && onSwitchFirestoreAccount && (
+          {accountConflict && onSwitchAccount && (
             <button
               type="button"
-              onClick={() => void onSwitchFirestoreAccount()}
+              onClick={() => void onSwitchAccount()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-600 rounded-md transition-colors"
             >
-              Cerrar sesión para crear cuenta Firestore con correo o Gmail
+              Cerrar sesión para usar otra cuenta
             </button>
           )}
         </div>

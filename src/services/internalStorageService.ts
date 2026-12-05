@@ -1,0 +1,514 @@
+import {
+  EMPTY_ART140_HOURS,
+  inferCourseType,
+  sanitizeDocId,
+  type Art140Areas,
+  type CourseRecord,
+  type CourseType,
+  type DifficultyLevel,
+  type StudyPlanPeriod,
+  type TrayectoriaAvatarMode,
+  type UserProfile,
+  type VoaeActivityRecord,
+} from '../types/academic';
+import type { SamplePensum } from '../data/samplePensums';
+
+export interface ImportGradesSummary {
+  updatedCount: number;
+  createdCount: number;
+  totalSaved: number;
+  totalUvSaved: number;
+}
+
+export interface InternalWorkspaceSnapshot {
+  profile: UserProfile;
+  courses: CourseRecord[];
+  plans: StudyPlanPeriod[];
+  voaeActivities: VoaeActivityRecord[];
+  updatedAt?: string;
+}
+
+export function normalizeUniversityAccountNumber(raw?: string): string {
+  return String(raw ?? '').replace(/\D/g, '').trim().slice(0, 32);
+}
+
+export function sanitizeArt140Hours(raw: unknown): Art140Areas {
+  if (!raw || typeof raw !== 'object') return { ...EMPTY_ART140_HOURS };
+  const obj = raw as Record<string, unknown>;
+  const clamp = (v: unknown) => Math.min(200, Math.max(0, Math.round(Number(v) || 0)));
+  return {
+    cientifico: clamp(obj.cientifico),
+    cultural: clamp(obj.cultural),
+    deportivo: clamp(obj.deportivo),
+    social: clamp(obj.social),
+  };
+}
+
+export function getInternalStorageKey(uid: string): string {
+  return `unah-internal-workspace-${uid}`;
+}
+
+export function createDefaultProfile(
+  uid: string,
+  fallbackEmail: string,
+  fallbackName: string,
+  fallbackAccount = '',
+  fallbackQr = ''
+): UserProfile {
+  return {
+    uid,
+    displayName: fallbackName || 'Estudiante UNAH',
+    careerName: 'Carrera UNAH',
+    facultyName: '',
+    facultyImageUrl: '',
+    careerLogoUrl: '',
+    carnetImageUrl: '',
+    studentAccountNumber: fallbackAccount,
+    institutionalEmail: fallbackEmail,
+    unahLinked: false,
+    registroLinked: false,
+    campusLinked: false,
+    unahLastSyncAt: '',
+    registroLastSyncAt: '',
+    campusLastSyncAt: '',
+    qrProfileUrl: fallbackQr,
+    trayectoriaAvatarMode: 'carnet',
+    trayectoriaAvatarUrl: '',
+    art140Hours: { ...EMPTY_ART140_HOURS },
+    art140LastSyncAt: '',
+    voaeLinked: false,
+    autoSyncEnabled: true,
+    lastSyncSummary: '',
+  };
+}
+
+export function normalizeWorkspaceSnapshot(
+  uid: string,
+  raw: Partial<InternalWorkspaceSnapshot> | null | undefined,
+  fallbackEmail: string,
+  fallbackName: string,
+  fallbackAccount = '',
+  fallbackQr = ''
+): InternalWorkspaceSnapshot {
+  const defaults = createDefaultProfile(uid, fallbackEmail, fallbackName, fallbackAccount, fallbackQr);
+  const rawProfile = raw?.profile;
+  const rawMode = rawProfile?.trayectoriaAvatarMode;
+  const avatarMode: TrayectoriaAvatarMode =
+    rawMode === 'custom' || rawMode === 'faculty' ? rawMode : 'carnet';
+
+  const profile: UserProfile = rawProfile
+    ? {
+        ...defaults,
+        ...rawProfile,
+        uid,
+        displayName: String(rawProfile.displayName || fallbackName || 'Estudiante UNAH').trim(),
+        careerName: String(rawProfile.careerName || 'Carrera UNAH').trim(),
+        studentAccountNumber: String(
+          rawProfile.studentAccountNumber || fallbackAccount || ''
+        ).replace(/\D/g, ''),
+        institutionalEmail: String(rawProfile.institutionalEmail || fallbackEmail || '')
+          .trim()
+          .toLowerCase(),
+        trayectoriaAvatarMode: avatarMode,
+        art140Hours: sanitizeArt140Hours(rawProfile.art140Hours),
+        autoSyncEnabled: rawProfile.autoSyncEnabled !== false,
+      }
+    : defaults;
+
+  const courses: CourseRecord[] = Array.isArray(raw?.courses)
+    ? raw.courses.map((c) => {
+        const diff: DifficultyLevel =
+          c.difficulty === 'facil' || c.difficulty === 'dificil' ? c.difficulty : 'media';
+        const name = String(c.name ?? '');
+        return {
+          id: String(c.id || sanitizeDocId(c.code || 'curso')),
+          ownerId: uid,
+          code: String(c.code ?? '').trim().toUpperCase(),
+          name,
+          uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
+          courseType: inferCourseType(name, c.courseType),
+          difficulty: diff,
+          difficultyScore: Math.min(10, Math.max(1, Math.round(Number(c.difficultyScore) || 5))),
+          difficultyReason: String(c.difficultyReason ?? ''),
+          prerequisites: Array.isArray(c.prerequisites) ? c.prerequisites.map(String) : [],
+          blockOrder: Number(c.blockOrder ?? 1),
+          approved: Boolean(c.approved),
+          grade: Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0))),
+          approvedPeriod: String(c.approvedPeriod ?? ''),
+          campusSummary: String(c.campusSummary ?? ''),
+        };
+      })
+    : [];
+
+  courses.sort((a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code));
+
+  const plans: StudyPlanPeriod[] = Array.isArray(raw?.plans)
+    ? raw.plans
+        .map((p) => ({
+          id: String(p.id || ''),
+          ownerId: uid,
+          label: String(p.label ?? ''),
+          orderIndex: Number(p.orderIndex ?? 0),
+          targetTotal: Number(p.targetTotal ?? 4),
+          targetEasy: Number(p.targetEasy ?? 2),
+          targetMedium: Number(p.targetMedium ?? 1),
+          targetHard: Number(p.targetHard ?? 1),
+          courseIds: Array.isArray(p.courseIds) ? p.courseIds.map(String) : [],
+        }))
+        .sort((a, b) => a.orderIndex - b.orderIndex)
+    : [];
+
+  const voaeActivities: VoaeActivityRecord[] = Array.isArray(raw?.voaeActivities)
+    ? raw.voaeActivities.map((a, idx) => ({
+        id: String(a.id || sanitizeDocId(`${a.title}-${a.date}-${idx}`)),
+        ownerId: uid,
+        title: String(a.title ?? 'Actividad Artículo 140'),
+        ambit: String(a.ambit ?? 'VOAE'),
+        hours: Math.min(200, Math.max(0, Math.round(Number(a.hours) || 0))),
+        status: String(a.status ?? ''),
+        date: String(a.date ?? ''),
+      }))
+    : [];
+
+  return {
+    profile,
+    courses,
+    plans,
+    voaeActivities,
+    updatedAt: raw?.updatedAt,
+  };
+}
+
+export function loadLocalWorkspaceSnapshot(
+  uid: string,
+  fallbackEmail: string,
+  fallbackName: string,
+  fallbackAccount = '',
+  fallbackQr = ''
+): InternalWorkspaceSnapshot {
+  const keys = [getInternalStorageKey(uid), `unah-inst-workspace-${uid}`];
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<InternalWorkspaceSnapshot>;
+        if (parsed?.profile) {
+          return normalizeWorkspaceSnapshot(
+            uid,
+            parsed,
+            fallbackEmail,
+            fallbackName,
+            fallbackAccount,
+            fallbackQr
+          );
+        }
+      }
+    } catch {
+      // Ignore corrupt cache and try next key
+    }
+  }
+  return normalizeWorkspaceSnapshot(
+    uid,
+    null,
+    fallbackEmail,
+    fallbackName,
+    fallbackAccount,
+    fallbackQr
+  );
+}
+
+export function saveLocalWorkspaceSnapshot(uid: string, snapshot: InternalWorkspaceSnapshot): void {
+  try {
+    localStorage.setItem(getInternalStorageKey(uid), JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function fetchServerInternalWorkspace(
+  authHeaders: Record<string, string>
+): Promise<Partial<InternalWorkspaceSnapshot> | null> {
+  try {
+    const resp = await fetch('/api/internal/workspace', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: authHeaders,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      workspace?: Partial<InternalWorkspaceSnapshot> | null;
+    };
+    return data.workspace ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveServerInternalWorkspace(
+  authHeaders: Record<string, string>,
+  snapshot: InternalWorkspaceSnapshot
+): Promise<void> {
+  try {
+    await fetch('/api/internal/workspace', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify({
+        profile: snapshot.profile,
+        courses: snapshot.courses,
+        plans: snapshot.plans,
+        voaeActivities: snapshot.voaeActivities,
+      }),
+    });
+  } catch {
+    // Offline or transient network error; localStorage retains state cleanly
+  }
+}
+
+export interface SyncCourseMergeItem {
+  code: string;
+  name: string;
+  grade: number;
+  uv: number;
+  period: string;
+  observation: string;
+  courseType?: CourseType;
+  difficulty: DifficultyLevel;
+  difficultyScore: number;
+  difficultyReason: string;
+  matchedExistingCode: string;
+  campusSummary?: string;
+}
+
+export function mergeSyncCoursesIntoList(
+  ownerId: string,
+  existingCourses: CourseRecord[],
+  approvedItems: SyncCourseMergeItem[],
+  inProgressItems: SyncCourseMergeItem[]
+): CourseRecord[] {
+  const byId = new Map<string, CourseRecord>();
+  const idByCode = new Map<string, string>();
+  for (const c of existingCourses) {
+    byId.set(c.id, { ...c });
+    idByCode.set(c.code.replace(/[^A-Z0-9]/gi, '').toUpperCase(), c.id);
+  }
+
+  for (const item of approvedItems) {
+    const norm = item.code.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const matchKey = item.matchedExistingCode
+      ? item.matchedExistingCode.replace(/[^A-Z0-9]/gi, '').toUpperCase()
+      : norm;
+    const existingId = idByCode.get(matchKey) || idByCode.get(norm);
+    const id = existingId || sanitizeDocId(item.code);
+    const existing = byId.get(id);
+    const grade = Math.min(100, Math.max(65, Math.round(Number(item.grade) || 65)));
+
+    byId.set(id, {
+      id,
+      ownerId,
+      code: existing?.code || item.code.trim().toUpperCase().slice(0, 24),
+      name: existing?.name || item.name.trim().slice(0, 160),
+      uv: existing?.uv || Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4))),
+      courseType: existing?.courseType || inferCourseType(item.name, item.courseType),
+      difficulty: existing?.difficulty || item.difficulty || 'media',
+      difficultyScore: existing?.difficultyScore || item.difficultyScore || 5,
+      difficultyReason: existing?.difficultyReason || item.difficultyReason || '',
+      prerequisites: existing?.prerequisites || [],
+      blockOrder: existing?.blockOrder ?? 1,
+      approved: true,
+      grade,
+      approvedPeriod: item.period || existing?.approvedPeriod || 'Historial UNAH',
+      campusSummary: existing?.campusSummary || '',
+    });
+    idByCode.set(norm, id);
+  }
+
+  for (const item of inProgressItems) {
+    const norm = item.code.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const matchKey = item.matchedExistingCode
+      ? item.matchedExistingCode.replace(/[^A-Z0-9]/gi, '').toUpperCase()
+      : norm;
+    const existingId = idByCode.get(matchKey) || idByCode.get(norm);
+    const id = existingId || sanitizeDocId(item.code);
+    const existing = byId.get(id);
+
+    if (existing?.approved) {
+      continue;
+    }
+
+    const grade = Math.min(100, Math.max(0, Math.round(Number(item.grade) || 0)));
+    byId.set(id, {
+      id,
+      ownerId,
+      code: existing?.code || item.code.trim().toUpperCase().slice(0, 24),
+      name: existing?.name || item.name.trim().slice(0, 160),
+      uv: existing?.uv || Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4))),
+      courseType: existing?.courseType || inferCourseType(item.name, item.courseType),
+      difficulty: existing?.difficulty || item.difficulty || 'media',
+      difficultyScore: existing?.difficultyScore || item.difficultyScore || 5,
+      difficultyReason: existing?.difficultyReason || item.difficultyReason || '',
+      prerequisites: existing?.prerequisites || [],
+      blockOrder: existing?.blockOrder ?? 1,
+      approved: false,
+      grade,
+      approvedPeriod: item.period || existing?.approvedPeriod || 'Período Actual',
+      campusSummary: item.campusSummary || existing?.campusSummary || '',
+    });
+    idByCode.set(norm, id);
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
+  );
+}
+
+export function mergeFacultyPlanIntoCourses(
+  ownerId: string,
+  existingCourses: CourseRecord[],
+  plan: SamplePensum,
+  options: { replaceNonSynced?: boolean } = {}
+): { courses: CourseRecord[]; addedCount: number; enrichedCount: number } {
+  const normalizeCode = (c: string) => c.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  const byId = new Map<string, CourseRecord>();
+  const idByCode = new Map<string, string>();
+
+  for (const c of existingCourses) {
+    const isSyncedOrTaken =
+      c.approved ||
+      c.grade > 0 ||
+      Boolean(c.approvedPeriod && c.approvedPeriod.trim().length > 0) ||
+      Boolean(c.campusSummary && c.campusSummary.trim().length > 0);
+    if (options.replaceNonSynced && !isSyncedOrTaken) {
+      continue;
+    }
+    byId.set(c.id, { ...c });
+    idByCode.set(normalizeCode(c.code), c.id);
+  }
+
+  let addedCount = 0;
+  let enrichedCount = 0;
+
+  for (const seed of plan.courses) {
+    const norm = normalizeCode(seed.code);
+    const existingId = idByCode.get(norm);
+    const id = existingId || sanitizeDocId(seed.code);
+    const existing = byId.get(id);
+
+    if (existing) {
+      byId.set(id, {
+        ...existing,
+        uv: seed.uv || existing.uv || 4,
+        courseType: inferCourseType(seed.name, seed.courseType || existing.courseType),
+        difficulty: seed.difficulty || existing.difficulty,
+        difficultyScore: seed.difficultyScore || existing.difficultyScore,
+        difficultyReason: existing.difficultyReason || seed.difficultyReason,
+        prerequisites:
+          seed.prerequisites && seed.prerequisites.length > 0
+            ? seed.prerequisites
+            : existing.prerequisites || [],
+        blockOrder: seed.blockOrder ?? existing.blockOrder ?? 1,
+      });
+      enrichedCount += 1;
+    } else {
+      byId.set(id, {
+        id,
+        ownerId,
+        code: seed.code.trim().toUpperCase().slice(0, 24),
+        name: seed.name.trim().slice(0, 160),
+        uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
+        courseType: inferCourseType(seed.name, seed.courseType),
+        difficulty: seed.difficulty,
+        difficultyScore: seed.difficultyScore,
+        difficultyReason: seed.difficultyReason,
+        prerequisites: seed.prerequisites || [],
+        blockOrder: seed.blockOrder ?? 1,
+        approved: false,
+        grade: 0,
+        approvedPeriod: '',
+        campusSummary: '',
+      });
+      idByCode.set(norm, id);
+      addedCount += 1;
+    }
+  }
+
+  return {
+    courses: Array.from(byId.values()).sort(
+      (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
+    ),
+    addedCount,
+    enrichedCount,
+  };
+}
+
+export function computeFacultyCoursesCoverage(
+  ownerId: string,
+  existingCourses: CourseRecord[],
+  plan: SamplePensum | null
+): {
+  effectiveCourses: CourseRecord[];
+  missingSeeds: SamplePensum['courses'];
+  missingCount: number;
+  planCourseCount: number;
+  planTotalUv: number;
+} {
+  const normalizeCode = (c: string) => c.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  if (!plan) {
+    return {
+      effectiveCourses: existingCourses,
+      missingSeeds: [],
+      missingCount: 0,
+      planCourseCount: existingCourses.length,
+      planTotalUv: existingCourses.reduce((sum, c) => sum + c.uv, 0),
+    };
+  }
+
+  const byNormCode = new Map<string, CourseRecord>();
+  for (const c of existingCourses) {
+    byNormCode.set(normalizeCode(c.code), c);
+  }
+
+  const missingSeeds: SamplePensum['courses'] = [];
+  const addedCourses: CourseRecord[] = [];
+
+  for (const seed of plan.courses) {
+    const norm = normalizeCode(seed.code);
+    if (!byNormCode.has(norm)) {
+      missingSeeds.push(seed);
+      addedCourses.push({
+        id: sanitizeDocId(seed.code),
+        ownerId,
+        code: seed.code.trim().toUpperCase().slice(0, 24),
+        name: seed.name.trim().slice(0, 160),
+        uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
+        courseType: inferCourseType(seed.name, seed.courseType),
+        difficulty: seed.difficulty,
+        difficultyScore: seed.difficultyScore,
+        difficultyReason: seed.difficultyReason,
+        prerequisites: seed.prerequisites || [],
+        blockOrder: seed.blockOrder ?? 1,
+        approved: false,
+        grade: 0,
+        approvedPeriod: '',
+        campusSummary: '',
+      });
+    }
+  }
+
+  const effectiveCourses = [...existingCourses, ...addedCourses].sort(
+    (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
+  );
+
+  return {
+    effectiveCourses,
+    missingSeeds,
+    missingCount: missingSeeds.length,
+    planCourseCount: plan.courses.length,
+    planTotalUv: plan.totalUv,
+  };
+}
+

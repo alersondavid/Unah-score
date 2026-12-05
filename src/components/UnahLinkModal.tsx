@@ -11,8 +11,8 @@ import {
   Unlink2,
   X,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import type { Art140Areas, CourseRecord, CourseType, DifficultyLevel, UserProfile } from '../types/academic';
+import type { VoaeActivitySummary } from './Art140Card';
 import { QrEnrollmentPanel, type QrProfileExtractedInfo } from './QrEnrollmentPanel';
 
 export interface SyncCoursePayload {
@@ -30,21 +30,35 @@ export interface SyncCoursePayload {
   campusSummary?: string;
 }
 
+export interface UnifiedSyncCompletedPayload {
+  accountNumber: string;
+  institutionalEmail?: string;
+  studentName?: string;
+  approvedCourses: SyncCoursePayload[];
+  inProgressCourses: SyncCoursePayload[];
+  detectedCareer?: string;
+  detectedFaculty?: string;
+  carnetImageUrl?: string;
+  qrProfileUrl?: string;
+  art140Hours?: Art140Areas | null;
+  voaeActivities?: VoaeActivitySummary[];
+  voaeLinked?: boolean;
+  registroSync?: { status: string; message: string };
+  campusSync?: { status: string; message: string };
+  voaeSync?: { status: string; message: string };
+  qrSync?: { status: string; message: string; url?: string };
+  syncedAt: string;
+}
+
 interface UnahLinkModalProps {
   isOpen: boolean;
   initialTab?: 'qr' | 'credentials';
   profile: UserProfile | null;
   courses: CourseRecord[];
+  accountEmailLabel?: string;
+  getAuthHeaders?: () => Promise<Record<string, string>>;
   onClose: () => void;
-  onSyncCompleted: (payload: {
-    accountNumber: string;
-    approvedCourses: SyncCoursePayload[];
-    inProgressCourses: SyncCoursePayload[];
-    detectedCareer?: string;
-    carnetImageUrl?: string;
-    art140Hours?: Art140Areas | null;
-    syncedAt: string;
-  }) => Promise<void>;
+  onSyncCompleted: (payload: UnifiedSyncCompletedPayload) => Promise<void>;
   onUnlinked: () => Promise<void>;
   onSaveQrProfileUrl?: (url: string) => Promise<void>;
   onSyncQrCourses?: (
@@ -60,13 +74,17 @@ interface UnahLinkModalProps {
     detectedCareer?: string
   ) => Promise<void>;
   onQrProfileDataDetected?: (info: QrProfileExtractedInfo) => Promise<void>;
-  onSwitchFirestoreAccount?: () => Promise<void> | void;
+  onSwitchAccount?: () => Promise<void> | void;
 }
 
 interface LinkStatusResponse {
   linked: boolean;
+  hasAccountNumber?: boolean;
+  hasRegistroPassword?: boolean;
   unahUserMasked?: string;
   accountNumber?: string;
+  institutionalEmail?: string;
+  qrProfileUrl?: string;
   linkedAt?: string;
   lastSyncAt?: string;
 }
@@ -76,34 +94,47 @@ interface SyncApiResponse {
   linked: boolean;
   unahUserMasked?: string;
   accountNumber: string;
+  institutionalEmail?: string;
+  studentName?: string;
   syncedAt: string;
   registroSync?: { status: string; message: string };
   campusSync?: { status: string; message: string };
+  voaeSync?: { status: string; message: string };
+  qrSync?: { status: string; message: string; url?: string };
   approvedCourses: SyncCoursePayload[];
   inProgressCourses: SyncCoursePayload[];
   detectedCareer?: string;
+  detectedFaculty?: string;
   carnetImageUrl?: string;
+  qrProfileUrl?: string;
   art140Hours?: Art140Areas | null;
+  voaeLinked?: boolean;
+  voaeActivities?: VoaeActivitySummary[];
   error?: string;
 }
 
 export function UnahLinkModal({
   isOpen,
-  initialTab = 'qr',
+  initialTab = 'credentials',
   profile,
   courses,
+  accountEmailLabel,
+  getAuthHeaders,
   onClose,
   onSyncCompleted,
   onUnlinked,
   onSaveQrProfileUrl,
   onSyncQrCourses,
   onQrProfileDataDetected,
-  onSwitchFirestoreAccount,
+  onSwitchAccount,
 }: UnahLinkModalProps) {
   const [activeAccessTab, setActiveAccessTab] = useState<'qr' | 'credentials'>(initialTab);
-  const [unahUser, setUnahUser] = useState('');
   const [accountNumber, setAccountNumber] = useState(profile?.studentAccountNumber || '');
-  const [unahPassword, setUnahPassword] = useState('');
+  const [registroPassword, setRegistroPassword] = useState('');
+  const [unahUser, setUnahUser] = useState(profile?.institutionalEmail || '');
+  const [separateCampusPass, setSeparateCampusPass] = useState(false);
+  const [campusPassword, setCampusPassword] = useState('');
+  const [editingCredentials, setEditingCredentials] = useState(false);
   const [linkStatus, setLinkStatus] = useState<LinkStatusResponse | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -113,6 +144,13 @@ export function UnahLinkModal({
   const [accountConflict, setAccountConflict] = useState(false);
   const [syncResult, setSyncResult] = useState<SyncApiResponse | null>(null);
 
+  const resolveHeaders = async (): Promise<Record<string, string>> => {
+    if (getAuthHeaders) {
+      return getAuthHeaders();
+    }
+    return {};
+  };
+
   useEffect(() => {
     setActiveAccessTab(initialTab);
   }, [initialTab]);
@@ -121,19 +159,34 @@ export function UnahLinkModal({
     if (!isOpen) return;
     setError(null);
     setSyncResult(null);
+    setEditingCredentials(false);
+    if (profile?.studentAccountNumber && !accountNumber) {
+      setAccountNumber(profile.studentAccountNumber);
+    }
+    if (profile?.institutionalEmail && !unahUser) {
+      setUnahUser(profile.institutionalEmail);
+    }
 
     const loadStatus = async () => {
-      const currentUser = auth.currentUser;
-      if (!currentUser) return;
       setCheckingStatus(true);
       try {
-        const token = await currentUser.getIdToken();
+        const headers = await resolveHeaders();
         const resp = await fetch('/api/unah/link-status', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
+          credentials: 'same-origin',
         });
         if (resp.ok) {
           const data = (await resp.json()) as LinkStatusResponse;
           setLinkStatus(data);
+          if (data.accountNumber) {
+            setAccountNumber((prev) => prev || data.accountNumber || '');
+          }
+          if (data.institutionalEmail) {
+            setUnahUser((prev) => prev || data.institutionalEmail || '');
+          }
+          if (!data.linked || !data.hasAccountNumber) {
+            setEditingCredentials(true);
+          }
         }
       } catch {
         // Ignore transient status fetch failure
@@ -143,25 +196,28 @@ export function UnahLinkModal({
     };
 
     void loadStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const isLinked = Boolean(linkStatus?.linked ?? profile?.unahLinked);
+  const hasSavedAccount = Boolean(
+    (linkStatus?.accountNumber || profile?.studentAccountNumber || '').replace(/\D/g, '').length >= 8
+  );
+  const isLinked = Boolean((linkStatus?.linked ?? profile?.unahLinked) && hasSavedAccount);
+  const showCredentialsForm = !isLinked || editingCredentials || !profile?.registroLinked;
+  const displayEmail = accountEmailLabel || profile?.institutionalEmail || '';
 
   const handleLinkSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setAccountConflict(false);
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      setError('Debes iniciar sesión primero.');
-      return;
-    }
+
+    const headers = await resolveHeaders();
 
     const cleanAcct = accountNumber.replace(/\D/g, '').trim();
     if (!/^\d{8,15}$/.test(cleanAcct)) {
-      setError('Ingresa un número de cuenta UNAH válido (entre 8 y 15 dígitos).');
+      setError('Ingresa un número de cuenta UNAH válido (11 dígitos, ej. 20211001234).');
       return;
     }
 
@@ -169,63 +225,93 @@ export function UnahLinkModal({
     if (boundAcct && boundAcct !== cleanAcct) {
       setAccountConflict(true);
       setError(
-        `Esta cuenta de Firestore (${currentUser.email || 'actual'}) ya está asignada a la cuenta universitaria ${boundAcct}. Cada cuenta universitaria debe crear su propia cuenta de Firestore con correo electrónico o Gmail.`
+        `Esta cuenta (${displayEmail || 'actual'}) ya está asignada a la cuenta universitaria ${boundAcct}. Cada cuenta universitaria debe usar su propia sesión.`
       );
       return;
     }
 
-    if (unahUser.trim().length < 3 || unahPassword.length < 4) {
-      setError('Ingresa tu usuario institucional y tu contraseña de Campus/Registro UNAH.');
+    if (registroPassword.length < 4) {
+      setError('Ingresa tu contraseña UNAH (Registro y Campus Virtual).');
+      return;
+    }
+
+    if (separateCampusPass && campusPassword.length < 4) {
+      setError('Ingresa tu contraseña de Campus Virtual.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const token = await currentUser.getIdToken();
       const resp = await fetch('/api/unah/link', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...headers,
         },
         body: JSON.stringify({
-          unahUser: unahUser.trim(),
-          unahPassword,
+          unahUser: unahUser.trim() || cleanAcct,
+          unahPassword: separateCampusPass ? campusPassword : registroPassword,
+          registroPassword,
           accountNumber: cleanAcct,
+          qrProfileUrl: profile?.qrProfileUrl || '',
           existingCourses: courses.map((c) => ({ code: c.code, name: c.name })),
         }),
       });
       const data = (await resp.json()) as SyncApiResponse & {
-        requiresSeparateFirestoreAccount?: boolean;
+        requiresAccountSwitch?: boolean;
+        registroRejectedPassword?: boolean;
       };
       if (!resp.ok) {
-        if (resp.status === 409 || data.requiresSeparateFirestoreAccount) {
+        if (resp.status === 409 || data.requiresAccountSwitch) {
           setAccountConflict(true);
         }
-        throw new Error(data.error || 'No se pudo vincular tu cuenta UNAH.');
+        if (data.registroRejectedPassword) {
+          setSeparateCampusPass(true);
+        }
+        throw new Error(data.error || 'No se pudo vincular tu cuenta con Registro UNAH.');
       }
 
       await onSyncCompleted({
         accountNumber: data.accountNumber,
+        institutionalEmail: data.institutionalEmail,
+        studentName: data.studentName,
         approvedCourses: data.approvedCourses || [],
         inProgressCourses: data.inProgressCourses || [],
         detectedCareer: data.detectedCareer,
+        detectedFaculty: data.detectedFaculty,
         carnetImageUrl: data.carnetImageUrl,
+        qrProfileUrl: data.qrProfileUrl,
         art140Hours: data.art140Hours ?? null,
+        voaeActivities: data.voaeActivities,
+        voaeLinked: data.voaeLinked,
+        registroSync: data.registroSync,
+        campusSync: data.campusSync,
+        voaeSync: data.voaeSync,
+        qrSync: data.qrSync,
         syncedAt: data.syncedAt,
       });
 
       setSyncResult(data);
       setLinkStatus({
         linked: true,
+        hasAccountNumber: true,
+        hasRegistroPassword: true,
         unahUserMasked: data.unahUserMasked,
         accountNumber: data.accountNumber,
+        institutionalEmail: data.institutionalEmail,
+        qrProfileUrl: data.qrProfileUrl,
         lastSyncAt: data.syncedAt,
       });
-      setUnahPassword('');
+      setEditingCredentials(false);
+      setRegistroPassword('');
+      setCampusPassword('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error al vincular cuenta UNAH.';
-      if (msg.toLowerCase().includes('otra cuenta de firestore') || msg.toLowerCase().includes('propia cuenta de firestore')) {
+      if (
+        msg.toLowerCase().includes('otra cuenta interna') ||
+        msg.toLowerCase().includes('propia sesión')
+      ) {
         setAccountConflict(true);
       }
       setError(msg);
@@ -235,19 +321,19 @@ export function UnahLinkModal({
   };
 
   const handleManualSync = async () => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) return;
     setSyncing(true);
     setError(null);
     try {
-      const token = await currentUser.getIdToken();
-      const resp = await fetch('/api/unah/sync', {
+      const headers = await resolveHeaders();
+      const resp = await fetch('/api/unah/sync-all', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...headers,
         },
         body: JSON.stringify({
+          qrProfileUrl: profile?.qrProfileUrl || linkStatus?.qrProfileUrl || '',
           existingCourses: courses.map((c) => ({ code: c.code, name: c.name })),
         }),
       });
@@ -255,6 +341,7 @@ export function UnahLinkModal({
       if (!resp.ok) {
         if ((data as { requiresLink?: boolean }).requiresLink) {
           setLinkStatus({ linked: false });
+          setEditingCredentials(true);
         }
         throw new Error(data.error || 'No se pudo sincronizar con UNAH.');
       }
@@ -262,11 +349,21 @@ export function UnahLinkModal({
       setSyncResult(data);
       await onSyncCompleted({
         accountNumber: data.accountNumber,
+        institutionalEmail: data.institutionalEmail,
+        studentName: data.studentName,
         approvedCourses: data.approvedCourses || [],
         inProgressCourses: data.inProgressCourses || [],
         detectedCareer: data.detectedCareer,
+        detectedFaculty: data.detectedFaculty,
         carnetImageUrl: data.carnetImageUrl,
+        qrProfileUrl: data.qrProfileUrl,
         art140Hours: data.art140Hours ?? null,
+        voaeActivities: data.voaeActivities,
+        voaeLinked: data.voaeLinked,
+        registroSync: data.registroSync,
+        campusSync: data.campusSync,
+        voaeSync: data.voaeSync,
+        qrSync: data.qrSync,
         syncedAt: data.syncedAt,
       });
     } catch (err) {
@@ -277,21 +374,21 @@ export function UnahLinkModal({
   };
 
   const handleUnlink = async () => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) return;
     setUnlinking(true);
     setError(null);
     try {
-      const token = await currentUser.getIdToken();
+      const headers = await resolveHeaders();
       const resp = await fetch('/api/unah/unlink', {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'same-origin',
+        headers,
       });
       if (!resp.ok) {
         throw new Error('No se pudo desvincular la cuenta UNAH.');
       }
       setLinkStatus({ linked: false });
       setSyncResult(null);
+      setEditingCredentials(true);
       await onUnlinked();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al desvincular.');
@@ -313,10 +410,10 @@ export function UnahLinkModal({
             <Link2 className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             <div>
               <h2 id="unah-link-title" className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Acceso a Registro UNAH y Campus Virtual
+                Sincronización UNAH · Registro, Campus, Art. 140 y QR
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Código QR (Credencial, Cuenta, Carrera, Forma 03) o Vinculación de Cuenta
+                Extrae y concentra automáticamente tu historial de Registro, Art. 140 VOAE y Campus Virtual
               </p>
             </div>
           </div>
@@ -334,6 +431,18 @@ export function UnahLinkModal({
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
             <button
               type="button"
+              onClick={() => setActiveAccessTab('credentials')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors ${
+                activeAccessTab === 'credentials'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Registro y Credenciales UNAH
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveAccessTab('qr')}
               className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors ${
                 activeAccessTab === 'qr'
@@ -344,39 +453,30 @@ export function UnahLinkModal({
               <QrCode className="w-3.5 h-3.5" />
               Acceso por Código QR
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveAccessTab('credentials')}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors ${
-                activeAccessTab === 'credentials'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              Usuario y Contraseña UNAH
-            </button>
           </div>
         </div>
 
         <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
-          {auth.currentUser?.email && (
+          {(displayEmail || profile?.studentAccountNumber) && (
             <div className="px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="min-w-0 text-slate-600 dark:text-slate-300 truncate">
-                Cuenta Firestore: <strong className="text-slate-900 dark:text-slate-100">{auth.currentUser.email}</strong>
-                {profile?.studentAccountNumber ? (
+                Sesión:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {displayEmail || `Cuenta UNAH ${profile?.studentAccountNumber}`}
+                </strong>
+                {displayEmail && profile?.studentAccountNumber ? (
                   <span className="ml-2 font-mono text-sky-700 dark:text-sky-400">
                     · UNAH {profile.studentAccountNumber}
                   </span>
                 ) : null}
               </div>
-              {onSwitchFirestoreAccount && (
+              {onSwitchAccount && (
                 <button
                   type="button"
-                  onClick={() => void onSwitchFirestoreAccount()}
+                  onClick={() => void onSwitchAccount()}
                   className="font-semibold text-sky-700 dark:text-sky-400 hover:underline shrink-0"
                 >
-                  Cambiar / crear otra cuenta
+                  Cambiar cuenta
                 </button>
               )}
             </div>
@@ -387,7 +487,7 @@ export function UnahLinkModal({
               <div className="p-3.5 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 text-xs text-slate-700 dark:text-slate-300 leading-relaxed flex gap-2.5">
                 <QrCode className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                 <span>
-                  Escanea o sube el código QR de tu <strong>Carnet Estudiantil</strong> o <strong>Forma 03</strong> de Registro UNAH para completar automáticamente tu fotografía de credencial, nombre, número de cuenta, carrera y clases matriculadas en esta cuenta Firestore.
+                  Escanea o sube el código QR de tu <strong>Carnet Estudiantil</strong> o <strong>Forma 03</strong> de Registro UNAH para extraer automáticamente tu fotografía de credencial, nombre, número de cuenta, carrera y clases matriculadas, dejándolo listo para actualizaciones automáticas.
                 </span>
               </div>
 
@@ -396,12 +496,24 @@ export function UnahLinkModal({
                   compact
                   qrProfileUrl={profile?.qrProfileUrl}
                   boundAccountNumber={profile?.studentAccountNumber}
+                  currentCarnetImageUrl={profile?.carnetImageUrl}
+                  studentName={profile?.displayName}
+                  careerName={profile?.careerName}
+                  facultyName={profile?.facultyName}
                   existingCourses={courses}
                   currentPeriodLabel="2026 - III PAC"
+                  getAuthHeaders={resolveHeaders}
                   onSaveQrProfileUrl={onSaveQrProfileUrl}
                   onSyncQrCourses={onSyncQrCourses}
+                  onCarnetDetected={
+                    onQrProfileDataDetected
+                      ? async (carnetImageUrl) => {
+                          await onQrProfileDataDetected({ carnetImageUrl });
+                        }
+                      : undefined
+                  }
                   onQrProfileDataDetected={onQrProfileDataDetected}
-                  onSwitchFirestoreAccount={onSwitchFirestoreAccount}
+                  onSwitchAccount={onSwitchAccount}
                 />
               ) : null}
 
@@ -411,7 +523,7 @@ export function UnahLinkModal({
                   onClick={() => setActiveAccessTab('credentials')}
                   className="text-xs font-semibold text-sky-700 dark:text-sky-400 hover:underline"
                 >
-                  ¿Tu QR pide inicio de sesión? Vincular Usuario y Contraseña
+                  Ir a Registro y Credenciales UNAH
                 </button>
                 <button
                   type="button"
@@ -427,56 +539,57 @@ export function UnahLinkModal({
               <Loader2 className="w-4 h-4 animate-spin" />
               Verificando vinculación segura...
             </div>
-          ) : isLinked ? (
+          ) : !showCredentialsForm ? (
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
                     <ShieldCheck className="w-4 h-4" />
-                    Cuenta UNAH Vinculada Permanentemente
+                    Cuenta UNAH Vinculada y Auto-Sincronizable
                   </span>
                   <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
-                    Cuenta {linkStatus?.accountNumber || profile?.studentAccountNumber || 'UNAH'}
+                    {linkStatus?.accountNumber || profile?.studentAccountNumber
+                      ? `Cuenta ${linkStatus?.accountNumber || profile?.studentAccountNumber}`
+                      : 'UNAH'}
                   </span>
                 </div>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
-                  No necesitas volver a ingresar usuario, contraseña ni número de cuenta. Cada sincronización consulta automáticamente tus notas aprobadas, carnet universitario y puntajes actuales del Campus Virtual (incluyendo consultas protegidas por QR).
+                  Registro UNAH, Campus Virtual, Artículo 140 VOAE y Código QR se sincronizan automáticamente. Puedes forzar una sincronización o actualizar tus credenciales en cualquier momento.
                 </p>
                 {linkStatus?.unahUserMasked && (
                   <p className="text-[11px] font-mono text-emerald-700/80 dark:text-emerald-400/80">
-                    Usuario guardado cifrado: {linkStatus.unahUserMasked}
+                    Credencial cifrada: {linkStatus.unahUserMasked}
                   </p>
                 )}
               </div>
 
               {syncResult && (
                 <div className="space-y-2 text-xs border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 bg-slate-50 dark:bg-slate-800/50">
-                  {syncResult.registroSync && (
-                    <div className="flex items-start gap-2">
-                      {syncResult.registroSync.status === 'synced' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      ) : (
-                        <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                      )}
-                      <div>
-                        <p className="font-semibold text-slate-800 dark:text-slate-200">Registro UNAH</p>
-                        <p className="text-slate-600 dark:text-slate-400">{syncResult.registroSync.message}</p>
+                  {[
+                    { key: 'registro', label: 'Registro UNAH', item: syncResult.registroSync },
+                    { key: 'campus', label: 'Campus Virtual UNAH', item: syncResult.campusSync },
+                    { key: 'voae', label: 'Artículo 140 VOAE', item: syncResult.voaeSync },
+                    { key: 'qr', label: 'Código QR UNAH', item: syncResult.qrSync },
+                  ]
+                    .filter((row) => Boolean(row.item))
+                    .map((row, idx) => (
+                      <div
+                        key={row.key}
+                        className={`flex items-start gap-2 ${
+                          idx > 0 ? 'pt-2 border-t border-slate-200 dark:border-slate-700' : ''
+                        }`}
+                      >
+                        {row.item?.status === 'synced' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        ) : (
+                          <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        )}
+                        <div>
+                          <p className="font-semibold text-slate-800 dark:text-slate-200">{row.label}</p>
+                          <p className="text-slate-600 dark:text-slate-400">{row.item?.message}</p>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                  {syncResult.campusSync && (
-                    <div className="flex items-start gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-                      {syncResult.campusSync.status === 'synced' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      ) : (
-                        <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                      )}
-                      <div>
-                        <p className="font-semibold text-slate-800 dark:text-slate-200">Campus Virtual UNAH</p>
-                        <p className="text-slate-600 dark:text-slate-400">{syncResult.campusSync.message}</p>
-                      </div>
-                    </div>
-                  )}
+                    ))}
                 </div>
               )}
 
@@ -487,15 +600,25 @@ export function UnahLinkModal({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={unlinking || syncing}
-                  onClick={handleUnlink}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
-                >
-                  {unlinking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unlink2 className="w-3.5 h-3.5" />}
-                  Desvincular cuenta
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={unlinking || syncing}
+                    onClick={handleUnlink}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                  >
+                    {unlinking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unlink2 className="w-3.5 h-3.5" />}
+                    Desvincular
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingCredentials(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Editar claves
+                  </button>
+                </div>
 
                 <button
                   type="button"
@@ -504,22 +627,31 @@ export function UnahLinkModal({
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
                 >
                   {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  Sincronizar Notas Ahora
+                  Sincronizar Todo Ahora
                 </button>
               </div>
             </div>
           ) : (
             <form onSubmit={handleLinkSubmit} className="space-y-4">
-              <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed flex gap-2.5">
-                <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                <span>
-                  Ingresa tus credenciales UNAH <strong>una sola vez</strong>. Se cifran en el servidor para mantener sincronizadas tus notas aprobadas de Registro, tu foto de carnet y tus puntajes del Campus Virtual.
-                </span>
-              </div>
+              {isLinked && !profile?.registroLinked ? (
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 leading-relaxed flex gap-2.5">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Completa tu vinculación directa con <strong>Registro UNAH</strong> y <strong>Campus Virtual</strong> ingresando tu número de cuenta (11 dígitos) y tu contraseña para extraer clases aprobadas, clases en curso y horas del Art. 140.
+                  </span>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed flex gap-2.5">
+                  <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                  <span>
+                    Conecta <strong>Registro UNAH</strong>, <strong>Campus Virtual</strong> y <strong>Artículo 140 VOAE</strong> usando únicamente tu número de cuenta (11 dígitos) y tu contraseña para mantener actualizadas tus clases aprobadas, en curso y horas realizadas.
+                  </span>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Número de Cuenta UNAH
+                  Número de Cuenta UNAH (11 dígitos)
                 </label>
                 <input
                   type="text"
@@ -534,13 +666,13 @@ export function UnahLinkModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Usuario Institucional / Campus Virtual UNAH
+                  Contraseña UNAH (Registro, Campus Virtual y Art. 140)
                 </label>
                 <input
-                  type="text"
-                  value={unahUser}
-                  onChange={(e) => setUnahUser(e.target.value)}
-                  placeholder="Ej. maria.lopez@unah.hn o tu número de cuenta"
+                  type="password"
+                  value={registroPassword}
+                  onChange={(e) => setRegistroPassword(e.target.value)}
+                  placeholder="Tu contraseña oficial UNAH"
                   required
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
                 />
@@ -548,49 +680,87 @@ export function UnahLinkModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Contraseña oficial UNAH
+                  Correo Institucional UNAH <span className="font-normal text-slate-400">(opcional · solo si Campus Virtual usa correo)</span>
                 </label>
                 <input
-                  type="password"
-                  value={unahPassword}
-                  onChange={(e) => setUnahPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  required
+                  type="text"
+                  value={unahUser}
+                  onChange={(e) => setUnahUser(e.target.value)}
+                  placeholder="Opcional: nombre.apellido@unah.hn"
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
                 />
               </div>
 
+              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 select-none cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={separateCampusPass}
+                  onChange={(e) => setSeparateCampusPass(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+                />
+                <span>Mi contraseña de Campus Virtual es distinta a la de Registro UNAH</span>
+              </label>
+
+              {separateCampusPass && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Contraseña de Campus Virtual
+                  </label>
+                  <input
+                    type="password"
+                    value={campusPassword}
+                    onChange={(e) => setCampusPassword(e.target.value)}
+                    placeholder="Contraseña de Campus Virtual"
+                    required
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+                  />
+                </div>
+              )}
+
               {error && (
                 <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-3 py-2.5 space-y-2">
                   <p>{error}</p>
-                  {accountConflict && onSwitchFirestoreAccount && (
+                  {accountConflict && onSwitchAccount && (
                     <button
                       type="button"
-                      onClick={() => void onSwitchFirestoreAccount()}
+                      onClick={() => void onSwitchAccount()}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-600 rounded-md transition-colors"
                     >
-                      Cerrar sesión para crear cuenta Firestore con correo o Gmail
+                      Cambiar a la otra cuenta
                     </button>
                   )}
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
-                >
-                  {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
-                  Vincular y Sincronizar
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div>
+                  {isLinked && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingCredentials(false)}
+                      className="px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+                    >
+                      Volver al resumen
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
+                  >
+                    {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+                    Vincular Portales y Sincronizar
+                  </button>
+                </div>
               </div>
             </form>
           )}

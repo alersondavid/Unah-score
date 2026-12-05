@@ -72,6 +72,7 @@ export function PensumUploadModal({
   const [manualFacultyPicked, setManualFacultyPicked] = useState(false);
   const [matchingFaculty, setMatchingFaculty] = useState(false);
   const [showFacultySearchInPreview, setShowFacultySearchInPreview] = useState(false);
+  const [templateFacultyFilter, setTemplateFacultyFilter] = useState<string>('all');
 
   useEffect(() => {
     if (isOpen) {
@@ -248,7 +249,7 @@ export function PensumUploadModal({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al guardar el pensum en la nube.');
+      setError(err instanceof Error ? err.message : 'Error al guardar el pensum en el almacenamiento interno.');
     } finally {
       setSaving(false);
     }
@@ -343,7 +344,7 @@ export function PensumUploadModal({
                         : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Plantillas UNAH
+                    Planes por Facultad
                   </button>
                   <button
                     type="button"
@@ -392,31 +393,70 @@ export function PensumUploadModal({
                   onActionAfterSelect={() => setMode(lastPensumMode)}
                 />
               ) : mode === 'template' ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {SAMPLE_PENSUMS.map((tpl) => (
-                    <div
-                      key={tpl.id}
-                      className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-slate-300 dark:hover:border-slate-700"
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Cada facultad incluye su plan de estudio incorporado para vincular tus clases automáticamente.
+                    </p>
+                    <select
+                      value={templateFacultyFilter}
+                      onChange={(e) => setTemplateFacultyFilter(e.target.value)}
+                      aria-label="Filtrar planes por facultad"
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                     >
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          <BookMarked className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
-                          <span>{tpl.faculty}</span>
+                      <option value="all">Todas las facultades ({SAMPLE_PENSUMS.length} planes)</option>
+                      {Array.from(
+                        new Map(SAMPLE_PENSUMS.map((p) => [p.facultyId, p.faculty])).entries()
+                      ).map(([fid, fname]) => (
+                        <option key={fid} value={fid}>
+                          {fname}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[48vh] overflow-y-auto pr-1">
+                    {SAMPLE_PENSUMS.filter(
+                      (tpl) => templateFacultyFilter === 'all' || tpl.facultyId === templateFacultyFilter
+                    ).map((tpl) => {
+                      const visual = resolveCareerVisualIdentity(tpl.careerName, tpl.faculty);
+                      return (
+                        <div
+                          key={tpl.id}
+                          className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3.5 hover:border-slate-300 dark:hover:border-slate-700"
+                        >
+                          <div className="flex items-start gap-3">
+                            <FacultyEmblem
+                              imageUrl={visual.logoUrl}
+                              facultyName={tpl.faculty}
+                              careerName={tpl.careerName}
+                              sizeClass="w-11 h-11 rounded-lg"
+                              iconClass="w-5 h-5"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                <BookMarked className="w-3 h-3 shrink-0 text-slate-600 dark:text-slate-300" />
+                                <span className="truncate">{tpl.faculty}</span>
+                              </div>
+                              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                                {tpl.careerName}
+                              </h3>
+                              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                                {tpl.courses.length} unidades curriculares · {tpl.totalUv} UV
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectTemplate(tpl.id)}
+                            className="w-full py-2 px-4 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors"
+                          >
+                            Revisar y Vincular Plan
+                          </button>
                         </div>
-                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{tpl.careerName}</h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                          {tpl.courses.length} unidades (clases, talleres y prácticas) · {tpl.totalUv} UV
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTemplate(tpl.id)}
-                        className="w-full py-2 px-4 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors"
-                      >
-                        Revisar y Cargar Plantilla
-                      </button>
-                    </div>
-                  ))}
+                      );
+                    })}
+                  </div>
                 </div>
               ) : (
                 <form onSubmit={handleAnalyze} className="space-y-4">
