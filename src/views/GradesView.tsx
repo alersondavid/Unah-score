@@ -23,6 +23,7 @@ import {
 
 interface GradesViewProps {
   profile: UserProfile | null;
+  fallbackDisplayName?: string;
   courses: CourseRecord[];
   onOpenGradeModal: (course: CourseRecord) => void;
   onOpenCourseForm: (course: CourseRecord | null) => void;
@@ -41,6 +42,7 @@ type SortMode = 'block' | 'grade_desc' | 'period' | 'code';
 
 export function GradesView({
   profile,
+  fallbackDisplayName,
   courses,
   onOpenGradeModal,
   onOpenCourseForm,
@@ -267,6 +269,7 @@ export function GradesView({
       {viewFilter === 'transcript' ? (
         <ApprovedTranscriptList
           profile={profile}
+          fallbackDisplayName={fallbackDisplayName}
           courses={courses}
           onOpenGradeModal={onOpenGradeModal}
           onOpenCampusImport={onOpenCampusImport}

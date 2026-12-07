@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import { Download, Eye, FileDown, Loader2, RefreshCw } from 'lucide-react';
+import { resolveStudentDisplayName } from '../services/internalStorageService';
 import {
   getCourseTypeLabel,
   type CourseRecord,
@@ -10,6 +11,7 @@ import { FacultyEmblem } from './FacultyEmblem';
 
 interface ApprovedTranscriptListProps {
   profile: UserProfile | null;
+  fallbackDisplayName?: string;
   courses: CourseRecord[];
   onOpenGradeModal: (course: CourseRecord) => void;
   onOpenCampusImport: () => void;
@@ -31,6 +33,7 @@ function parseUnahPeriodSortKey(label: string): number {
 
 export function ApprovedTranscriptList({
   profile,
+  fallbackDisplayName,
   courses,
   onOpenGradeModal,
   onOpenCampusImport,
@@ -39,6 +42,15 @@ export function ApprovedTranscriptList({
   const [groupByPeriod, setGroupByPeriod] = useState(true);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
   const [exportingPdf, setExportingPdf] = useState(false);
+
+  const resolvedStudentName = useMemo(
+    () =>
+      resolveStudentDisplayName(
+        [profile?.displayName, fallbackDisplayName],
+        profile?.institutionalEmail
+      ),
+    [profile?.displayName, fallbackDisplayName, profile?.institutionalEmail]
+  );
 
   const approvedCourses = useMemo(
     () =>
@@ -145,45 +157,61 @@ export function ApprovedTranscriptList({
     URL.revokeObjectURL(url);
   };
 
+  const resolveProxiedImageUrl = (rawUrl: string): string => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('data:') || trimmed.startsWith('/')) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.toLowerCase().endsWith('.unah.edu.hn') || parsed.hostname.toLowerCase() === 'unah.edu.hn') {
+        return `/api/unah/faculty-logo-image?url=${encodeURIComponent(trimmed)}`;
+      }
+    } catch {
+      return trimmed;
+    }
+    return trimmed;
+  };
+
   const loadImageAsDataUrl = async (
     src?: string
   ): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG'; width: number; height: number } | null> => {
     const clean = (src || '').trim();
     if (!clean) return null;
-    if (clean.startsWith('data:image/')) {
-      const format = clean.startsWith('data:image/png') ? 'PNG' : 'JPEG';
-      return new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () =>
-          resolve({
-            dataUrl: clean,
-            format,
-            width: img.naturalWidth || 300,
-            height: img.naturalHeight || 360,
-          });
-        img.onerror = () => resolve(null);
-        img.src = clean;
-      });
-    }
+    const loadSrc = resolveProxiedImageUrl(clean);
+    const keepRawPng = clean.startsWith('data:image/png');
+    const keepRawJpeg = clean.startsWith('data:image/jpeg') || clean.startsWith('data:image/jpg');
+
     return new Promise((resolve) => {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (!loadSrc.startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => {
+        const natW = img.naturalWidth || 300;
+        const natH = img.naturalHeight || 360;
+        if (keepRawPng) {
+          return resolve({ dataUrl: clean, format: 'PNG', width: natW, height: natH });
+        }
+        if (keepRawJpeg) {
+          return resolve({ dataUrl: clean, format: 'JPEG', width: natW, height: natH });
+        }
         try {
           const canvas = document.createElement('canvas');
-          canvas.width = img.naturalWidth || 300;
-          canvas.height = img.naturalHeight || 360;
+          canvas.width = natW;
+          canvas.height = natH;
           const ctx = canvas.getContext('2d');
           if (!ctx) return resolve(null);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
           resolve({ dataUrl, format: 'JPEG', width: canvas.width, height: canvas.height });
         } catch {
           resolve(null);
         }
       };
       img.onerror = () => resolve(null);
-      img.src = clean;
+      img.src = loadSrc;
     });
   };
 
@@ -218,18 +246,19 @@ export function ApprovedTranscriptList({
       );
       doc.text('Universidad Nacional Autónoma de Honduras (UNAH)', margin, 27);
 
-      // Student identity box + Carnet image
+      // Student identity box + Carnet photo
       const cardTop = 41;
-      const cardHeight = 40;
+      const cardHeight = 44;
       doc.setDrawColor(203, 213, 225);
       doc.setFillColor(248, 250, 252);
       doc.roundedRect(margin, cardTop, pageWidth - margin * 2, cardHeight, 2.5, 2.5, 'FD');
 
       const carnetLoaded = await loadImageAsDataUrl(profile?.carnetImageUrl);
-      const photoBoxW = 28;
+
+      const photoBoxW = 26;
       const photoBoxH = 34;
       const photoX = pageWidth - margin - photoBoxW - 3;
-      const photoY = cardTop + 3;
+      const photoY = cardTop + 3.5;
 
       if (carnetLoaded) {
         try {
@@ -242,58 +271,80 @@ export function ApprovedTranscriptList({
           doc.roundedRect(photoX, photoY, photoBoxW, photoBoxH, 1.5, 1.5, 'FD');
           doc.addImage(carnetLoaded.dataUrl, carnetLoaded.format, dx, dy, drawW, drawH);
         } catch {
-          // Fallback badge if image encoding fails
+          doc.setFillColor(255, 255, 255);
+          doc.roundedRect(photoX, photoY, photoBoxW, photoBoxH, 1.5, 1.5, 'FD');
+          doc.setTextColor(148, 163, 184);
+          doc.setFontSize(6.5);
+          doc.text('FOTO', photoX + photoBoxW / 2, photoY + 16, { align: 'center' });
+          doc.text('ESTUDIANTE', photoX + photoBoxW / 2, photoY + 20.5, { align: 'center' });
         }
       } else {
         doc.setFillColor(255, 255, 255);
         doc.roundedRect(photoX, photoY, photoBoxW, photoBoxH, 1.5, 1.5, 'FD');
         doc.setTextColor(148, 163, 184);
-        doc.setFontSize(7);
-        doc.text('CREDENCIAL', photoX + photoBoxW / 2, photoY + 16, { align: 'center' });
-        doc.text('UNAH', photoX + photoBoxW / 2, photoY + 21, { align: 'center' });
+        doc.setFontSize(6.5);
+        doc.text('SIN FOTO', photoX + photoBoxW / 2, photoY + 16, { align: 'center' });
+        doc.text('CARNET', photoX + photoBoxW / 2, photoY + 20.5, { align: 'center' });
       }
+      doc.setTextColor(100, 116, 139);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.2);
+      doc.text('Fotografía', photoX + photoBoxW / 2, photoY + photoBoxH + 3.2, { align: 'center' });
 
-      const infoMaxW = pageWidth - margin * 2 - photoBoxW - 12;
-      doc.setTextColor(15, 23, 42);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
-      doc.text(profile?.displayName || 'Estudiante UNAH', margin + 4, cardTop + 9, {
-        maxWidth: infoMaxW,
-      });
+      const infoX = margin + 4;
+      const infoMaxW = photoX - infoX - 6;
+      let cursorY = cardTop + 8.5;
 
+      // 1. Career name first, followed immediately by Student full name
+      const careerLabel = `Carrera: ${profile?.careerName || 'Carrera UNAH'}`;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
       doc.setTextColor(15, 39, 68);
-      doc.text(
-        `Número de Cuenta: ${profile?.studentAccountNumber || 'No registrado'}`,
-        margin + 4,
-        cardTop + 16.5
-      );
+      const careerLines = (doc.splitTextToSize(careerLabel, infoMaxW) as string[]).slice(0, 2);
+      doc.text(careerLines, infoX, cursorY);
+      cursorY += careerLines.length * 4.4 + 1.2;
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.setTextColor(51, 65, 85);
-      doc.text(
-        `Carrera: ${profile?.careerName || 'Carrera UNAH'}`,
-        margin + 4,
-        cardTop + 23.5,
-        { maxWidth: infoMaxW }
-      );
-      if (profile?.facultyName) {
-        doc.text(`Facultad: ${profile.facultyName}`, margin + 4, cardTop + 29.5, {
-          maxWidth: infoMaxW,
-        });
-      }
       doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(15, 23, 42);
+      const studentLines = (
+        doc.splitTextToSize(`Estudiante: ${resolvedStudentName}`, infoMaxW) as string[]
+      ).slice(0, 2);
+      doc.text(studentLines, infoX, cursorY);
+      cursorY += studentLines.length * 4.8 + 1.2;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.2);
+      doc.setTextColor(15, 39, 68);
+      doc.text(
+        `Cuenta: ${profile?.studentAccountNumber || 'No registrada'}`,
+        infoX,
+        cursorY
+      );
+      cursorY += 5;
+
+      if (profile?.facultyName) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(51, 65, 85);
+        const facultyLines = (
+          doc.splitTextToSize(`Facultad: ${profile.facultyName}`, infoMaxW) as string[]
+        ).slice(0, 1);
+        doc.text(facultyLines, infoX, cursorY);
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
       doc.setTextColor(5, 150, 105);
       doc.text(
-        `Resumen: ${totals.count} clases aprobadas · ${totals.uv} UV · Índice Ponderado ${totals.average.toFixed(2)}%`,
-        margin + 4,
-        cardTop + 36
+        `Resumen: ${totals.count} clases aprobadas · ${totals.uv} UV · Índice ${totals.average.toFixed(2)}%`,
+        infoX,
+        cardTop + cardHeight - 3.5,
+        { maxWidth: infoMaxW }
       );
 
       // Table Header
-      let y = cardTop + cardHeight + 8;
+      let y = cardTop + cardHeight + 7;
       const drawTableHeader = (currY: number) => {
         doc.setFillColor(15, 39, 68);
         doc.rect(margin, currY, pageWidth - margin * 2, 7.5, 'F');
@@ -357,7 +408,7 @@ export function ApprovedTranscriptList({
         doc.setFontSize(7.5);
         doc.setTextColor(100, 116, 139);
         doc.text(
-          `UNAH Score · Cuenta ${profile?.studentAccountNumber || 'UNAH'} · Página ${i} de ${pageCount}`,
+          `UNAH Score · ${resolvedStudentName} · Cuenta ${profile?.studentAccountNumber || 'UNAH'} · Página ${i} de ${pageCount}`,
           pageWidth / 2,
           pageHeight - 8,
           { align: 'center' }
@@ -419,8 +470,11 @@ export function ApprovedTranscriptList({
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 Listado Oficial de Notas Aprobadas
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                {profile?.displayName || 'Estudiante UNAH'} · {profile?.careerName || 'Carrera UNAH'}
+              <p className="text-xs text-slate-700 dark:text-slate-200 font-medium mt-0.5 truncate">
+                {profile?.careerName || 'Carrera UNAH'} · {resolvedStudentName}
+              </p>
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
+                Cuenta: {profile?.studentAccountNumber || 'No registrada'}
                 {profile?.facultyName ? ` · ${profile.facultyName}` : ''}
               </p>
             </div>

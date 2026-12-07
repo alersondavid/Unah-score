@@ -25,7 +25,12 @@ export function CourseDifficultyView({
   onChangeDifficulty,
   onOpenUploadPensum,
 }: CourseDifficultyViewProps) {
-  const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
+  const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>(() => {
+    if (courses.some((c) => c.difficulty === 'facil')) return 'facil';
+    if (courses.some((c) => c.difficulty === 'media')) return 'media';
+    if (courses.some((c) => c.difficulty === 'dificil')) return 'dificil';
+    return 'facil';
+  });
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -89,7 +94,9 @@ export function CourseDifficultyView({
     const q = search.trim().toLowerCase();
     return courses
       .filter((c) => {
-        if (difficultyFilter !== 'all' && c.difficulty !== difficultyFilter) return false;
+        const normalizedDiff: DifficultyLevel =
+          c.difficulty === 'facil' || c.difficulty === 'dificil' ? c.difficulty : 'media';
+        if (difficultyFilter !== 'all' && normalizedDiff !== difficultyFilter) return false;
         const inProg = isCourseInProgress(c);
         if (statusFilter === 'approved' && !c.approved) return false;
         if (statusFilter === 'in_progress' && !inProg) return false;
@@ -142,6 +149,18 @@ export function CourseDifficultyView({
     );
   }
 
+  const activeMenuLabel =
+    difficultyFilter === 'facil'
+      ? 'Menú Complejidad Fácil'
+      : difficultyFilter === 'media'
+        ? 'Menú Complejidad Media'
+        : difficultyFilter === 'dificil'
+          ? 'Menú Complejidad Difícil'
+          : 'Todas las Complejidades';
+
+  const activeBucketCount =
+    difficultyFilter === 'all' ? summary.total : summary.groups[difficultyFilter].count;
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -152,10 +171,11 @@ export function CourseDifficultyView({
           </div>
           <div className="min-w-0">
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Dificultad de Clase · Control y Análisis
+              Dificultad de Clase · Menús por Complejidad
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-              {profile?.careerName || 'Carrera UNAH'} · Clasificación independiente exclusiva para control y análisis según la complejidad de cada asignatura (Fácil, Media y Difícil).
+              {profile?.careerName || 'Carrera UNAH'}
+              {profile?.displayName ? ` · ${profile.displayName}` : ''} · Selecciona el menú de complejidad (Fácil, Media o Difícil) para ver y gestionar exclusivamente las clases de ese bloque.
             </p>
           </div>
         </div>
@@ -171,13 +191,22 @@ export function CourseDifficultyView({
         </div>
       </section>
 
-      {/* Complexity Tier Summary Cards */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-5 space-y-2.5">
+      {/* Interactive Complexity Menu Selector Cards */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4" aria-label="Menús por nivel de complejidad">
+        <button
+          type="button"
+          onClick={() => setDifficultyFilter('facil')}
+          aria-pressed={difficultyFilter === 'facil'}
+          className={`text-left bg-white dark:bg-slate-900 rounded-xl p-5 space-y-2.5 transition-all cursor-pointer border ${
+            difficultyFilter === 'facil'
+              ? 'border-emerald-500 ring-2 ring-emerald-500/20 dark:border-emerald-400'
+              : 'border-emerald-200 dark:border-emerald-800/60 hover:border-emerald-400 dark:hover:border-emerald-600'
+          }`}
+        >
           <div className="flex items-center justify-between">
             <DifficultyText difficulty="facil" />
             <span className="font-mono text-xs tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
-              {summary.pct.facil.toFixed(0)}% del pensum
+              {summary.pct.facil.toFixed(0)}% · {difficultyFilter === 'facil' ? 'Abierto' : 'Abrir menú'}
             </span>
           </div>
           <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
@@ -193,13 +222,22 @@ export function CourseDifficultyView({
             <span>·</span>
             <span>{summary.groups.facil.pending} por cursar</span>
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 rounded-xl p-5 space-y-2.5">
+        <button
+          type="button"
+          onClick={() => setDifficultyFilter('media')}
+          aria-pressed={difficultyFilter === 'media'}
+          className={`text-left bg-white dark:bg-slate-900 rounded-xl p-5 space-y-2.5 transition-all cursor-pointer border ${
+            difficultyFilter === 'media'
+              ? 'border-amber-500 ring-2 ring-amber-500/20 dark:border-amber-400'
+              : 'border-amber-200 dark:border-amber-800/60 hover:border-amber-400 dark:hover:border-amber-600'
+          }`}
+        >
           <div className="flex items-center justify-between">
             <DifficultyText difficulty="media" />
             <span className="font-mono text-xs tabular-nums text-amber-700 dark:text-amber-400 font-semibold">
-              {summary.pct.media.toFixed(0)}% del pensum
+              {summary.pct.media.toFixed(0)}% · {difficultyFilter === 'media' ? 'Abierto' : 'Abrir menú'}
             </span>
           </div>
           <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
@@ -215,13 +253,22 @@ export function CourseDifficultyView({
             <span>·</span>
             <span>{summary.groups.media.pending} por cursar</span>
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/60 rounded-xl p-5 space-y-2.5">
+        <button
+          type="button"
+          onClick={() => setDifficultyFilter('dificil')}
+          aria-pressed={difficultyFilter === 'dificil'}
+          className={`text-left bg-white dark:bg-slate-900 rounded-xl p-5 space-y-2.5 transition-all cursor-pointer border ${
+            difficultyFilter === 'dificil'
+              ? 'border-rose-500 ring-2 ring-rose-500/20 dark:border-rose-400'
+              : 'border-rose-200 dark:border-rose-800/60 hover:border-rose-400 dark:hover:border-rose-600'
+          }`}
+        >
           <div className="flex items-center justify-between">
             <DifficultyText difficulty="dificil" />
             <span className="font-mono text-xs tabular-nums text-rose-700 dark:text-rose-400 font-semibold">
-              {summary.pct.dificil.toFixed(0)}% del pensum
+              {summary.pct.dificil.toFixed(0)}% · {difficultyFilter === 'dificil' ? 'Abierto' : 'Abrir menú'}
             </span>
           </div>
           <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
@@ -237,7 +284,7 @@ export function CourseDifficultyView({
             <span>·</span>
             <span>{summary.groups.dificil.pending} por cursar</span>
           </div>
-        </div>
+        </button>
       </section>
 
       {/* Stacked Distribution Bar */}
@@ -280,8 +327,47 @@ export function CourseDifficultyView({
         </div>
       </section>
 
-      {/* Filters & Analytical List */}
+      {/* Complexity Menu Tabs & Analytical List */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
+          <div
+            role="tablist"
+            aria-label="Menús de clases por complejidad"
+            className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
+          >
+            {(
+              [
+                { id: 'facil', label: `Complejidad Fácil (${summary.groups.facil.count})`, activeClass: 'bg-emerald-600 text-white' },
+                { id: 'media', label: `Complejidad Media (${summary.groups.media.count})`, activeClass: 'bg-amber-500 text-slate-950' },
+                { id: 'dificil', label: `Complejidad Difícil (${summary.groups.dificil.count})`, activeClass: 'bg-rose-600 text-white' },
+                { id: 'all', label: `Todas (${summary.total})`, activeClass: 'bg-slate-900 dark:bg-sky-600 text-white' },
+              ] as const
+            ).map((tab) => {
+              const active = difficultyFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setDifficultyFilter(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? tab.activeClass
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            {activeMenuLabel}
+          </p>
+        </div>
+
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -289,7 +375,7 @@ export function CourseDifficultyView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar clase por código, nombre o criterio..."
+              placeholder="Buscar clase en este menú por código o nombre..."
               className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-500"
             />
           </div>
@@ -297,20 +383,8 @@ export function CourseDifficultyView({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
               <Filter className="w-3.5 h-3.5" />
-              Filtros:
+              Estado:
             </span>
-            <select
-              value={difficultyFilter}
-              onChange={(e) => setDifficultyFilter(e.target.value as DifficultyFilter)}
-              aria-label="Filtrar por complejidad"
-              className="px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg"
-            >
-              <option value="all">Todas las complejidades</option>
-              <option value="facil">Solo Fácil</option>
-              <option value="media">Solo Media</option>
-              <option value="dificil">Solo Difícil</option>
-            </select>
-
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
@@ -326,12 +400,12 @@ export function CourseDifficultyView({
         </div>
 
         <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-          Mostrando <strong>{filteredCourses.length}</strong> de {courses.length} clases clasificadas para análisis
+          Mostrando <strong>{filteredCourses.length}</strong> de <strong>{activeBucketCount}</strong> clases en {activeMenuLabel}
         </div>
 
         {filteredCourses.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-            No se encontraron clases que coincidan con los filtros seleccionados.
+            No hay clases en este menú de complejidad que coincidan con el filtro aplicado.
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">

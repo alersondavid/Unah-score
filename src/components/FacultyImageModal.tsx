@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -102,6 +102,12 @@ export function FacultyImageModal({
   const [showPlanCoursesPreview, setShowPlanCoursesPreview] = useState<boolean>(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (profile?.carnetImageUrl) {
+      setCarnetImageUrl(profile.carnetImageUrl);
+    }
+  }, [profile?.carnetImageUrl]);
 
   const selectedFacultyId = useMemo(
     () => resolveFacultyIdFromHint(facultyName),
@@ -406,11 +412,11 @@ export function FacultyImageModal({
                 </p>
                 {previewImageUrl && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-                    {isAutoLogoActive
-                      ? `Logo automático de carrera${matchedCatalogCareer ? ` · Código ${matchedCatalogCareer.badgeCode}` : ''}`
+                    {isAutoLogoActive || (!hasCustomLogoOverride && matchedCatalogCareer)
+                      ? `Logo oficial de carrera UNAH${matchedCatalogCareer ? ` · Código ${matchedCatalogCareer.badgeCode}` : ''}`
                       : hasCustomLogoOverride
                         ? 'Logo personalizado'
-                        : 'Logo institucional de facultad'}
+                        : 'Logo oficial de facultad UNAH'}
                   </p>
                 )}
               </div>

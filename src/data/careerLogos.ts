@@ -8,57 +8,11 @@ export interface CareerVisualIdentity {
   defaultLogoUrl: string;
 }
 
-export type CareerSvgMotif =
-  | 'circuit'
-  | 'bridge'
-  | 'bolt'
-  | 'gear'
-  | 'flask-hex'
-  | 'process'
-  | 'bars'
-  | 'ledger'
-  | 'curve'
-  | 'target'
-  | 'grid-terminal'
-  | 'globe-trade'
-  | 'customs'
-  | 'vault'
-  | 'med-cross'
-  | 'heart-care'
-  | 'nutrition'
-  | 'waves'
-  | 'motion'
-  | 'radiation'
-  | 'scales'
-  | 'book-torch'
-  | 'book-compass'
-  | 'arch'
-  | 'languages'
-  | 'quill'
-  | 'music'
-  | 'sport'
-  | 'design'
-  | 'math'
-  | 'atom'
-  | 'dna'
-  | 'microscope'
-  | 'geology'
-  | 'psi'
-  | 'community'
-  | 'press'
-  | 'network'
-  | 'history'
-  | 'anthropology'
-  | 'pharmacy'
-  | 'tooth'
-  | 'satellite'
-  | 'planet'
-  | 'aero';
-
 export interface UnahFacultyCatalogMeta {
   id: string;
   name: string;
   shortName: string;
+  officialLogoUrl: string;
 }
 
 export interface UnahCareerItem {
@@ -68,163 +22,99 @@ export interface UnahCareerItem {
   name: string;
   badgeCode: string;
   accentColor: string;
-  secondaryColor: string;
-  motif: CareerSvgMotif;
   keywords: string[];
   planId?: string;
   logoUrl: string;
 }
 
 export const UNAH_FACULTY_OPTIONS: UnahFacultyCatalogMeta[] = [
-  { id: 'ingenieria', name: 'Facultad de Ingeniería', shortName: 'Ingeniería' },
+  {
+    id: 'ingenieria',
+    name: 'Facultad de Ingeniería',
+    shortName: 'Ingeniería',
+    officialLogoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/ingenieria.png',
+  },
   {
     id: 'economicas',
     name: 'Facultad de Ciencias Económicas, Administrativas y Contables',
     shortName: 'Ciencias Económicas',
+    officialLogoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/economicas.png',
   },
-  { id: 'medicas', name: 'Facultad de Ciencias Médicas', shortName: 'Ciencias Médicas' },
-  { id: 'juridicas', name: 'Facultad de Ciencias Jurídicas', shortName: 'Ciencias Jurídicas' },
-  { id: 'humanidades', name: 'Facultad de Humanidades y Artes', shortName: 'Humanidades y Artes' },
-  { id: 'ciencias', name: 'Facultad de Ciencias', shortName: 'Ciencias' },
-  { id: 'sociales', name: 'Facultad de Ciencias Sociales', shortName: 'Ciencias Sociales' },
-  { id: 'quimica', name: 'Facultad de Química y Farmacia', shortName: 'Química y Farmacia' },
-  { id: 'odontologia', name: 'Facultad de Odontología', shortName: 'Odontología' },
-  { id: 'espaciales', name: 'Facultad de Ciencias Espaciales', shortName: 'Ciencias Espaciales' },
+  {
+    id: 'medicas',
+    name: 'Facultad de Ciencias Médicas',
+    shortName: 'Ciencias Médicas',
+    officialLogoUrl:
+      'https://fcm.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/FCM-LOGO.png',
+  },
+  {
+    id: 'juridicas',
+    name: 'Facultad de Ciencias Jurídicas',
+    shortName: 'Ciencias Jurídicas',
+    officialLogoUrl:
+      'https://cienciasjuridicas.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/FCJ.png',
+  },
+  {
+    id: 'humanidades',
+    name: 'Facultad de Humanidades y Artes',
+    shortName: 'Humanidades y Artes',
+    officialLogoUrl:
+      'https://humanidades.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/logo-humanidades.png',
+  },
+  {
+    id: 'ciencias',
+    name: 'Facultad de Ciencias',
+    shortName: 'Ciencias',
+    officialLogoUrl:
+      'https://ciencias.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/logo-ciencias.png',
+  },
+  {
+    id: 'sociales',
+    name: 'Facultad de Ciencias Sociales',
+    shortName: 'Ciencias Sociales',
+    officialLogoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/logos-UNAH-28.png',
+  },
+  {
+    id: 'quimica',
+    name: 'Facultad de Química y Farmacia',
+    shortName: 'Química y Farmacia',
+    officialLogoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/quimica.png',
+  },
+  {
+    id: 'odontologia',
+    name: 'Facultad de Odontología',
+    shortName: 'Odontología',
+    officialLogoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/odonto.png',
+  },
+  {
+    id: 'espaciales',
+    name: 'Facultad de Ciencias Espaciales',
+    shortName: 'Ciencias Espaciales',
+    officialLogoUrl:
+      'http://faces.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ4IiwxXQ/logofaces-sinfondo.png',
+  },
 ];
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function getMotifMarkup(motif: CareerSvgMotif): string {
-  switch (motif) {
-    case 'circuit':
-      return `<rect x="44" y="34" width="40" height="32" rx="6" fill="none" stroke="#ffffff" stroke-width="3.2"/><path d="M52 46l6 5-6 5M63 56h12" stroke="#fcd34d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="38" cy="42" r="2.5" fill="#fcd34d"/><circle cx="38" cy="58" r="2.5" fill="#ffffff"/><path d="M40.5 42H44M40.5 58H44M84 42h4M84 58h4" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/><circle cx="90" cy="42" r="2.5" fill="#ffffff"/><circle cx="90" cy="58" r="2.5" fill="#fcd34d"/>`;
-    case 'bridge':
-      return `<path d="M32 68h64M38 68V42M90 68V42M38 64c10-18 42-18 52 0" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/><path d="M52 54v14M64 51v17M76 54v14M34 42h60" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'bolt':
-      return `<circle cx="64" cy="50" r="22" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="2"/><path d="M67 28L49 52h13l-3 19 20-25H65l2-18z" fill="#fcd34d" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>`;
-    case 'gear':
-      return `<circle cx="64" cy="50" r="11" fill="none" stroke="#fcd34d" stroke-width="3.5"/><circle cx="64" cy="50" r="20" fill="none" stroke="#ffffff" stroke-width="5" stroke-dasharray="6 5.5"/>`;
-    case 'flask-hex':
-      return `<path d="M57 30h14M60 30v13l-14 23c-1.5 2.5.3 5 3.2 5h29.6c2.9 0 4.7-2.5 3.2-5L68 43V30" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><path d="M50 58h28" stroke="#fcd34d" stroke-width="3" stroke-linecap="round"/><circle cx="60" cy="64" r="2" fill="#fcd34d"/><circle cx="69" cy="62" r="2.4" fill="#fcd34d"/>`;
-    case 'process':
-      return `<polygon points="64,28 84,39 84,61 64,72 44,61 44,39" fill="none" stroke="#ffffff" stroke-width="3"/><path d="M54 50l7 7 14-14" fill="none" stroke="#fcd34d" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>`;
-    case 'bars':
-      return `<path d="M38 69h52" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/><rect x="43" y="53" width="9" height="16" rx="2" fill="#ffffff"/><rect x="59" y="43" width="9" height="26" rx="2" fill="#fcd34d"/><rect x="75" y="33" width="9" height="36" rx="2" fill="#ffffff"/>`;
-    case 'ledger':
-      return `<rect x="41" y="31" width="46" height="39" rx="5" fill="none" stroke="#ffffff" stroke-width="3"/><path d="M49 43h30M49 52h18M49 61h24" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/><circle cx="77" cy="55" r="7" fill="#fcd34d"/><path d="M77 51v8M74 55h6" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>`;
-    case 'curve':
-      return `<path d="M39 32v37h50" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M43 62c8-2 12-18 20-16 8 2 13-14 23-12" fill="none" stroke="#fcd34d" stroke-width="3.5" stroke-linecap="round"/><circle cx="86" cy="34" r="3" fill="#fcd34d"/>`;
-    case 'target':
-      return `<circle cx="64" cy="50" r="21" fill="none" stroke="#ffffff" stroke-width="2.8"/><circle cx="64" cy="50" r="13" fill="none" stroke="#fcd34d" stroke-width="2.8"/><circle cx="64" cy="50" r="5" fill="#ffffff"/>`;
-    case 'grid-terminal':
-      return `<rect x="38" y="33" width="52" height="35" rx="5" fill="none" stroke="#ffffff" stroke-width="3"/><path d="M38 43h52M54 43v25" stroke="rgba(255,255,255,0.65)" stroke-width="2.2"/><rect x="60" y="49" width="22" height="12" rx="2" fill="#fcd34d"/>`;
-    case 'globe-trade':
-      return `<circle cx="64" cy="50" r="21" fill="none" stroke="#ffffff" stroke-width="2.8"/><ellipse cx="64" cy="50" rx="10" ry="21" fill="none" stroke="#fcd34d" stroke-width="2.4"/><path d="M43 50h42M46 40h36M46 60h36" stroke="#ffffff" stroke-width="2" fill="none"/>`;
-    case 'customs':
-      return `<path d="M64 29l21 8v15c0 12-9 20-21 24-12-4-21-12-21-24V37l21-8z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><path d="M54 50l7 7 13-14" fill="none" stroke="#fcd34d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>`;
-    case 'vault':
-      return `<path d="M39 42l25-12 25 12H39z" fill="#fcd34d"/><path d="M45 45v19M57 45v19M71 45v19M83 45v19M38 67h52" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/>`;
-    case 'med-cross':
-      return `<path d="M58 31h12v13h13v12H70v13H58V56H45V44h13V31z" fill="#ffffff"/><path d="M42 50h11l5-8 6 16 5-8h17" fill="none" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>`;
-    case 'heart-care':
-      return `<path d="M64 69s-20-12-20-25c0-6.5 5-11.5 11.2-11.5 3.8 0 7.1 2 8.8 5 1.7-3 5-5 8.8-5 6.2 0 11.2 5 11.2 11.5 0 13-20 25-20 25z" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linejoin="round"/><path d="M64 43v12M58 49h12" stroke="#fcd34d" stroke-width="3" stroke-linecap="round"/>`;
-    case 'nutrition':
-      return `<path d="M64 69c-14 0-22-10-22-21 0-7 5-12 12-12 4 0 7.5 2 10 4 2.5-2 6-4 10-4 7 0 12 5 12 12 0 11-8 21-22 21z" fill="none" stroke="#ffffff" stroke-width="3"/><path d="M64 36c0-6 5-10 11-10-1 6-5 10-11 10z" fill="#fcd34d"/>`;
-    case 'waves':
-      return `<circle cx="52" cy="50" r="8" fill="#fcd34d"/><path d="M66 39a16 16 0 010 22M74 32a25 25 0 010 36M82 26a34 34 0 010 48" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>`;
-    case 'motion':
-      return `<circle cx="64" cy="34" r="6" fill="#fcd34d"/><path d="M46 46l18-3 18 5M64 43v15l-11 13M64 58l12 13" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>`;
-    case 'radiation':
-      return `<circle cx="64" cy="50" r="5.5" fill="#fcd34d"/><circle cx="64" cy="50" r="14" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-dasharray="10 5"/><circle cx="64" cy="50" r="22" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-dasharray="14 8"/>`;
-    case 'scales':
-      return `<path d="M64 29v40M48 69h32M41 39h46" stroke="#fcd34d" stroke-width="3" stroke-linecap="round"/><path d="M41 39l-8 16h16l-8-16zM87 39l-8 16h16l-8-16z" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/>`;
-    case 'book-torch':
-      return `<path d="M39 38c8-3 18-2 25 3 7-5 17-6 25-3v27c-8-3-18-2-25 3-7-5-17-6-25-3V38z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><path d="M64 41v27" stroke="#ffffff" stroke-width="2.4"/><path d="M64 26c3 4 5 7 0 11-5-4-3-7 0-11z" fill="#fcd34d"/>`;
-    case 'book-compass':
-      return `<circle cx="64" cy="50" r="21" fill="none" stroke="#ffffff" stroke-width="2.8"/><polygon points="64,34 70,50 64,66 58,50" fill="none" stroke="#fcd34d" stroke-width="2.6" stroke-linejoin="round"/><circle cx="64" cy="50" r="3" fill="#ffffff"/>`;
-    case 'arch':
-      return `<path d="M36 68h56M43 68V42a21 21 0 0142 0v26" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/><path d="M53 68V45a11 11 0 0122 0v23M64 24v12" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'languages':
-      return `<rect x="37" y="32" width="32" height="23" rx="6" fill="none" stroke="#ffffff" stroke-width="2.8"/><rect x="57" y="45" width="34" height="23" rx="6" fill="#0f172a" stroke="#fcd34d" stroke-width="2.8"/><path d="M45 43h16M65 56h18" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>`;
-    case 'quill':
-      return `<path d="M43 67L79 31c4 9 0 21-10 27l-11 2-6 7H43z" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linejoin="round"/><path d="M43 67l28-28" stroke="#fcd34d" stroke-width="2.4" stroke-linecap="round"/>`;
-    case 'music':
-      return `<path d="M53 62V36l25-5v26" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="48" cy="63" r="6" fill="#fcd34d"/><circle cx="73" cy="58" r="6" fill="#fcd34d"/>`;
-    case 'sport':
-      return `<circle cx="64" cy="50" r="20" fill="none" stroke="#ffffff" stroke-width="3"/><path d="M46 43c12 4 24 4 36 0M46 57c12-4 24-4 36 0M64 30v40" fill="none" stroke="#fcd34d" stroke-width="2.4"/>`;
-    case 'design':
-      return `<path d="M64 29l17 26-10 14H57L47 55 64 29z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><circle cx="64" cy="49" r="3.5" fill="#fcd34d"/><path d="M64 29v16" stroke="#fcd34d" stroke-width="2.5"/>`;
-    case 'math':
-      return `<path d="M81 33H47l16 17-16 17h34" fill="none" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="79" cy="50" r="3" fill="#fcd34d"/>`;
-    case 'atom':
-      return `<circle cx="64" cy="50" r="4.5" fill="#fcd34d"/><ellipse cx="64" cy="50" rx="24" ry="9" fill="none" stroke="#ffffff" stroke-width="2.4" transform="rotate(30 64 50)"/><ellipse cx="64" cy="50" rx="24" ry="9" fill="none" stroke="#ffffff" stroke-width="2.4" transform="rotate(-30 64 50)"/><ellipse cx="64" cy="50" rx="24" ry="9" fill="none" stroke="rgba(255,255,255,0.6)" stroke-width="2.2" transform="rotate(90 64 50)"/>`;
-    case 'dna':
-      return `<path d="M51 28c0 12 26 12 26 22s-26 10-26 22M77 28c0 12-26 12-26 22s26 10 26 22" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/><path d="M54 34h20M54 66h20M57 50h14" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'microscope':
-      return `<path d="M56 30h12v18H56zM44 68h40M64 48v10M54 58h20" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="75" cy="40" r="6" fill="none" stroke="#fcd34d" stroke-width="2.6"/>`;
-    case 'geology':
-      return `<polygon points="64,29 88,68 40,68" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><path d="M47 57h34M54 46h20" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'psi':
-      return `<path d="M64 29v40M47 36c0 14 7 20 17 20s17-6 17-20" fill="none" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round"/><circle cx="64" cy="29" r="3" fill="#fcd34d"/>`;
-    case 'community':
-      return `<circle cx="64" cy="39" r="6" fill="#fcd34d"/><circle cx="46" cy="46" r="4.5" fill="#ffffff"/><circle cx="82" cy="46" r="4.5" fill="#ffffff"/><path d="M52 67c0-7 5-12 12-12s12 5 12 12M37 67c0-5 4-9 9-9M91 67c0-5-4-9-9-9" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round"/>`;
-    case 'press':
-      return `<rect x="39" y="32" width="50" height="36" rx="5" fill="none" stroke="#ffffff" stroke-width="3"/><rect x="46" y="39" width="16" height="14" rx="2" fill="#fcd34d"/><path d="M68 41h14M68 49h14M46 60h36" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'network':
-      return `<circle cx="64" cy="33" r="5" fill="#fcd34d"/><circle cx="43" cy="61" r="5" fill="#ffffff"/><circle cx="85" cy="61" r="5" fill="#ffffff"/><path d="M60 37L47 57M68 37l13 20M49 61h30" stroke="#ffffff" stroke-width="2.6"/>`;
-    case 'history':
-      return `<path d="M42 36h44M46 40v24M58 40v24M70 40v24M82 40v24M40 68h48" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/><path d="M48 31h32" stroke="#fcd34d" stroke-width="3" stroke-linecap="round"/>`;
-    case 'anthropology':
-      return `<polygon points="64,30 85,67 43,67" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><circle cx="64" cy="53" r="6" fill="#fcd34d"/>`;
-    case 'pharmacy':
-      return `<path d="M43 47h42l-5 15c-2 4-7 6-16 6s-14-2-16-6l-5-15z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><path d="M67 47l10-16" stroke="#fcd34d" stroke-width="3.6" stroke-linecap="round"/><path d="M64 52v10M59 57h10" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'tooth':
-      return `<path d="M51 33c-6 0-11 5-11 12 0 11 6 24 11 24 4 0 5-9 13-9s9 9 13 9c5 0 11-13 11-24 0-7-5-12-11-12-5 0-8 3-13 3s-8-3-13-3z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><path d="M57 42h14" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-    case 'satellite':
-      return `<rect x="55" y="41" width="18" height="18" rx="3" fill="#fcd34d"/><path d="M37 37l14 14M77 49l14 14" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/><rect x="36" y="33" width="12" height="10" rx="2" fill="none" stroke="#ffffff" stroke-width="2.4"/><rect x="80" y="57" width="12" height="10" rx="2" fill="none" stroke="#ffffff" stroke-width="2.4"/>`;
-    case 'planet':
-      return `<circle cx="64" cy="50" r="14" fill="none" stroke="#ffffff" stroke-width="3"/><ellipse cx="64" cy="50" rx="27" ry="8.5" fill="none" stroke="#fcd34d" stroke-width="2.8" transform="rotate(-22 64 50)"/><circle cx="40" cy="32" r="2.2" fill="#fcd34d"/><circle cx="88" cy="34" r="2" fill="#ffffff"/>`;
-    case 'aero':
-      return `<path d="M64 27l18 35-18-7-18 7 18-35z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/><path d="M64 27v28" stroke="#fcd34d" stroke-width="2.6" stroke-linecap="round"/>`;
-  }
-}
-
-export function buildCareerLogoDataUrl(params: {
-  id: string;
-  badgeCode: string;
-  accentColor: string;
-  secondaryColor: string;
-  motif: CareerSvgMotif;
-}): string {
-  const safeCode = escapeXml(params.badgeCode.slice(0, 6).toUpperCase());
-  const gradId = `g_${params.id.replace(/[^a-z0-9]/gi, '')}`;
-  const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" data-unah-career-emblem="${escapeXml(params.id)}">`,
-    `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="1" y2="1">`,
-    `<stop offset="0%" stop-color="${params.accentColor}"/>`,
-    `<stop offset="100%" stop-color="${params.secondaryColor}"/>`,
-    `</linearGradient></defs>`,
-    `<rect width="128" height="128" rx="22" fill="url(#${gradId})"/>`,
-    `<rect x="7" y="7" width="114" height="114" rx="17" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>`,
-    `<circle cx="64" cy="50" r="34" fill="rgba(15,23,42,0.22)" stroke="rgba(252,211,77,0.45)" stroke-width="1.5"/>`,
-    getMotifMarkup(params.motif),
-    `<rect x="26" y="88" width="76" height="24" rx="12" fill="rgba(15,23,42,0.82)" stroke="rgba(252,211,77,0.55)" stroke-width="1.4"/>`,
-    `<text x="64" y="104" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="13" font-weight="800" letter-spacing="1.2" fill="#ffffff">${safeCode}</text>`,
-    `</svg>`,
-  ].join('');
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
 
 export function isAutoGeneratedCareerLogoUrl(url?: string): boolean {
   const clean = (url || '').trim();
   return clean.startsWith('data:image/svg+xml') && clean.includes('data-unah-career-emblem');
+}
+
+export function isOfficialUnahPortalLogoUrl(url?: string): boolean {
+  const clean = (url || '').trim();
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'unah.edu.hn' || host.endsWith('.unah.edu.hn');
+  } catch {
+    return false;
+  }
 }
 
 export function isDefaultFacultyLogoUrl(url?: string): boolean {
@@ -233,36 +123,31 @@ export function isDefaultFacultyLogoUrl(url?: string): boolean {
     clean.includes('unah.edu.hn/assets/UNAH/portafolio') ||
     clean.includes('serviciosestudiantiles.unah.edu.hn') ||
     clean.includes('UNAH-escudo') ||
+    isOfficialUnahPortalLogoUrl(clean) ||
     isAutoGeneratedCareerLogoUrl(clean)
   );
 }
 
-interface CareerSeed {
-  id: string;
-  facultyId: string;
-  facultyName: string;
-  name: string;
-  badgeCode: string;
-  accentColor: string;
-  secondaryColor: string;
-  motif: CareerSvgMotif;
-  keywords: string[];
-  planId?: string;
-}
-
-const CAREER_SEEDS: CareerSeed[] = [
-  // Facultad de Ingeniería
+const CAREER_SEEDS: UnahCareerItem[] = [
+  // Facultad de Ingeniería (logos oficiales desde ingenieria.unah.edu.hn e is.unah.edu.hn)
   {
     id: 'ing-sistemas',
     facultyId: 'ingenieria',
     facultyName: 'Facultad de Ingeniería',
-    name: 'Ingeniería en Sistemas',
+    name: 'Ingeniería en Sistemas Computacionales',
     badgeCode: 'IS',
     accentColor: '#4f46e5',
-    secondaryColor: '#1e1b4b',
-    motif: 'circuit',
-    keywords: ['sistemas', 'software', 'computacion', 'informatica', 'is'],
+    keywords: [
+      'ingenieria en sistemas',
+      'ingenieria en sistemas computacionales',
+      'sistemas',
+      'software',
+      'computacion',
+      'is',
+    ],
     planId: 'ing-sistemas-unah',
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw4XQ/Logo-Ingenieria-en-Sistemas.jpg',
   },
   {
     id: 'ing-civil',
@@ -271,10 +156,10 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Ingeniería Civil',
     badgeCode: 'IC',
     accentColor: '#2563eb',
-    secondaryColor: '#0f172a',
-    motif: 'bridge',
-    keywords: ['civil', 'estructuras', 'construccion', 'vias', 'ic'],
+    keywords: ['ingenieria civil', 'civil', 'estructuras', 'construccion', 'ic'],
     planId: 'ing-civil-unah',
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Civil.jpg',
   },
   {
     id: 'ing-electrica',
@@ -283,10 +168,10 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Ingeniería Eléctrica Industrial',
     badgeCode: 'IE',
     accentColor: '#0284c7',
-    secondaryColor: '#0c4a6e',
-    motif: 'bolt',
-    keywords: ['electrica', 'potencia', 'energia', 'electronica', 'ie'],
+    keywords: ['electrica', 'electrica industrial', 'potencia', 'energia', 'ie'],
     planId: 'ing-electrica-unah',
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw4XQ/Logo-Ingenieria-Electrica.jpg',
   },
   {
     id: 'ing-mecanica',
@@ -295,10 +180,10 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Ingeniería Mecánica Industrial',
     badgeCode: 'IM',
     accentColor: '#475569',
-    secondaryColor: '#0f172a',
-    motif: 'gear',
-    keywords: ['mecanica', 'termodinamica', 'maquinas', 'im'],
+    keywords: ['mecanica', 'mecanica industrial', 'termodinamica', 'maquinas', 'im'],
     planId: 'ing-mecanica-unah',
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw4XQ/Logo-Ingenieria-Mecanica.jpg',
   },
   {
     id: 'ing-quimica',
@@ -307,10 +192,10 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Ingeniería Química Industrial',
     badgeCode: 'IQ',
     accentColor: '#0d9488',
-    secondaryColor: '#134e4a',
-    motif: 'flask-hex',
-    keywords: ['ingenieria quimica', 'procesos quimicos', 'iq'],
+    keywords: ['ingenieria quimica', 'ingenieria quimica industrial', 'procesos quimicos', 'iq'],
     planId: 'ing-quimica-unah',
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw5XQ/Logo-Ingenieria-Quimica.jpg',
   },
   {
     id: 'ing-industrial',
@@ -319,10 +204,54 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Ingeniería Industrial',
     badgeCode: 'II',
     accentColor: '#1d4ed8',
-    secondaryColor: '#172554',
-    motif: 'process',
-    keywords: ['industrial', 'operaciones', 'produccion', 'logistica', 'ii'],
+    keywords: ['ingenieria industrial', 'industrial', 'operaciones', 'produccion', 'ii'],
     planId: 'ing-industrial-unah',
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw4XQ/Logo-Ingenieria-Industrial.jpg',
+  },
+  {
+    id: 'ing-agronomica',
+    facultyId: 'ingenieria',
+    facultyName: 'Facultad de Ingeniería',
+    name: 'Ingeniería Agronómica',
+    badgeCode: 'IA',
+    accentColor: '#15803d',
+    keywords: ['agronomica', 'agronomia', 'agricola'],
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Agronomica.jpg',
+  },
+  {
+    id: 'ing-agroindustrial',
+    facultyId: 'ingenieria',
+    facultyName: 'Facultad de Ingeniería',
+    name: 'Ingeniería Agroindustrial',
+    badgeCode: 'IAG',
+    accentColor: '#ca8a04',
+    keywords: ['agroindustrial', 'agroindustria'],
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Agroindustrial.jpg',
+  },
+  {
+    id: 'ing-forestal',
+    facultyId: 'ingenieria',
+    facultyName: 'Facultad de Ingeniería',
+    name: 'Ingeniería Forestal',
+    badgeCode: 'IF',
+    accentColor: '#166534',
+    keywords: ['forestal', 'bosques', 'silvicultura'],
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Forestal2.jpg',
+  },
+  {
+    id: 'ing-acuicola',
+    facultyId: 'ingenieria',
+    facultyName: 'Facultad de Ingeniería',
+    name: 'Ingeniería en Ciencias Acuícolas y Recursos Marinos Costeros',
+    badgeCode: 'ICA',
+    accentColor: '#0369a1',
+    keywords: ['acuicolas', 'marinos costeros', 'acuicultura'],
+    logoUrl:
+      'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw5XQ/Logo-Ciencias-Acuicolas.jpg',
   },
 
   // Facultad de Ciencias Económicas, Administrativas y Contables
@@ -330,100 +259,118 @@ const CAREER_SEEDS: CareerSeed[] = [
     id: 'adm-empresas',
     facultyId: 'economicas',
     facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Administración de Empresas',
+    name: 'Licenciatura en Administración y Generación de Empresas',
     badgeCode: 'AGE',
     accentColor: '#d97706',
-    secondaryColor: '#451a03',
-    motif: 'bars',
-    keywords: ['administracion', 'empresas', 'gerencia', 'age'],
+    keywords: [
+      'administracion de empresas',
+      'administracion y generacion de empresas',
+      'administracion',
+      'empresas',
+      'gerencia',
+      'age',
+    ],
     planId: 'adm-empresas-unah',
+    logoUrl:
+      'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/carrera-de-administracion-y-generacion-de-empresas/_resampled/ResizedImageWzI2MCwyNTZd/LOGO-REDONDO-ADMINISTRACION-Y-GENERACION-DE-EMPRESAS.png',
   },
   {
     id: 'contaduria-finanzas',
     facultyId: 'economicas',
     facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Contaduría Pública y Finanzas',
+    name: 'Licenciatura en Contaduría Pública y Finanzas',
     badgeCode: 'CF',
     accentColor: '#b45309',
-    secondaryColor: '#431407',
-    motif: 'ledger',
-    keywords: ['contaduria', 'contabilidad', 'finanzas', 'auditoria', 'cf'],
+    keywords: ['contaduria publica y finanzas', 'contaduria', 'contabilidad', 'finanzas', 'cf'],
     planId: 'contaduria-finanzas-unah',
-  },
-  {
-    id: 'economia',
-    facultyId: 'economicas',
-    facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Economía',
-    badgeCode: 'EC',
-    accentColor: '#ca8a04',
-    secondaryColor: '#422006',
-    motif: 'curve',
-    keywords: ['economia', 'macroeconomia', 'econometria', 'ec'],
-    planId: 'economia-unah',
-  },
-  {
-    id: 'mercadotecnia',
-    facultyId: 'economicas',
-    facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Mercadotecnia',
-    badgeCode: 'DMC',
-    accentColor: '#ea580c',
-    secondaryColor: '#431407',
-    motif: 'target',
-    keywords: ['mercadotecnia', 'marketing', 'ventas', 'publicidad', 'dmc'],
-    planId: 'mercadotecnia-unah',
+    logoUrl:
+      'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/departamento-de-contaduria-publica-y-finanzas/_resampled/ResizedImageWzI2MCwyNjBd/LOGO-CPF2.jpg',
   },
   {
     id: 'informatica-administrativa',
     facultyId: 'economicas',
     facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Informática Administrativa',
+    name: 'Licenciatura en Informática Administrativa',
     badgeCode: 'IA',
     accentColor: '#0369a1',
-    secondaryColor: '#0f172a',
-    motif: 'grid-terminal',
     keywords: ['informatica administrativa', 'gestion ti', 'ia'],
     planId: 'informatica-administrativa-unah',
+    logoUrl:
+      'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/departamento-de-informatica/_resampled/ResizedImageWzI1OSwyNTld/Informatica-Administrativa.jpg',
   },
   {
-    id: 'comercio-internacional',
+    id: 'mercadotecnia',
     facultyId: 'economicas',
     facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Comercio Internacional',
-    badgeCode: 'CI',
-    accentColor: '#0f766e',
-    secondaryColor: '#042f2e',
-    motif: 'globe-trade',
-    keywords: ['comercio internacional', 'exportacion', 'negocios internacionales', 'ci'],
-    planId: 'comercio-internacional-unah',
+    name: 'Licenciatura en Mercadotecnia',
+    badgeCode: 'DMC',
+    accentColor: '#ea580c',
+    keywords: ['mercadotecnia', 'marketing', 'ventas', 'publicidad', 'dmc'],
+    planId: 'mercadotecnia-unah',
+    logoUrl:
+      'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/departamento-mercadotecnia/_resampled/ResizedImageWzI0MSwyNjBd/Logo-Mercadotecnia-Editable-Mesa-de-trabajo-1-copia-4.png',
   },
   {
     id: 'admon-aduanera',
     facultyId: 'economicas',
     facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Administración Aduanera',
+    name: 'Licenciatura en Administración Aduanera y Gestión Logística',
     badgeCode: 'AA',
     accentColor: '#92400e',
-    secondaryColor: '#292524',
-    motif: 'customs',
-    keywords: ['aduanera', 'aduanas', 'aranceles', 'aa'],
+    keywords: ['administracion aduanera', 'aduanera', 'aduanas', 'gestion logistica', 'aa'],
     planId: 'admon-aduanera-unah',
+    logoUrl:
+      'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/departamento-de-administracion-aduanera/_resampled/ResizedImageWzI2MCwyNjBd/ADUANAS-LOGO-CORREGIDO-SIN-FONDO.png',
+  },
+  {
+    id: 'admon-publica',
+    facultyId: 'economicas',
+    facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
+    name: 'Licenciatura en Administración Pública',
+    badgeCode: 'AP',
+    accentColor: '#1d4ed8',
+    keywords: ['administracion publica', 'sector publico', 'ap'],
+    logoUrl:
+      'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/departamento-de-administracion-publica/_resampled/ResizedImageWzI1OSwyNTVd/logo-administracion-publica-2024.jpg',
+  },
+  {
+    id: 'economia',
+    facultyId: 'economicas',
+    facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
+    name: 'Licenciatura en Economía',
+    badgeCode: 'EC',
+    accentColor: '#ca8a04',
+    keywords: ['economia', 'macroeconomia', 'econometria', 'ec'],
+    planId: 'economia-unah',
+    logoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/economicas.png',
+  },
+  {
+    id: 'comercio-internacional',
+    facultyId: 'economicas',
+    facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
+    name: 'Licenciatura en Comercio Internacional',
+    badgeCode: 'CI',
+    accentColor: '#0f766e',
+    keywords: ['comercio internacional', 'exportacion', 'negocios internacionales', 'ci'],
+    planId: 'comercio-internacional-unah',
+    logoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/economicas.png',
   },
   {
     id: 'banca-finanzas',
     facultyId: 'economicas',
     facultyName: 'Facultad de Ciencias Económicas, Administrativas y Contables',
-    name: 'Banca y Finanzas',
+    name: 'Licenciatura en Banca y Finanzas',
     badgeCode: 'BF',
     accentColor: '#a16207',
-    secondaryColor: '#1c1917',
-    motif: 'vault',
-    keywords: ['banca', 'finanzas', 'mercados', 'bf'],
+    keywords: ['banca y finanzas', 'banca', 'finanzas', 'bf'],
     planId: 'banca-finanzas-unah',
+    logoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/economicas.png',
   },
 
-  // Facultad de Ciencias Médicas
+  // Facultad de Ciencias Médicas (logos oficiales desde fcm.unah.edu.hn/carreras/)
   {
     id: 'medicina-cirugia',
     facultyId: 'medicas',
@@ -431,70 +378,70 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Medicina y Cirugía',
     badgeCode: 'MED',
     accentColor: '#dc2626',
-    secondaryColor: '#450a0a',
-    motif: 'med-cross',
-    keywords: ['medicina', 'cirugia', 'doctor', 'salud', 'med'],
+    keywords: ['medicina y cirugia', 'medicina', 'cirugia', 'doctor', 'salud', 'med'],
     planId: 'medicina-unah',
+    logoUrl:
+      'https://fcm.unah.edu.hn/assets/FCM/portafolio/5747/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwxN10/FCM.jpg',
   },
   {
     id: 'enfermeria',
     facultyId: 'medicas',
     facultyName: 'Facultad de Ciencias Médicas',
-    name: 'Enfermería',
+    name: 'Licenciatura en Enfermería',
     badgeCode: 'ENF',
     accentColor: '#e11d48',
-    secondaryColor: '#4c0519',
-    motif: 'heart-care',
-    keywords: ['enfermeria', 'cuidado clinico', 'enf'],
+    keywords: ['enfermeria', 'licenciatura en enfermeria', 'cuidado clinico', 'enf'],
     planId: 'enfermeria-unah',
+    logoUrl:
+      'https://fcm.unah.edu.hn/assets/FCM/portafolio/5747/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwxN10/FCM-1.jpg',
   },
   {
     id: 'nutricion',
     facultyId: 'medicas',
     facultyName: 'Facultad de Ciencias Médicas',
-    name: 'Nutrición',
+    name: 'Licenciatura en Nutrición',
     badgeCode: 'NUT',
     accentColor: '#16a34a',
-    secondaryColor: '#052e16',
-    motif: 'nutrition',
-    keywords: ['nutricion', 'dietetica', 'alimentacion', 'nut'],
+    keywords: ['nutricion', 'licenciatura en nutricion', 'dietetica', 'alimentacion', 'nut'],
     planId: 'nutricion-unah',
-  },
-  {
-    id: 'fonoaudiologia',
-    facultyId: 'medicas',
-    facultyName: 'Facultad de Ciencias Médicas',
-    name: 'Fonoaudiología',
-    badgeCode: 'FON',
-    accentColor: '#0891b2',
-    secondaryColor: '#083344',
-    motif: 'waves',
-    keywords: ['fonoaudiologia', 'lenguaje', 'audicion', 'fon'],
-    planId: 'fonoaudiologia-unah',
+    logoUrl:
+      'https://fcm.unah.edu.hn/assets/FCM/portafolio/5747/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwxN10/FCM-2.jpg',
   },
   {
     id: 'terapia-funcional',
     facultyId: 'medicas',
     facultyName: 'Facultad de Ciencias Médicas',
-    name: 'Terapia Funcional',
+    name: 'Técnico Universitario en Terapia Funcional',
     badgeCode: 'TF',
     accentColor: '#0284c7',
-    secondaryColor: '#0c4a6e',
-    motif: 'motion',
     keywords: ['terapia funcional', 'rehabilitacion', 'fisioterapia', 'tf'],
     planId: 'terapia-funcional-unah',
+    logoUrl:
+      'https://fcm.unah.edu.hn/assets/FCM/portafolio/5747/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwxN10/FCM-3.jpg',
+  },
+  {
+    id: 'fonoaudiologia',
+    facultyId: 'medicas',
+    facultyName: 'Facultad de Ciencias Médicas',
+    name: 'Licenciatura en Fonoaudiología',
+    badgeCode: 'FON',
+    accentColor: '#0891b2',
+    keywords: ['fonoaudiologia', 'lenguaje', 'audicion', 'fon'],
+    planId: 'fonoaudiologia-unah',
+    logoUrl:
+      'https://fcm.unah.edu.hn/assets/FCM/portafolio/5747/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwxN10/FCM-5.jpg',
   },
   {
     id: 'radiotecnologia',
     facultyId: 'medicas',
     facultyName: 'Facultad de Ciencias Médicas',
-    name: 'Radiotecnología',
+    name: 'Técnico Universitario en Radiotecnologías (Radiología e Imágenes)',
     badgeCode: 'RAD',
     accentColor: '#334155',
-    secondaryColor: '#020617',
-    motif: 'radiation',
-    keywords: ['radiotecnologia', 'imagenologia', 'rayos x', 'rad'],
+    keywords: ['radiotecnologia', 'radiotecnologias', 'radiologia', 'imagenologia', 'rad'],
     planId: 'radiotecnologia-unah',
+    logoUrl:
+      'https://fcm.unah.edu.hn/assets/FCM/portafolio/5747/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwxN10/FCM-4.jpg',
   },
 
   // Facultad de Ciencias Jurídicas
@@ -505,36 +452,42 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Licenciatura en Derecho',
     badgeCode: 'DER',
     accentColor: '#7c2d12',
-    secondaryColor: '#292524',
-    motif: 'scales',
-    keywords: ['derecho', 'abogacia', 'leyes', 'juridicas', 'der'],
+    keywords: ['licenciatura en derecho', 'derecho', 'abogacia', 'leyes', 'juridicas', 'der'],
     planId: 'derecho-unah',
+    logoUrl:
+      'https://cienciasjuridicas.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/FCJ.png',
   },
 
-  // Facultad de Humanidades y Artes
+  // Facultad de Humanidades y Artes (logos oficiales desde escuelas/departamentos UNAH)
   {
     id: 'pedagogia-admon',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Licenciatura en Pedagogía — Administración y Planeamiento (UNAH-Cortés)',
+    name: 'Licenciatura en Pedagogía — Administración y Planeamiento de la Educación',
     badgeCode: 'PED',
     accentColor: '#0284c7',
-    secondaryColor: '#0f172a',
-    motif: 'book-torch',
-    keywords: ['pedagogia', 'administracion educativa', 'planeamiento', 'educacion', 'pa'],
+    keywords: [
+      'pedagogia',
+      'licenciatura en pedagogia',
+      'administracion educativa',
+      'planeamiento',
+      'educacion',
+      'unah-cortes',
+      'pa',
+    ],
     planId: 'pedagogia-admon-unah',
+    logoUrl: 'https://pedagogia.unah.edu.hn/assets/paginas/home/logo-pedagogia.png',
   },
   {
     id: 'pedagogia-orientacion',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Licenciatura en Pedagogía — Orientación Educativa (UNAH-Cortés)',
+    name: 'Licenciatura en Pedagogía — Orientación Educativa',
     badgeCode: 'ORI',
     accentColor: '#0369a1',
-    secondaryColor: '#1e293b',
-    motif: 'book-compass',
     keywords: ['pedagogia', 'orientacion educativa', 'orientacion', 'educacion'],
     planId: 'pedagogia-orientacion-unah',
+    logoUrl: 'https://pedagogia.unah.edu.hn/assets/paginas/home/logo-pedagogia.png',
   },
   {
     id: 'arquitectura',
@@ -543,135 +496,142 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Arquitectura',
     badgeCode: 'ARQ',
     accentColor: '#1e293b',
-    secondaryColor: '#020617',
-    motif: 'arch',
     keywords: ['arquitectura', 'diseno arquitectonico', 'urbanismo', 'arq'],
     planId: 'arquitectura-unah',
+    logoUrl:
+      'https://arquitectura.unah.edu.hn/assets/Arquitectura/paginas/home/_resampled/ResizedImageWzI1MSwyNTFd/Logo-ARQ.png',
   },
   {
     id: 'lenguas-extranjeras',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Lenguas Extranjeras',
+    name: 'Licenciatura en Lenguas Extranjeras con Orientación en Inglés y Francés',
     badgeCode: 'LEN',
     accentColor: '#4f46e5',
-    secondaryColor: '#1e1b4b',
-    motif: 'languages',
-    keywords: ['lenguas', 'ingles', 'frances', 'idiomas', 'len'],
+    keywords: ['lenguas extranjeras', 'lenguas', 'ingles', 'frances', 'idiomas', 'len'],
     planId: 'lenguas-extranjeras-unah',
+    logoUrl:
+      'https://lenguasextranjeras.unah.edu.hn/assets/Lenguas-Extranjeras/paginas/home/_resampled/ResizedImageWzI1NiwyNDhd/LOGOS-03.png',
   },
   {
     id: 'letras',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Letras',
+    name: 'Licenciatura en Letras',
     badgeCode: 'LET',
     accentColor: '#6d28d9',
-    secondaryColor: '#2e1065',
-    motif: 'quill',
-    keywords: ['letras', 'literatura', 'linguistica', 'espanol', 'let'],
+    keywords: ['letras', 'licenciatura en letras', 'literatura', 'linguistica', 'espanol', 'let'],
     planId: 'letras-unah',
+    logoUrl:
+      'https://letras.unah.edu.hn/assets/Letras/portafolio/12552/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyMF0/Carrera-de-Letras.jpg',
   },
   {
     id: 'musica',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Música',
+    name: 'Licenciatura en Música',
     badgeCode: 'MUS',
     accentColor: '#be185d',
-    secondaryColor: '#500724',
-    motif: 'music',
-    keywords: ['musica', 'artes musicales', 'canto', 'instrumento', 'mus'],
+    keywords: ['musica', 'licenciatura en musica', 'artes musicales', 'canto', 'mus'],
     planId: 'musica-unah',
+    logoUrl:
+      'https://arte.unah.edu.hn/assets/Arte/portafolio/12502/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw5XQ/Carrera-de-Musica.jpg',
   },
   {
     id: 'educacion-fisica',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Educación Física',
+    name: 'Licenciatura en Educación Física',
     badgeCode: 'EF',
     accentColor: '#059669',
-    secondaryColor: '#064e3b',
-    motif: 'sport',
-    keywords: ['educacion fisica', 'deporte', 'recreacion', 'ef'],
+    keywords: ['educacion fisica', 'cultura fisica', 'deporte', 'recreacion', 'ef'],
     planId: 'educacion-fisica-unah',
+    logoUrl:
+      'https://culturafisica.unah.edu.hn/assets/paginas/home/Educacion-Fisica-color-1-jpeg.jpg',
+  },
+  {
+    id: 'filosofia',
+    facultyId: 'humanidades',
+    facultyName: 'Facultad de Humanidades y Artes',
+    name: 'Licenciatura en Filosofía',
+    badgeCode: 'FIL',
+    accentColor: '#334155',
+    keywords: ['filosofia', 'licenciatura en filosofia', 'etica'],
+    logoUrl:
+      'https://filosofia.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ4IiwwXQ/logo-filosofia.png',
   },
   {
     id: 'diseno-grafico',
     facultyId: 'humanidades',
     facultyName: 'Facultad de Humanidades y Artes',
-    name: 'Diseño Gráfico',
-    badgeCode: 'DG',
+    name: 'Licenciatura en Artes Visuales',
+    badgeCode: 'AV',
     accentColor: '#c026d3',
-    secondaryColor: '#4a044e',
-    motif: 'design',
-    keywords: ['diseno grafico', 'artes visuales', 'ilustracion', 'dg'],
+    keywords: ['artes visuales', 'diseno grafico', 'arte', 'danza', 'dg'],
     planId: 'diseno-grafico-unah',
+    logoUrl:
+      'https://humanidades.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLGZhbHNlLDBd/logo-humanidades.png',
   },
 
-  // Facultad de Ciencias
+  // Facultad de Ciencias (logos oficiales desde ciencias.unah.edu.hn y fisica.unah.edu.hn)
   {
     id: 'matematica',
     facultyId: 'ciencias',
     facultyName: 'Facultad de Ciencias',
-    name: 'Licenciatura en Matemática (Facultad de Ciencias)',
+    name: 'Licenciatura en Matemática',
     badgeCode: 'MM',
     accentColor: '#0284c7',
-    secondaryColor: '#0c4a6e',
-    motif: 'math',
-    keywords: ['matematica', 'estadistica', 'calculo', 'mm'],
+    keywords: ['matematica', 'licenciatura en matematica', 'estadistica', 'calculo', 'mm'],
     planId: 'matematica-ciencias-unah',
+    logoUrl: 'https://ciencias.unah.edu.hn/assets/Ciencias/portafolio/33/mate.jpg',
   },
   {
     id: 'fisica',
     facultyId: 'ciencias',
     facultyName: 'Facultad de Ciencias',
-    name: 'Física',
+    name: 'Licenciatura en Física',
     badgeCode: 'FS',
     accentColor: '#2563eb',
-    secondaryColor: '#172554',
-    motif: 'atom',
-    keywords: ['fisica', 'mecanica', 'electromagnetismo', 'fs'],
+    keywords: ['fisica', 'licenciatura en fisica', 'mecanica', 'electromagnetismo', 'fs'],
     planId: 'fisica-unah',
+    logoUrl:
+      'https://fisica.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ5IiwxXQ/Escuela-de-Fisica.png',
   },
   {
     id: 'biologia',
     facultyId: 'ciencias',
     facultyName: 'Facultad de Ciencias',
-    name: 'Biología',
+    name: 'Licenciatura en Biología',
     badgeCode: 'BI',
     accentColor: '#16a34a',
-    secondaryColor: '#052e16',
-    motif: 'dna',
-    keywords: ['biologia', 'ecologia', 'botanica', 'zoologia', 'bi'],
+    keywords: ['biologia', 'licenciatura en biologia', 'ecologia', 'botanica', 'bi'],
     planId: 'biologia-unah',
+    logoUrl: 'https://ciencias.unah.edu.hn/assets/Ciencias/portafolio/33/bio.jpg',
   },
   {
     id: 'microbiologia',
     facultyId: 'ciencias',
     facultyName: 'Facultad de Ciencias',
-    name: 'Microbiología',
+    name: 'Licenciatura en Microbiología',
     badgeCode: 'MB',
     accentColor: '#0d9488',
-    secondaryColor: '#134e4a',
-    motif: 'microscope',
-    keywords: ['microbiologia', 'bacteriologia', 'parasitologia', 'mb'],
+    keywords: ['microbiologia', 'licenciatura en microbiologia', 'bacteriologia', 'mb'],
     planId: 'microbiologia-unah',
+    logoUrl: 'https://ciencias.unah.edu.hn/assets/Ciencias/portafolio/33/micro.jpg',
   },
   {
     id: 'geologia',
     facultyId: 'ciencias',
     facultyName: 'Facultad de Ciencias',
-    name: 'Geología',
+    name: 'Licenciatura en Geología',
     badgeCode: 'GEO',
     accentColor: '#9a3412',
-    secondaryColor: '#431407',
-    motif: 'geology',
-    keywords: ['geologia', 'mineralogia', 'tectonica', 'geo'],
+    keywords: ['geologia', 'licenciatura en geologia', 'mineralogia', 'tierra', 'geo'],
     planId: 'geologia-unah',
+    logoUrl: 'https://ciencias.unah.edu.hn/assets/Ciencias/portafolio/33/tierra.jpg',
   },
 
-  // Facultad de Ciencias Sociales
+  // Facultad de Ciencias Sociales (logos oficiales desde cienciassociales.unah.edu.hn/carreras-de-grado-2/)
   {
     id: 'psicologia',
     facultyId: 'sociales',
@@ -679,70 +639,81 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Licenciatura en Psicología',
     badgeCode: 'PS',
     accentColor: '#0d9488',
-    secondaryColor: '#134e4a',
-    motif: 'psi',
-    keywords: ['psicologia', 'conducta', 'clinica', 'ps'],
+    keywords: ['psicologia', 'licenciatura en psicologia', 'conducta', 'clinica', 'ps'],
     planId: 'psicologia-unah',
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen14.jpg',
   },
   {
     id: 'trabajo-social',
     facultyId: 'sociales',
     facultyName: 'Facultad de Ciencias Sociales',
-    name: 'Trabajo Social',
+    name: 'Licenciatura en Trabajo Social',
     badgeCode: 'TS',
     accentColor: '#0284c7',
-    secondaryColor: '#082f49',
-    motif: 'community',
-    keywords: ['trabajo social', 'bienestar', 'comunidad', 'ts'],
+    keywords: ['trabajo social', 'licenciatura en trabajo social', 'bienestar', 'ts'],
     planId: 'trabajo-social-unah',
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen23.jpg',
   },
   {
     id: 'periodismo',
     facultyId: 'sociales',
     facultyName: 'Facultad de Ciencias Sociales',
-    name: 'Periodismo',
+    name: 'Licenciatura en Periodismo',
     badgeCode: 'PER',
     accentColor: '#1e293b',
-    secondaryColor: '#020617',
-    motif: 'press',
-    keywords: ['periodismo', 'comunicacion', 'prensa', 'medios', 'per'],
+    keywords: ['periodismo', 'licenciatura en periodismo', 'comunicacion', 'prensa', 'per'],
     planId: 'periodismo-unah',
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen16.jpg',
   },
   {
     id: 'sociologia',
     facultyId: 'sociales',
     facultyName: 'Facultad de Ciencias Sociales',
-    name: 'Sociología',
+    name: 'Licenciatura en Sociología',
     badgeCode: 'SOC',
     accentColor: '#0f766e',
-    secondaryColor: '#042f2e',
-    motif: 'network',
-    keywords: ['sociologia', 'sociedad', 'investigacion social', 'soc'],
+    keywords: ['sociologia', 'licenciatura en sociologia', 'sociedad', 'soc'],
     planId: 'sociologia-unah',
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen21.jpg',
   },
   {
     id: 'historia',
     facultyId: 'sociales',
     facultyName: 'Facultad de Ciencias Sociales',
-    name: 'Historia',
+    name: 'Licenciatura en Historia',
     badgeCode: 'HIS',
     accentColor: '#92400e',
-    secondaryColor: '#451a03',
-    motif: 'history',
-    keywords: ['historia', 'patrimonio', 'archivo', 'his'],
+    keywords: ['historia', 'licenciatura en historia', 'patrimonio', 'his'],
     planId: 'historia-unah',
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen18.jpg',
   },
   {
     id: 'antropologia',
     facultyId: 'sociales',
     facultyName: 'Facultad de Ciencias Sociales',
-    name: 'Antropología',
+    name: 'Licenciatura en Antropología',
     badgeCode: 'ANT',
     accentColor: '#b45309',
-    secondaryColor: '#292524',
-    motif: 'anthropology',
-    keywords: ['antropologia', 'arqueologia', 'etnografia', 'ant'],
+    keywords: ['antropologia', 'licenciatura en antropologia', 'arqueologia', 'ant'],
     planId: 'antropologia-unah',
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen3.jpg',
+  },
+  {
+    id: 'desarrollo-local',
+    facultyId: 'sociales',
+    facultyName: 'Facultad de Ciencias Sociales',
+    name: 'Licenciatura en Desarrollo Local',
+    badgeCode: 'DL',
+    accentColor: '#0f766e',
+    keywords: ['desarrollo local', 'desarrollo municipal'],
+    logoUrl:
+      'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen20.jpg',
   },
 
   // Facultad de Química y Farmacia
@@ -753,10 +724,10 @@ const CAREER_SEEDS: CareerSeed[] = [
     name: 'Licenciatura en Química y Farmacia',
     badgeCode: 'QYF',
     accentColor: '#059669',
-    secondaryColor: '#064e3b',
-    motif: 'pharmacy',
     keywords: ['quimica y farmacia', 'farmacia', 'farmacologia', 'qyf'],
     planId: 'quimica-farmacia-unah',
+    logoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/quimica.png',
   },
 
   // Facultad de Odontología
@@ -764,13 +735,13 @@ const CAREER_SEEDS: CareerSeed[] = [
     id: 'cirugia-dental',
     facultyId: 'odontologia',
     facultyName: 'Facultad de Odontología',
-    name: 'Doctorado en Cirugía Dental',
+    name: 'Odontología',
     badgeCode: 'ODO',
     accentColor: '#0891b2',
-    secondaryColor: '#083344',
-    motif: 'tooth',
-    keywords: ['odontologia', 'cirugia dental', 'dental', 'estomatologia', 'odo'],
+    keywords: ['odontologia', 'cirugia dental', 'doctorado en cirugia dental', 'dental', 'odo'],
     planId: 'cirugia-dental-unah',
+    logoUrl:
+      'https://www.unah.edu.hn/assets/UNAH/portafolio/38/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4IiwxMF0/odonto.png',
   },
 
   // Facultad de Ciencias Espaciales
@@ -778,50 +749,41 @@ const CAREER_SEEDS: CareerSeed[] = [
     id: 'ctig-espaciales',
     facultyId: 'espaciales',
     facultyName: 'Facultad de Ciencias Espaciales',
-    name: 'Ciencia y Tecnologías de la Información Geográfica',
+    name: 'Licenciatura en Ciencia y Tecnologías de la Información Geográfica',
     badgeCode: 'CTIG',
     accentColor: '#4338ca',
-    secondaryColor: '#1e1b4b',
-    motif: 'satellite',
-    keywords: ['informacion geografica', 'sig', 'teledeteccion', 'geodesia', 'ctig'],
+    keywords: ['informacion geografica', 'ciencia y tecnologias de la informacion geografica', 'ctig'],
     planId: 'ciencias-espaciales-unah',
+    logoUrl:
+      'http://faces.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ4IiwxXQ/logofaces-sinfondo.png',
   },
   {
     id: 'astronomia-astrofisica',
     facultyId: 'espaciales',
     facultyName: 'Facultad de Ciencias Espaciales',
-    name: 'Astronomía y Astrofísica',
+    name: 'Licenciatura en Astronomía y Astrofísica',
     badgeCode: 'AST',
     accentColor: '#312e81',
-    secondaryColor: '#0f172a',
-    motif: 'planet',
     keywords: ['astronomia', 'astrofisica', 'observatorio', 'ast'],
     planId: 'astronomia-astrofisica-unah',
+    logoUrl:
+      'http://faces.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ4IiwxXQ/logofaces-sinfondo.png',
   },
   {
     id: 'ing-aeronautica',
     facultyId: 'espaciales',
     facultyName: 'Facultad de Ciencias Espaciales',
-    name: 'Ingeniería Aeronáutica',
+    name: 'Licenciatura en Operaciones Aeronáuticas',
     badgeCode: 'AER',
     accentColor: '#1d4ed8',
-    secondaryColor: '#0f172a',
-    motif: 'aero',
-    keywords: ['aeronautica', 'aviacion', 'aeroespacial', 'aer'],
+    keywords: ['operaciones aeronauticas', 'ingenieria aeronautica', 'aeronautica', 'aviacion', 'aer'],
     planId: 'ing-aeronautica-unah',
+    logoUrl:
+      'http://faces.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ4IiwxXQ/logofaces-sinfondo.png',
   },
 ];
 
-export const UNAH_CAREERS: UnahCareerItem[] = CAREER_SEEDS.map((seed) => ({
-  ...seed,
-  logoUrl: buildCareerLogoDataUrl({
-    id: seed.id,
-    badgeCode: seed.badgeCode,
-    accentColor: seed.accentColor,
-    secondaryColor: seed.secondaryColor,
-    motif: seed.motif,
-  }),
-}));
+export const UNAH_CAREERS: UnahCareerItem[] = CAREER_SEEDS;
 
 function normalizeCareerSearch(val: string): string {
   return (val || '')
@@ -960,7 +922,7 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'pedagogia',
     facultyId: 'humanidades',
-    label: 'Licenciatura en Pedagogía y Ciencias de la Educación',
+    label: 'Licenciatura en Pedagogía',
     facultyDefault: 'Facultad de Humanidades y Artes',
     accentColor: '#0284c7',
     badgeCode: 'PED',
@@ -973,12 +935,12 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
     facultyDefault: 'Facultad de Humanidades y Artes',
     accentColor: '#0284c7',
     badgeCode: 'FHA',
-    defaultLogoUrl: UNAH_CAREERS.find((c) => c.id === 'arquitectura')!.logoUrl,
+    defaultLogoUrl: UNAH_FACULTY_OPTIONS.find((f) => f.id === 'humanidades')!.officialLogoUrl,
   },
   {
     key: 'sistemas',
     facultyId: 'ingenieria',
-    label: 'Ingeniería en Sistemas',
+    label: 'Ingeniería en Sistemas Computacionales',
     facultyDefault: 'Facultad de Ingeniería',
     accentColor: '#4f46e5',
     badgeCode: 'IS',
@@ -987,16 +949,16 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'ingenieria',
     facultyId: 'ingenieria',
-    label: 'Ingeniería UNAH',
+    label: 'Facultad de Ingeniería',
     facultyDefault: 'Facultad de Ingeniería',
     accentColor: '#2563eb',
     badgeCode: 'ING',
-    defaultLogoUrl: UNAH_CAREERS.find((c) => c.id === 'ing-civil')!.logoUrl,
+    defaultLogoUrl: UNAH_FACULTY_OPTIONS.find((f) => f.id === 'ingenieria')!.officialLogoUrl,
   },
   {
     key: 'administracion',
     facultyId: 'economicas',
-    label: 'Administración y Ciencias Económicas',
+    label: 'Licenciatura en Administración y Generación de Empresas',
     facultyDefault: 'Facultad de Ciencias Económicas, Administrativas y Contables',
     accentColor: '#d97706',
     badgeCode: 'FCE',
@@ -1005,7 +967,7 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'medicina',
     facultyId: 'medicas',
-    label: 'Medicina y Ciencias de la Salud',
+    label: 'Medicina y Cirugía',
     facultyDefault: 'Facultad de Ciencias Médicas',
     accentColor: '#dc2626',
     badgeCode: 'FCM',
@@ -1014,7 +976,7 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'derecho',
     facultyId: 'juridicas',
-    label: 'Ciencias Jurídicas y Derecho',
+    label: 'Licenciatura en Derecho',
     facultyDefault: 'Facultad de Ciencias Jurídicas',
     accentColor: '#7c2d12',
     badgeCode: 'DER',
@@ -1023,7 +985,7 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'psicologia',
     facultyId: 'sociales',
-    label: 'Psicología y Ciencias Sociales',
+    label: 'Licenciatura en Psicología',
     facultyDefault: 'Facultad de Ciencias Sociales',
     accentColor: '#0d9488',
     badgeCode: 'FCS',
@@ -1032,17 +994,16 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'quimica',
     facultyId: 'quimica',
-    facultyName: 'Facultad de Química y Farmacia',
-    label: 'Química y Farmacia',
+    label: 'Licenciatura en Química y Farmacia',
     facultyDefault: 'Facultad de Química y Farmacia',
     accentColor: '#059669',
     badgeCode: 'QYF',
     defaultLogoUrl: UNAH_CAREERS.find((c) => c.id === 'quimica-farmacia')!.logoUrl,
-  } as CareerVisualIdentity,
+  },
   {
     key: 'odontologia',
     facultyId: 'odontologia',
-    label: 'Cirugía Dental y Odontología',
+    label: 'Odontología',
     facultyDefault: 'Facultad de Odontología',
     accentColor: '#0891b2',
     badgeCode: 'ODO',
@@ -1051,11 +1012,11 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
   {
     key: 'espaciales',
     facultyId: 'espaciales',
-    label: 'Ciencias Espaciales',
+    label: 'Facultad de Ciencias Espaciales',
     facultyDefault: 'Facultad de Ciencias Espaciales',
     accentColor: '#4338ca',
     badgeCode: 'FACES',
-    defaultLogoUrl: UNAH_CAREERS.find((c) => c.id === 'ctig-espaciales')!.logoUrl,
+    defaultLogoUrl: UNAH_FACULTY_OPTIONS.find((f) => f.id === 'espaciales')!.officialLogoUrl,
   },
   {
     key: 'ciencias',
@@ -1064,7 +1025,7 @@ const CAREER_IDENTITIES: CareerVisualIdentity[] = [
     facultyDefault: 'Facultad de Ciencias',
     accentColor: '#0284c7',
     badgeCode: 'FC',
-    defaultLogoUrl: UNAH_CAREERS.find((c) => c.id === 'matematica')!.logoUrl,
+    defaultLogoUrl: UNAH_FACULTY_OPTIONS.find((f) => f.id === 'ciencias')!.officialLogoUrl,
   },
 ];
 
@@ -1082,12 +1043,16 @@ export function resolveCareerVisualIdentity(
   matchedLabel: string;
   facultyDefault: string;
 } {
+  const cleanCareerLogo =
+    careerLogoUrl && !isAutoGeneratedCareerLogoUrl(careerLogoUrl) ? careerLogoUrl.trim() : '';
+  const cleanFacultyLogo =
+    facultyImageUrl && !isAutoGeneratedCareerLogoUrl(facultyImageUrl)
+      ? facultyImageUrl.trim()
+      : '';
+
   const directCareer = findCareerCatalogMatch(careerName, facultyName);
   if (directCareer) {
-    const resolvedLogo =
-      (careerLogoUrl && careerLogoUrl.trim()) ||
-      (facultyImageUrl && facultyImageUrl.trim()) ||
-      directCareer.logoUrl;
+    const resolvedLogo = cleanCareerLogo || cleanFacultyLogo || directCareer.logoUrl;
 
     return {
       facultyId: directCareer.facultyId,
@@ -1105,7 +1070,7 @@ export function resolveCareerVisualIdentity(
   let matched = CAREER_IDENTITIES.find((item) => {
     if (item.key === 'pedagogia') return /pedagog|educaci/.test(hay);
     if (item.key === 'humanidades') return /humanidad|artes|arquitect|lenguas|musica|letras/.test(hay);
-    if (item.key === 'sistemas') return /sistemas|comput|informatica\b.*ingen|software/.test(hay);
+    if (item.key === 'sistemas') return /sistemas|comput|software/.test(hay);
     if (item.key === 'ingenieria') return /ingenier|civil|industrial|electric|mecanic/.test(hay);
     if (item.key === 'administracion') return /admin|economic|contad|finanz|mercad|banca|comercio|informatica administrativa/.test(hay);
     if (item.key === 'medicina') return /medic|enfermer|nutrici|salud|fonoaudiolog|radiotecn/.test(hay);
@@ -1136,10 +1101,7 @@ export function resolveCareerVisualIdentity(
     };
   }
 
-  const resolvedLogo =
-    (careerLogoUrl && careerLogoUrl.trim()) ||
-    (facultyImageUrl && facultyImageUrl.trim()) ||
-    matched.defaultLogoUrl;
+  const resolvedLogo = cleanCareerLogo || cleanFacultyLogo || matched.defaultLogoUrl;
 
   return {
     facultyId: matched.facultyId,

@@ -83,12 +83,14 @@ interface CampusImportModalProps {
   onSaveCampusGrades: (
     items: GradeImportItem[],
     fallbackPeriodLabel: string,
-    detectedCareer?: string
+    detectedCareer?: string,
+    detectedStudentName?: string
   ) => Promise<ImportGradesSummary>;
   onSaveInProgressGrades: (
     items: GradeImportItem[],
     fallbackPeriodLabel: string,
-    detectedCareer?: string
+    detectedCareer?: string,
+    detectedStudentName?: string
   ) => Promise<ImportGradesSummary>;
   onOpenUnahLink?: () => void;
 }
@@ -186,6 +188,7 @@ export function CampusImportModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [detectedCareer, setDetectedCareer] = useState('');
+  const [detectedStudentName, setDetectedStudentName] = useState('');
   const [parsedList, setParsedList] = useState<ParsedCampusGrade[] | null>(null);
   const [autoCompleted, setAutoCompleted] = useState<AutoCompletedState | null>(null);
 
@@ -237,6 +240,7 @@ export function CampusImportModal({
     setPortalRegPass('');
     setPortalCampusPass('');
     setDetectedCareer('');
+    setDetectedStudentName('');
     setRawText('');
     setSelectedFile(null);
     onClose();
@@ -373,7 +377,9 @@ export function CampusImportModal({
       }
 
       const careerFromDoc = String(data.detectedCareer || '').trim();
+      const studentNameFromDoc = String(data.studentName || '').trim();
       setDetectedCareer(careerFromDoc);
+      setDetectedStudentName(studentNameFromDoc);
 
       const rows: ParsedCampusGrade[] = (data.grades || []).map(
         (g: Omit<ParsedCampusGrade, 'selected'>) => {
@@ -416,7 +422,8 @@ export function CampusImportModal({
               matchedExistingCode: r.matchedExistingCode,
             })),
             fallbackPeriod,
-            careerFromDoc
+            careerFromDoc,
+            studentNameFromDoc
           );
 
           setAutoCompleted({
@@ -455,7 +462,8 @@ export function CampusImportModal({
             matchedExistingCode: r.matchedExistingCode,
           })),
           fallbackPeriod,
-          careerFromDoc
+          careerFromDoc,
+          studentNameFromDoc
         );
 
         setAutoCompleted({
@@ -594,7 +602,8 @@ export function CampusImportModal({
           matchedExistingCode: r.matchedExistingCode,
         })),
         fallbackPeriod,
-        detectedCareer
+        detectedCareer,
+        detectedStudentName
       );
       setAutoCompleted({
         summary,

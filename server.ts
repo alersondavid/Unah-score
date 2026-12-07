@@ -282,6 +282,7 @@ interface StoredUnahCredentials {
   campusPassword?: string;
   accountNumber: string;
   institutionalEmail?: string;
+  studentName?: string;
   qrProfileUrl?: string;
   linkedAt: string;
   lastSyncAt?: string;
@@ -731,9 +732,181 @@ function extractCareerFromRegistroText(text: string): string {
   return candidate.slice(0, 160);
 }
 
+function sanitizeExtractedStudentName(raw: string): string {
+  const cleaned = decodeBasicHtmlEntities(String(raw ?? ''))
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:19|20)\d{9}\s*(?:[-|:•·]+\s*|\s+)/, '')
+    .replace(
+      /^(?:nombre(?:\s+completo|\s+del\s+estudiante|\s+del\s+alumno|\s+estudiante|\s+alumno|\s+y\s+apellidos?)?|nombres?(?:\s+y\s+apellidos?)?|apellidos?(?:\s+y\s+nombres?)?|estudiante|alumno|bienvenid[oa](?:\s*\(a\))?|usuario)\s*(?:[:|-]+|\s+(?=[A-ZÁÉÍÓÚÑ]{2}))\s*/i,
+      ''
+    )
+    .replace(
+      /\s+(?:No\.?\s*de\s*Cuenta|N[úu]mero\s+de\s+Cuenta|Cuenta|Carrera|Centro(?:\s+Regional)?|Índice|Indice|Período|Periodo|Identidad|Estado|Correo|Facultad|Modalidad|Plan\s+de\s+Estudio|Secci[oó]n|Sede)\b[\s\S]*$/i,
+      ''
+    )
+    .replace(/^[-|:•·,\s]+|[-|:•·,\s]+$/g, '')
+    .trim();
+
+  if (
+    cleaned.length < 4 ||
+    cleaned.length > 120 ||
+    /\d/.test(cleaned) ||
+    cleaned.includes('@') ||
+    /https?:\/\/|www\./i.test(cleaned) ||
+    /\b(?:iniciar\s+sesi|contrase|registro\s+unah|sistema\s+de\s+registro|campus\s+virtual|universidad\s+nacional|cerrar\s+sesi|olvid[oó]|ver\s+perfil|p[aá]gina\s+principal|tablero|[aá]rea\s+personal|forma\s*0?3|historial\s+acad|art[ií]culo\s*140|voae|no\s+disponible|sin\s+nombre|no\s+encontrad[oa]|no\s+aplica|sin\s+datos|ingenier[ií]a|licenciatura|facultad|carrera|departamento|plan\s+de\s+estudio|ciudad\s+universitaria|centro\s+regional|valle\s+de\s+sula)\b/i.test(
+      cleaned
+    ) ||
+    /^(?:estudiante\s+unah|usuario|estudiante|alumno|nombre(?:\s+completo)?|nombres?|apellidos?)$/i.test(
+      cleaned
+    )
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function pickBestStudentName(candidates: Array<string | undefined | null>): string {
+  const valid = candidates
+    .map((c) => sanitizeExtractedStudentName(String(c ?? '')))
+    .filter(Boolean);
+  if (valid.length === 0) return '';
+
+  let best = valid[0];
+  let bestScore = -1;
+  for (const cand of valid) {
+    const words = cand.split(/\s+/).filter((w) => w.length >= 2);
+    const score = (words.length >= 2 ? 100 : 0) + Math.min(words.length, 6) * 10 + Math.min(cand.length, 50) * 0.1;
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+function extractStudentNameFromHtml(rawHtml: string, plainText = ''): string {
+  const candidates: string[] = [];
+
+  if (rawHtml) {
+    const aspIdRe =
+      /<(?:span|label|div|p|td|th|strong|b|h[1-6]|a)[^>]*\b(?:id|name)=["'][^"']*(?:lbl|lb|label|txt|hf|hdn|spn)?[_-]?(?:nombre(?:completo|estudiante|alumno|est)?|nombres|apellidos|estudiante|alumno|fullname|studentname|bienvenid[oa]|usuario(?:nombre)?)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|label|div|p|td|th|strong|b|h[1-6]|a)>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = aspIdRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const inputValRe =
+      /<input[^>]*\b(?:id|name)=["'][^"']*(?:txt|lbl|hf|hdn)?[_-]?(?:nombre(?:completo|estudiante|alumno)?|fullname|studentname)[^"']*["'][^>]*\bvalue=["']([^"']{4,120})["']/gi;
+    while ((m = inputValRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const nombresMatch = rawHtml.match(
+      /(?:id|name)=["'][^"']*(?:lbl|txt)[_-]?nombres?[^"']*["'][^>]*>([^<]{2,60})</i
+    );
+    const apellidosMatch = rawHtml.match(
+      /(?:id|name)=["'][^"']*(?:lbl|txt)[_-]?apellidos?[^"']*["'][^>]*>([^<]{2,60})</i
+    );
+    if (nombresMatch?.[1] && apellidosMatch?.[1]) {
+      candidates.push(`${nombresMatch[1].trim()} ${apellidosMatch[1].trim()}`);
+    }
+
+    // Adjacent table cells (<td>Nombre...</td><td>VALUE</td>)
+    const tablePairRe =
+      /<t[hd][^>]*>[\s\S]{0,120}?(?:Nombre(?:\s+(?:Completo|del\s+Estudiante|del\s+Alumno|Estudiante|Alumno|y\s+Apellidos?))?|Nombres\s+y\s+Apellidos|Apellidos\s+y\s+Nombres|Estudiante|Alumno)\s*:?\s*<\/t[hd]>\s*<td[^>]*>([\s\S]{4,180}?)<\/td>/gi;
+    while ((m = tablePairRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    // Moodle user menu, Boost avatar initials, userpicture alt/title, profile links & inline JSON
+    const moodleUserTextRe = /<span[^>]*class=["'][^"']*\busertext\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi;
+    while ((m = moodleUserTextRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const moodleAvatarImgRe =
+      /<img[^>]+(?:alt|title)=["'](?:Imagen de|Picture of)\s+([^"']{4,120})["']/gi;
+    while ((m = moodleAvatarImgRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const moodleInitialsRe =
+      /<span[^>]*class=["'][^"']*\buserinitials\b[^"']*["'][^>]*(?:title|aria-label)=["']([^"']{4,120})["']/gi;
+    while ((m = moodleInitialsRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const dataFullNameRe = /\bdata-user-fullname=["']([^"']{4,120})["']/gi;
+    while ((m = dataFullNameRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const jsonFullNameRe = /"(?:userfullname|fullname|studentName)"\s*:\s*"([^"\\]{4,120})"/gi;
+    while ((m = jsonFullNameRe.exec(rawHtml)) !== null) {
+      candidates.push(m[1]);
+    }
+
+    const moodleHeaderMatch = rawHtml.match(
+      /<div[^>]*class=["'][^"]*page-header-headings[^"]*["'][^>]*>[\s\S]*?<h1[^>]*>([\s\S]*?)<\/h1>/i
+    );
+    if (moodleHeaderMatch?.[1]) {
+      candidates.push(moodleHeaderMatch[1]);
+    }
+
+    const titleProfileMatch =
+      rawHtml.match(
+        /<title>\s*([^<:|\n]{4,120})\s*:\s*(?:Perfil|Ver perfil|Profile|Calificaciones|Grades|[ÁA]rea personal|Dashboard)/i
+      ) ||
+      rawHtml.match(
+        /<title>\s*(?:Perfil|Ver perfil|Profile|Calificaciones|Grades|[ÁA]rea personal|Vista general[^:]*)\s*:\s*([^<:|\n]{4,120})/i
+      );
+    if (titleProfileMatch?.[1]) {
+      candidates.push(titleProfileMatch[1]);
+    }
+
+    const profileLinkRe =
+      /<a[^>]*href=["'][^"']*\/user\/profile\.php[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+    while ((m = profileLinkRe.exec(rawHtml)) !== null) {
+      const stripped = m[1].replace(/<span[^>]*class=["'][^"]*userinitials[^"]*["'][^>]*>[\s\S]*?<\/span>/gi, ' ');
+      candidates.push(stripped);
+    }
+  }
+
+  const effectivePlain = plainText || (rawHtml ? htmlToStructuredText(rawHtml) : '');
+  if (effectivePlain) {
+    const namePatterns = [
+      /(?:^|\n|\|)\s*(?:Nombre(?:\s+(?:Completo|del\s+Estudiante|del\s+Alumno|Estudiante|Alumno|y\s+Apellidos?))?|Nombres(?:\s+y\s+Apellidos?)?|Apellidos\s+y\s+Nombres)\s*(?:[:\t|]+\s*|\s*\n\s*)([^\n\t|<>]{4,100})/gi,
+      /(?:^|\n|\|)\s*(?:Estudiante|Alumno)\s*(?:[:\t|]+\s*|\s*\n\s*)([^\n\t|<>]{4,100})/gi,
+      /(?:^|\n|\|)\s*Bienvenid[oa](?:\s*\(a\))?\s*[:,.\t| -]+\s*([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ,.' -]{4,95})/gi,
+      /\b(?:19|20)\d{9}\s*(?:[-|:•·]\s*|\t+|\s{2,})([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ,.' -]{5,90})/g,
+    ];
+    for (const re of namePatterns) {
+      let pm: RegExpExecArray | null;
+      while ((pm = re.exec(effectivePlain)) !== null) {
+        if (pm[1]) candidates.push(pm[1]);
+      }
+    }
+
+    const nombresPlain = effectivePlain.match(
+      /(?:^|\n|\|)\s*Nombres?\s*(?:[:\t|]+\s*|\s*\n\s*)([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ'. -]{2,50})/i
+    );
+    const apellidosPlain = effectivePlain.match(
+      /(?:^|\n|\|)\s*Apellidos?\s*(?:[:\t|]+\s*|\s*\n\s*)([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ'. -]{2,50})/i
+    );
+    if (nombresPlain?.[1] && apellidosPlain?.[1]) {
+      candidates.push(`${nombresPlain[1].trim()} ${apellidosPlain[1].trim()}`);
+    }
+  }
+
+  return pickBestStudentName(candidates);
+}
+
 function extractRegistroStudentProfile(
   plainText: string,
-  sourceUrl = ''
+  sourceUrl = '',
+  rawHtml = ''
 ): {
   studentName: string;
   studentAccountNumber: string;
@@ -764,27 +937,7 @@ function extractRegistroStudentProfile(
     }
   }
 
-  let studentName = '';
-  const namePatterns = [
-    /(?:^|\n|\|)\s*Nombre(?:\s+Completo|\s+del\s+Estudiante|\s+Estudiante)?\s*[:\t]+\s*([^\n\t|<>]{4,95})/i,
-    /(?:^|\n|\|)\s*(?:Estudiante|Alumno|Nombre)\s*[:\t]+\s*([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ'. -]{4,90})/i,
-  ];
-  for (const re of namePatterns) {
-    const m = plainText.match(re);
-    if (!m?.[1]) continue;
-    const cleaned = m[1]
-      .replace(/\s+(?:Cuenta|Carrera|Centro|Índice|Indice|Período|Periodo)\b[\s\S]*$/i, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-    if (
-      cleaned.length >= 4 &&
-      !/^\d+$/.test(cleaned) &&
-      !/iniciar sesi|usuario|contrase|registro/i.test(cleaned)
-    ) {
-      studentName = cleaned.slice(0, 120);
-      break;
-    }
-  }
+  const studentName = extractStudentNameFromHtml(rawHtml, plainText);
 
   const detectedCareer = extractCareerFromRegistroText(plainText);
 
@@ -1012,7 +1165,7 @@ function discoverRegistroStudentLinks(html: string, baseUrl: string): string[] {
   const urlPatterns = [
     /<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
     /<(?:iframe|frame)\b[^>]*\bsrc=["']([^"']+)["'][^>]*>()/gi,
-    /(?:window\.open|location(?:\.href)?\s*=)\s*\(?\s*["']([^"']+\.aspx[^"']*)["']()/gi,
+    /(?:window\.open|location(?:\.href)?\s*=|location\.(?:replace|assign))\s*\(?\s*["']([^"']+\.aspx[^"']*)["']()/gi,
   ];
   const relevantRe =
     /historial|calificaci|notas|forma\s*0?3|matricul|carnet|credencial|voae|140|estudiante|academ|perfil|profile|datos|resumen|actividades|constancia|articulo|horas|inicio|home|principal|menu|ficha|expediente/i;
@@ -1051,7 +1204,8 @@ interface RegistroPostBackTarget {
 function discoverRegistroPostBackTargets(html: string): RegistroPostBackTarget[] {
   const targets: RegistroPostBackTarget[] = [];
   const seen = new Set<string>();
-  const priorityRe = /perfil|voae|art[íi]culo\s*140|art\.?\s*140|horas\s*(?:voae|140)/i;
+  const priorityRe =
+    /perfil|carnet|credencial|foto|voae|art[íi]culo\s*140|art\.?\s*140|horas\s*(?:voae|140)/i;
   const excludeRe = /logout|salir|cerrar|cancelar|eliminar|recuperar/i;
 
   const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
@@ -1180,35 +1334,97 @@ function isAllowedUnahHost(hostname: string): boolean {
   );
 }
 
+function detectRasterImageMime(buf: Buffer, headerMime: string): string | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buf.length >= 6 && /^GIF8[79]a$/.test(buf.subarray(0, 6).toString('ascii'))) {
+    return 'image/gif';
+  }
+  const cleanHeader = headerMime.split(';')[0].trim().toLowerCase();
+  if (cleanHeader === 'image/jpg' || cleanHeader === 'image/pjpeg') return 'image/jpeg';
+  if (cleanHeader === 'image/x-png') return 'image/png';
+  if (/^image\/(png|jpeg|webp|gif)$/i.test(cleanHeader)) return cleanHeader;
+  return null;
+}
+
 async function fetchUnahImageAsDataUrl(
   rawUrl: string,
-  cookieHeader: string
+  cookieHeader: string,
+  options?: { jar?: SimpleCookieJar; referer?: string }
 ): Promise<string | undefined> {
   try {
     const parsed = new URL(rawUrl);
     if (!isAllowedUnahHost(parsed.hostname)) return undefined;
-    const imgResp = await fetch(parsed.toString(), {
-      redirect: 'follow',
-      headers: {
-        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-      },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (imgResp.url) {
-      const finalParsed = new URL(imgResp.url);
-      if (!isAllowedUnahHost(finalParsed.hostname)) return undefined;
+
+    let imgResp: globalThis.Response;
+    if (options?.jar) {
+      const res = await fetchWithCookies(options.jar, parsed.toString(), {
+        method: 'GET',
+        timeoutMs: 5500,
+        headers: {
+          ...(options.referer ? { Referer: options.referer } : {}),
+        },
+      });
+      imgResp = res.response;
+      if (res.finalUrl) {
+        const finalParsed = new URL(res.finalUrl);
+        if (!isAllowedUnahHost(finalParsed.hostname)) return undefined;
+      }
+    } else {
+      imgResp = await fetch(parsed.toString(), {
+        redirect: 'follow',
+        headers: {
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          ...(options?.referer ? { Referer: options.referer } : {}),
+          'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
+        },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (imgResp.url) {
+        const finalParsed = new URL(imgResp.url);
+        if (!isAllowedUnahHost(finalParsed.hostname)) return undefined;
+      }
     }
+
+    if (!imgResp.ok) return undefined;
     const ct = (imgResp.headers.get('content-type') || '').toLowerCase();
-    if (!imgResp.ok || !ct.startsWith('image/') || ct.includes('svg')) {
+    if (ct.includes('svg') || ct.includes('text/html') || ct.includes('application/json')) {
       return undefined;
     }
+
     const buf = Buffer.from(await imgResp.arrayBuffer());
-    if (buf.length <= 200 || buf.length >= 1_500_000) {
+    if (buf.length < 120 || buf.length >= 2_500_000) {
       return undefined;
     }
-    const mime = ct.split(';')[0].trim();
-    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(mime)) {
+
+    const headText = buf.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+    if (headText.startsWith('<!doctype') || headText.startsWith('<html') || headText.startsWith('<svg')) {
+      return undefined;
+    }
+
+    const mime = detectRasterImageMime(buf, ct);
+    if (!mime) {
       return undefined;
     }
     return `data:${mime};base64,${buf.toString('base64')}`;
@@ -1221,19 +1437,23 @@ async function extractStudentPhotoFromHtml(
   html: string,
   baseUrl: string,
   cookieHeader: string,
-  accountNumberHint = ''
+  accountNumberHint = '',
+  jar?: SimpleCookieJar
 ): Promise<string | undefined> {
   if (!html) return undefined;
-  const imgTagRe = /<img\b[^>]*>/gi;
+  const imgTagRe = /<(?:img|input)\b[^>]*>/gi;
   const candidates: string[] = [];
   let match: RegExpExecArray | null;
 
   while ((match = imgTagRe.exec(html)) !== null) {
     const tag = match[0];
+    if (/^<input\b/i.test(tag) && !/\btype=["']image["']/i.test(tag)) {
+      continue;
+    }
     const srcMatch =
       tag.match(/\bsrc=["']([^"']+)["']/i) || tag.match(/\bdata-src=["']([^"']+)["']/i);
     if (!srcMatch?.[1]) continue;
-    const rawSrc = srcMatch[1].trim();
+    const rawSrc = decodeBasicHtmlEntities(srcMatch[1]).trim();
     if (!rawSrc || rawSrc.startsWith('javascript:')) continue;
 
     const idAttr = tag.match(/\bid=["']([^"']*)["']/i)?.[1] ?? '';
@@ -1242,10 +1462,11 @@ async function extractStudentPhotoFromHtml(
     const metaCombined = `${rawSrc} ${idAttr} ${altAttr} ${classAttr}`.toLowerCase();
 
     if (
-      /logo|escudo|banner|favicon|sprite|spinner|loading|spacer|placeholder|bandera|unah-logo|qrcode|codigo[-_]?qr|barcode/.test(
+      (/logo|escudo|banner|favicon|sprite|spinner|loading|spacer|placeholder|bandera|unah-logo|qrcode|codigo[-_]?qr|barcode|defaultuserpic|\/theme\/image\.php\/.*\/u\/f\d/i.test(
         metaCombined
       ) &&
-      !/userpicture/.test(metaCombined)
+        !/userpicture/.test(metaCombined)) ||
+      /defaultuserpic/i.test(metaCombined)
     ) {
       continue;
     }
@@ -1254,10 +1475,10 @@ async function extractStudentPhotoFromHtml(
       Boolean(accountNumberHint) && metaCombined.includes(accountNumberHint.toLowerCase());
     const looksLikeStudentPhoto =
       matchesAccount ||
-      /(?:foto|carnet|credencial|estudiante|perfil|avatar|userpicture|retrato|fotografia|mostrarfoto|mostrarimagen|obtenerimagen|verimagen|imagenestudiante|verfoto|fotos\/|pluginfile\.php[^"']*\/user\/icon)/i.test(
+      /(?:foto|carnet|credencial|estudiante|perfil|avatar|userpicture|retrato|fotografia|mostrarfoto|mostrarimagen|obtenerimagen|verimagen|imagenestudiante|verfoto|imgfoto|image1|fotoestudiante|vercarnet|carnet\.ashx|foto\.ashx|fotos\/|handlers\/.*foto|pluginfile\.php[^"']*\/user\/icon)/i.test(
         metaCombined
       ) ||
-      (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawSrc) && rawSrc.length > 3500);
+      (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawSrc) && rawSrc.length >= 600);
 
     if (looksLikeStudentPhoto) {
       candidates.push(rawSrc);
@@ -1268,10 +1489,10 @@ async function extractStudentPhotoFromHtml(
   const bgUrlRe = /background-image\s*:\s*url\(\s*["']?([^"')]+)["']?\s*\)/gi;
   let bgMatch: RegExpExecArray | null;
   while ((bgMatch = bgUrlRe.exec(html)) !== null) {
-    const rawBg = bgMatch[1]?.trim() || '';
+    const rawBg = decodeBasicHtmlEntities(bgMatch[1]?.trim() || '');
     if (!rawBg) continue;
     if (
-      /foto|carnet|credencial|estudiante|perfil|retrato|mostrarimagen/i.test(rawBg) ||
+      /foto|carnet|credencial|estudiante|perfil|retrato|mostrarimagen|verfoto/i.test(rawBg) ||
       (accountNumberHint && rawBg.includes(accountNumberHint))
     ) {
       candidates.push(rawBg);
@@ -1280,7 +1501,8 @@ async function extractStudentPhotoFromHtml(
 
   for (const rawSrc of candidates) {
     if (rawSrc.startsWith('data:image/')) {
-      if (rawSrc.length <= 900_000) return rawSrc;
+      const compactDataUrl = rawSrc.replace(/\s+/g, '');
+      if (compactDataUrl.length <= 900_000) return compactDataUrl;
       continue;
     }
     try {
@@ -1291,11 +1513,17 @@ async function extractStudentPhotoFromHtml(
       if (/\/pluginfile\.php\/.*\/user\/icon\/.*\/f[23]\b/i.test(resolved.pathname)) {
         const hiResUrl = new URL(resolved.toString());
         hiResUrl.pathname = hiResUrl.pathname.replace(/\/f[23]\b/i, '/f1');
-        const hiRes = await fetchUnahImageAsDataUrl(hiResUrl.toString(), cookieHeader);
+        const hiRes = await fetchUnahImageAsDataUrl(hiResUrl.toString(), cookieHeader, {
+          jar,
+          referer: baseUrl,
+        });
         if (hiRes) return hiRes;
       }
 
-      const dataUrl = await fetchUnahImageAsDataUrl(resolved.toString(), cookieHeader);
+      const dataUrl = await fetchUnahImageAsDataUrl(resolved.toString(), cookieHeader, {
+        jar,
+        referer: baseUrl,
+      });
       if (dataUrl) return dataUrl;
     } catch {
       // Skip invalid URL
@@ -1808,11 +2036,20 @@ async function fetchVoaeDataWithToken(
   message: string;
 }> {
   const bearerHeader = normalizeVoaeBearerToken(authTokenHeader);
-  const userRow = loginBody.data?.[0];
-  const studentName = [userRow?.firstName, userRow?.lastName]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
+  const rawLoginData = Array.isArray(loginBody.data)
+    ? (loginBody.data[0] as Record<string, unknown> | undefined)
+    : ((loginBody.data as unknown as Record<string, unknown> | undefined) || undefined);
+  const userRow = (rawLoginData || {}) as Record<string, unknown>;
+  let studentName = pickBestStudentName([
+    [userRow.firstName, userRow.middleName, userRow.secondName, userRow.lastName, userRow.secondLastName]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' '),
+    [userRow.nombres, userRow.apellidos].filter((v) => typeof v === 'string' && v.trim()).join(' '),
+    typeof userRow.fullName === 'string' ? userRow.fullName : '',
+    typeof userRow.studentName === 'string' ? userRow.studentName : '',
+    typeof userRow.nombreCompleto === 'string' ? userRow.nombreCompleto : '',
+    typeof userRow.name === 'string' ? userRow.name : '',
+  ]);
 
   const voaeHeaders = {
     'Auth-Token': bearerHeader,
@@ -2403,18 +2640,18 @@ async function attemptRegistroUnahSync(
       detectedCareer = det.detectedCareer;
     }
 
-    const histProfile = extractRegistroStudentProfile(histPlain, histFinalUrl);
-    const postProfile = extractRegistroStudentProfile(htmlToStructuredText(postHtml), postUrl);
+    const histProfile = extractRegistroStudentProfile(histPlain, histFinalUrl, histHtml);
+    const postProfile = extractRegistroStudentProfile(htmlToStructuredText(postHtml), postUrl, postHtml);
     detectedCareer = detectedCareer || histProfile.detectedCareer || postProfile.detectedCareer;
-    studentName = histProfile.studentName || postProfile.studentName;
+    studentName = pickBestStudentName([histProfile.studentName, postProfile.studentName]);
     detectedFaculty = histProfile.detectedFaculty || postProfile.detectedFaculty;
 
     const cookieHeader = jar.toHeader();
     carnetImageUrl =
       (!histBouncedToLogin
-        ? await extractStudentPhotoFromHtml(histHtml, histFinalUrl, cookieHeader, cleanAccount)
+        ? await extractStudentPhotoFromHtml(histHtml, histFinalUrl, cookieHeader, cleanAccount, jar)
         : undefined) ||
-      (await extractStudentPhotoFromHtml(postHtml, postUrl, cookieHeader, cleanAccount));
+      (await extractStudentPhotoFromHtml(postHtml, postUrl, cookieHeader, cleanAccount, jar));
 
     let forma03Courses: UnahSyncCourse[] = [];
     let art140Hours: Art140HoursServer | undefined;
@@ -2487,6 +2724,14 @@ async function attemptRegistroUnahSync(
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CalificacionesPeriodo.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/MenuEstudiantes.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CarnetEstudiantil.aspx',
+      `${baseStudentRoot}CarnetEstudiantil.aspx`,
+      `${baseStudentRoot}Carnet.aspx`,
+      `${baseStudentRoot}VerCarnet.aspx`,
+      `${baseStudentRoot}CarnetDigital.aspx`,
+      `${baseStudentRoot}Credencial.aspx`,
+      `${baseStudentRoot}FotoEstudiante.aspx`,
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Carnet.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/VerCarnet.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/VOAE.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/HorasVOAE.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Articulo140.aspx',
@@ -2495,7 +2740,7 @@ async function attemptRegistroUnahSync(
     ]);
     extraPagesSet.delete(historialUrl);
 
-    const extraRegistroPages = Array.from(extraPagesSet).slice(0, 24);
+    const extraRegistroPages = Array.from(extraPagesSet).slice(0, 28);
     const seenVisitedUrls = new Set<string>([histFinalUrl]);
     let altHistPlain = '';
 
@@ -2516,8 +2761,10 @@ async function attemptRegistroUnahSync(
         collectedHtmlSources.push({ url: extraFinalUrl, html: extraHtml });
 
         const extraPlain = htmlToStructuredText(extraHtml);
-        const extraProfile = extractRegistroStudentProfile(extraPlain, extraFinalUrl);
-        if (!studentName && extraProfile.studentName) studentName = extraProfile.studentName;
+        const extraProfile = extractRegistroStudentProfile(extraPlain, extraFinalUrl, extraHtml);
+        if (extraProfile.studentName) {
+          studentName = pickBestStudentName([studentName, extraProfile.studentName]);
+        }
         if (!detectedCareer && extraProfile.detectedCareer) detectedCareer = extraProfile.detectedCareer;
         if (!detectedFaculty && extraProfile.detectedFaculty) detectedFaculty = extraProfile.detectedFaculty;
 
@@ -2526,14 +2773,15 @@ async function attemptRegistroUnahSync(
             extraHtml,
             extraFinalUrl,
             jar.toHeader(),
-            cleanAccount
+            cleanAccount,
+            jar
           );
         }
 
-        // Discover nested links from menu, home, profile, or VOAE pages
-        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio|Perfil|Datos|VOAE|Art140|Resumen|Home/i.test(extraFinalUrl)) {
+        // Discover nested links from menu, home, profile, carnet, or VOAE pages
+        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio|Perfil|Carnet|Credencial|Datos|VOAE|Art140|Resumen|Home/i.test(extraFinalUrl)) {
           for (const nestedUrl of discoverRegistroStudentLinks(extraHtml, extraFinalUrl)) {
-            if (!seenVisitedUrls.has(nestedUrl) && !extraPagesSet.has(nestedUrl) && extraPagesSet.size < 32) {
+            if (!seenVisitedUrls.has(nestedUrl) && !extraPagesSet.has(nestedUrl) && extraPagesSet.size < 36) {
               extraPagesSet.add(nestedUrl);
               extraRegistroPages.push(nestedUrl);
             }
@@ -2567,13 +2815,13 @@ async function attemptRegistroUnahSync(
       }
     }
 
-    // If GET links did not expose Art. 140 hours or VOAE SSO token yet, follow ASP.NET PostBack Perfil/VOAE buttons
+    // If GET links did not expose Art. 140 hours or Carnet photo yet, follow ASP.NET PostBack Perfil/Carnet/VOAE buttons
     const currentArtSum = art140Hours
       ? art140Hours.cientifico + art140Hours.cultural + art140Hours.deportivo + art140Hours.social
       : 0;
-    if (currentArtSum === 0) {
+    if (currentArtSum === 0 || !carnetImageUrl) {
       const triedPostBacks = new Set<string>();
-      for (const src of collectedHtmlSources.slice(0, 5)) {
+      for (const src of collectedHtmlSources.slice(0, 6)) {
         const pbTargets = discoverRegistroPostBackTargets(src.html);
         for (const pb of pbTargets) {
           const key = `${pb.kind}:${pb.eventTarget}:${pb.submitName || ''}`;
@@ -2583,10 +2831,26 @@ async function attemptRegistroUnahSync(
           if (pbRes) {
             collectedHtmlSources.push({ url: pbRes.finalUrl, html: pbRes.html });
             mergeDetectedArt140(pbRes.html);
+            const pbPlain = htmlToStructuredText(pbRes.html);
+            const pbProfile = extractRegistroStudentProfile(pbPlain, pbRes.finalUrl, pbRes.html);
+            if (pbProfile.studentName) {
+              studentName = pickBestStudentName([studentName, pbProfile.studentName]);
+            }
+            if (!detectedCareer && pbProfile.detectedCareer) detectedCareer = pbProfile.detectedCareer;
+            if (!detectedFaculty && pbProfile.detectedFaculty) detectedFaculty = pbProfile.detectedFaculty;
+            if (!carnetImageUrl) {
+              carnetImageUrl = await extractStudentPhotoFromHtml(
+                pbRes.html,
+                pbRes.finalUrl,
+                jar.toHeader(),
+                cleanAccount,
+                jar
+              );
+            }
           }
-          if (triedPostBacks.size >= 4) break;
+          if (triedPostBacks.size >= 6) break;
         }
-        if (triedPostBacks.size >= 4) break;
+        if (triedPostBacks.size >= 6) break;
       }
     }
 
@@ -2609,6 +2873,9 @@ async function attemptRegistroUnahSync(
             deportivo: Math.max(ssoVoae.hours.deportivo, detSum > 0 && art140Hours ? art140Hours.deportivo : 0),
             social: Math.max(ssoVoae.hours.social, detSum > 0 && art140Hours ? art140Hours.social : 0),
           };
+        }
+        if (ssoVoae.studentName) {
+          studentName = pickBestStudentName([studentName, ssoVoae.studentName]);
         }
         if (ssoVoae.activities.length > 0) {
           voaeActivities = ssoVoae.activities;
@@ -2673,6 +2940,50 @@ async function attemptRegistroUnahSync(
       }
     }
 
+    if (!studentName && process.env.GEMINI_API_KEY && collectedHtmlSources.length > 0) {
+      try {
+        const prioritizedSources = [...collectedHtmlSources].sort((a, b) => {
+          const score = (u: string) =>
+            /Historial|Perfil|Datos|Forma03|MainEstudiantes|MenuEstudiantes/i.test(u) ? 1 : 0;
+          return score(b.url) - score(a.url);
+        });
+        const snippet = prioritizedSources
+          .slice(0, 5)
+          .map((s) => htmlToStructuredText(s.html).slice(0, 4500))
+          .join('\n---\n')
+          .slice(0, 18000);
+        if (snippet.trim().length > 40) {
+          const aiNameResp = await generateWithResilience({
+            contents: `Extrae únicamente el nombre completo del estudiante (studentName), carrera (detectedCareer) y facultad (detectedFaculty) de estas páginas oficiales de Registro UNAH:\n${snippet}`,
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                studentName: { type: Type.STRING },
+                detectedCareer: { type: Type.STRING },
+                detectedFaculty: { type: Type.STRING },
+              },
+            },
+          });
+          const aiNameParsed = JSON.parse((aiNameResp.text ?? '{}').trim()) as {
+            studentName?: string;
+            detectedCareer?: string;
+            detectedFaculty?: string;
+          };
+          if (aiNameParsed.studentName) {
+            studentName = pickBestStudentName([studentName, aiNameParsed.studentName]);
+          }
+          if (!detectedCareer && aiNameParsed.detectedCareer) {
+            detectedCareer = aiNameParsed.detectedCareer.trim().slice(0, 160);
+          }
+          if (!detectedFaculty && aiNameParsed.detectedFaculty) {
+            detectedFaculty = aiNameParsed.detectedFaculty.trim().slice(0, 120);
+          }
+        }
+      } catch {
+        // Ignore optional AI name extraction fallback
+      }
+    }
+
     // Fallback: if Registro Historial page loaded (not bounced) and contains course codes in HTML, use AI structured parsing
     const aiHistCandidate = !histBouncedToLogin && /\b[A-Z]{2,5}-?\d{3,4}\b/.test(histPlain)
       ? histPlain
@@ -2717,7 +3028,9 @@ async function attemptRegistroUnahSync(
             observation?: string;
           }>;
         };
-        if (!studentName && aiParsed.studentName) studentName = aiParsed.studentName.trim().slice(0, 120);
+        if (aiParsed.studentName) {
+          studentName = pickBestStudentName([studentName, aiParsed.studentName]);
+        }
         if (!detectedCareer && aiParsed.detectedCareer) {
           detectedCareer = aiParsed.detectedCareer.trim().slice(0, 160);
         }
@@ -2733,7 +3046,7 @@ async function attemptRegistroUnahSync(
                 name,
                 grade: typeof c.grade === 'number' ? Math.min(100, Math.max(0, Math.round(c.grade))) : null,
                 uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
-                period: String(c.period || '').slice(0, 48),
+                period: String(c.period ?? '').slice(0, 48),
                 observation: String(c.observation || 'APR').trim().toUpperCase().slice(0, 24),
                 matchedExistingCode: matched ? matched.code : '',
                 courseType: inferCourseTypeServer(name),
@@ -3152,11 +3465,15 @@ async function attemptCampusVirtualOnHost(
     const courses = Array.from(courseMap.values());
 
     let carnetImageUrl =
-      (await extractStudentPhotoFromHtml(gradesHtml, gradesFinalUrl || activeOverviewUrl, jar.toHeader())) ||
-      (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${activeHost}/my/`, jar.toHeader()) : undefined) ||
-      (await extractStudentPhotoFromHtml(postHtml, postFinalUrl || loginUrl, jar.toHeader()));
+      (await extractStudentPhotoFromHtml(gradesHtml, gradesFinalUrl || activeOverviewUrl, jar.toHeader(), '', jar)) ||
+      (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${activeHost}/my/`, jar.toHeader(), '', jar) : undefined) ||
+      (await extractStudentPhotoFromHtml(postHtml, postFinalUrl || loginUrl, jar.toHeader(), '', jar));
 
-    let studentName = '';
+    let studentName = pickBestStudentName([
+      extractStudentNameFromHtml(gradesHtml),
+      extractStudentNameFromHtml(myHtml),
+      extractStudentNameFromHtml(postHtml),
+    ]);
     let studentAccountNumber = '';
     let detectedCareer = '';
 
@@ -3172,22 +3489,23 @@ async function attemptCampusVirtualOnHost(
           carnetImageUrl = await extractStudentPhotoFromHtml(
             profHtml,
             profFinalUrl || profileUrl,
-            jar.toHeader()
+            jar.toHeader(),
+            '',
+            jar
           );
         }
         const profPlain = htmlToStructuredText(profHtml);
-        const extracted = extractRegistroStudentProfile(profPlain, profFinalUrl || profileUrl);
+        const extracted = extractRegistroStudentProfile(profPlain, profFinalUrl || profileUrl, profHtml);
         studentAccountNumber = extracted.studentAccountNumber || '';
         detectedCareer = extracted.detectedCareer || '';
-        if (extracted.studentName) {
-          studentName = extracted.studentName;
-        } else {
-          const hMatch = profHtml.match(/<h[12][^>]*>([^<]{4,90})<\/h[12]>/i);
-          const candidate = hMatch?.[1]?.replace(/\s+/g, ' ').trim() || '';
-          if (candidate && !/campus|perfil|profile|moodle|unah/i.test(candidate)) {
-            studentName = candidate.slice(0, 120);
-          }
-        }
+        const headingCandidates = Array.from(
+          profHtml.matchAll(/<h[12][^>]*>([\s\S]{4,120}?)<\/h[12]>/gi)
+        ).map((hm) => hm[1]);
+        studentName = pickBestStudentName([
+          studentName,
+          extracted.studentName,
+          ...headingCandidates,
+        ]);
       }
     } catch {
       // Skip optional Moodle profile fetch
@@ -3875,7 +4193,7 @@ async function startServer() {
     }
 
     const plainText = htmlToStructuredText(html);
-    const profileData = extractRegistroStudentProfile(plainText, finalUrl);
+    const profileData = extractRegistroStudentProfile(plainText, finalUrl, html);
     if (!profileData.studentAccountNumber && storedCreds?.accountNumber) {
       profileData.studentAccountNumber = storedCreds.accountNumber;
     }
@@ -4263,6 +4581,7 @@ async function startServer() {
           status: 'unreachable' as const,
           message: 'Se requiere número de cuenta UNAH y contraseña para consultar Artículo 140.',
           hours: null,
+          studentName: '',
           activities: [] as VoaeActivitySummary[],
         };
       }
@@ -4278,6 +4597,7 @@ async function startServer() {
           status: 'unreachable' as const,
           message: 'No se pudo consultar el portal Artículo 140.',
           hours: null,
+          studentName: '',
           activities: [] as VoaeActivitySummary[],
         }
       );
@@ -4375,11 +4695,12 @@ async function startServer() {
       institutionalEmail: String(params.institutionalEmail || (cleanUser.includes('@') ? cleanUser : ''))
         .trim()
         .toLowerCase(),
-      studentName:
-        registroSync.studentName ||
-        qrResult?.studentName ||
-        campusSync.studentName ||
-        '',
+      studentName: pickBestStudentName([
+        registroSync.studentName,
+        voaePortalSync.studentName,
+        qrResult?.studentName,
+        campusSync.studentName,
+      ]),
       detectedCareer:
         registroSync.detectedCareer ||
         qrResult?.detectedCareer ||
@@ -4610,6 +4931,7 @@ async function startServer() {
           : existingCreds?.campusPassword || cleanCampusPass,
       accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
       institutionalEmail: effectiveCampusEmail || existingCreds?.institutionalEmail,
+      studentName: pickBestStudentName([extraction.studentName, existingCreds?.studentName]) || undefined,
       qrProfileUrl: extraction.qrProfileUrl || cleanQr || existingCreds?.qrProfileUrl || undefined,
       linkedAt: existingCreds?.linkedAt || nowIso,
       lastSyncAt: nowIso,
@@ -4758,6 +5080,12 @@ async function startServer() {
         registroPassword: cleanRegPass,
         accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
         institutionalEmail: isEmail ? effectiveUser : existingCreds?.institutionalEmail,
+        studentName:
+          pickBestStudentName([
+            extraction.studentName,
+            qrInspect.studentName,
+            existingCreds?.studentName,
+          ]) || undefined,
         qrProfileUrl: extraction.qrProfileUrl || qrInspect.url || cleanQr,
         linkedAt: existingCreds?.linkedAt || nowIso,
         lastSyncAt: nowIso,
@@ -4822,6 +5150,7 @@ async function startServer() {
       registroPassword: existingCreds?.registroPassword,
       accountNumber: resolvedAccount,
       institutionalEmail: existingCreds?.institutionalEmail,
+      studentName: pickBestStudentName([qrInspect.studentName, existingCreds?.studentName]) || undefined,
       qrProfileUrl: qrInspect.url || cleanQr,
       linkedAt: existingCreds?.linkedAt || nowIso,
       lastSyncAt: nowIso,
@@ -4866,9 +5195,25 @@ async function startServer() {
     if (!instUser) {
       return res.json({ authenticated: false });
     }
-    const stored = await loadEncryptedUnahCredentials(instUser.uid);
-    const localAccounts = await readLocalAccounts();
+    const [stored, localAccounts, workspace] = await Promise.all([
+      loadEncryptedUnahCredentials(instUser.uid),
+      readLocalAccounts(),
+      readInternalWorkspace(instUser.uid),
+    ]);
     const localAcc = Object.values(localAccounts).find((a) => a.uid === instUser.uid);
+    const workspaceProfile =
+      workspace?.profile && typeof workspace.profile === 'object'
+        ? (workspace.profile as { displayName?: string })
+        : null;
+    const effectiveDisplayName =
+      pickBestStudentName([
+        stored?.studentName,
+        workspaceProfile?.displayName,
+        localAcc?.displayName,
+      ]) ||
+      workspaceProfile?.displayName ||
+      localAcc?.displayName ||
+      '';
     const effectiveEmail = instUser.email || stored?.institutionalEmail || localAcc?.email || '';
     const effectiveAccount = stored?.accountNumber || instUser.accountNumber || '';
     const freshToken = await signInstitutionalSessionToken({
@@ -4883,7 +5228,7 @@ async function startServer() {
       instId: instUser.uid,
       authToken: freshToken,
       email: effectiveEmail,
-      displayName: localAcc?.displayName || '',
+      displayName: effectiveDisplayName,
       accountNumber: effectiveAccount,
       unahLinked: Boolean(stored),
       unahUserMasked: stored ? maskUsername(stored.unahUser) : '',
@@ -5013,7 +5358,40 @@ async function startServer() {
     const authUser = await requireAuthenticatedUser(req, res);
     if (!authUser) return;
 
-    const workspace = await readInternalWorkspace(authUser.uid);
+    const [workspace, stored, localAccounts] = await Promise.all([
+      readInternalWorkspace(authUser.uid),
+      loadEncryptedUnahCredentials(authUser.uid),
+      readLocalAccounts(),
+    ]);
+
+    if (workspace?.profile && typeof workspace.profile === 'object') {
+      const wp = workspace.profile as Record<string, unknown>;
+      const localAcc = Object.values(localAccounts).find((a) => a.uid === authUser.uid);
+      const currentName = String(wp.displayName ?? '').trim();
+      const emailPrefix = String(localAcc?.email || stored?.institutionalEmail || authUser.email || '')
+        .split('@')[0]
+        .trim()
+        .toLowerCase();
+      const currentLower = currentName.toLowerCase();
+      const isCurrentPlaceholder =
+        !currentName ||
+        /^estudiante\s+unah$/i.test(currentName) ||
+        /^cuenta\s+\d+$/i.test(currentName) ||
+        /^\d+$/.test(currentName) ||
+        currentName.includes('@') ||
+        (Boolean(emailPrefix) && currentLower === emailPrefix);
+
+      const bestName = pickBestStudentName([
+        stored?.studentName,
+        isCurrentPlaceholder ? '' : currentName,
+        localAcc?.displayName,
+      ]);
+
+      if (bestName && (isCurrentPlaceholder || bestName !== currentName)) {
+        wp.displayName = bestName;
+      }
+    }
+
     return res.json({ ok: true, workspace });
   });
 
@@ -5042,10 +5420,29 @@ async function startServer() {
       : {}) as Record<string, unknown>;
     const clampHour = (v: unknown) => Math.min(200, Math.max(0, Math.round(Number(v) || 0)));
 
+    const [existingWorkspace, storedCreds] = await Promise.all([
+      readInternalWorkspace(authUser.uid),
+      loadEncryptedUnahCredentials(authUser.uid),
+    ]);
+    const incomingDisplayName = String(p.displayName ?? '').trim().slice(0, 120);
+    const existingDisplayName =
+      existingWorkspace?.profile && typeof existingWorkspace.profile === 'object'
+        ? String((existingWorkspace.profile as { displayName?: string }).displayName ?? '').trim()
+        : '';
+    const incomingIsPlaceholder =
+      !incomingDisplayName ||
+      /^estudiante\s+unah$/i.test(incomingDisplayName) ||
+      /^cuenta\s+\d+$/i.test(incomingDisplayName) ||
+      /^\d+$/.test(incomingDisplayName) ||
+      incomingDisplayName.includes('@');
+    const resolvedSavedName = incomingIsPlaceholder
+      ? pickBestStudentName([storedCreds?.studentName, existingDisplayName]) || incomingDisplayName || 'Estudiante UNAH'
+      : incomingDisplayName;
+
     const sanitizedWorkspace = {
       profile: {
         uid: authUser.uid,
-        displayName: String(p.displayName ?? 'Estudiante UNAH').trim().slice(0, 120),
+        displayName: resolvedSavedName,
         careerName: String(p.careerName ?? 'Carrera UNAH').trim().slice(0, 160),
         facultyName: String(p.facultyName ?? '').trim().slice(0, 120),
         facultyImageUrl: String(p.facultyImageUrl ?? '').slice(0, 75000),
@@ -5305,6 +5702,8 @@ async function startServer() {
       campusPassword: effectiveCampusPass,
       accountNumber: cleanAccount,
       institutionalEmail: emailCandidate || undefined,
+      studentName:
+        pickBestStudentName([extraction.studentName, existingStored?.studentName]) || undefined,
       qrProfileUrl: extraction.qrProfileUrl || cleanQr || undefined,
       linkedAt: existingStored?.linkedAt || nowIso,
       lastSyncAt: nowIso,
@@ -5439,6 +5838,8 @@ async function startServer() {
         institutionalEmail: isCampusEmail
           ? effectiveCampusUser.toLowerCase()
           : existingStored?.institutionalEmail,
+        studentName:
+          pickBestStudentName([extraction.studentName, existingStored?.studentName]) || undefined,
         qrProfileUrl: extraction.qrProfileUrl || existingStored?.qrProfileUrl,
         linkedAt: existingStored?.linkedAt || nowIso,
         lastSyncAt: nowIso,
@@ -5502,6 +5903,7 @@ async function startServer() {
       await saveEncryptedUnahCredentials(authUser.uid, {
         ...stored,
         accountNumber: extraction.accountNumber || stored.accountNumber,
+        studentName: pickBestStudentName([extraction.studentName, stored.studentName]) || undefined,
         qrProfileUrl: extraction.qrProfileUrl || stored.qrProfileUrl,
         lastSyncAt: nowIso,
       });
@@ -5669,6 +6071,7 @@ async function startServer() {
         status: 'synced' | 'invalid_credentials' | 'unreachable';
         hours?: Art140HoursServer;
         activities: VoaeActivitySummary[];
+        studentName?: string;
         source: string;
         registroVerified: boolean;
         message: string;
@@ -5686,6 +6089,7 @@ async function startServer() {
             status: 'synced',
             hours: directRes.hours,
             activities: directRes.activities,
+            studentName: directRes.studentName,
             source: 'articulo140-voae',
             registroVerified: false,
             message: directRes.message,
@@ -5702,6 +6106,7 @@ async function startServer() {
               regSession.voaeActivities && regSession.voaeActivities.length > 0
                 ? regSession.voaeActivities
                 : directRes.activities,
+            studentName: pickBestStudentName([regSession.studentName, directRes.studentName]),
             source:
               regSession.voaeActivities && regSession.voaeActivities.length > 0
                 ? 'articulo140-voae-sso'
@@ -5719,6 +6124,7 @@ async function startServer() {
             status: 'synced',
             hours: directRes.hours,
             activities: directRes.activities,
+            studentName: pickBestStudentName([regSession.studentName, directRes.studentName]),
             source: 'articulo140-voae',
             registroVerified: regSession.status === 'synced',
             message: directRes.message,
@@ -5738,6 +6144,7 @@ async function startServer() {
         return {
           status: regSession.status === 'invalid_credentials' ? 'invalid_credentials' : 'unreachable',
           activities: [],
+          studentName: regSession.studentName,
           source: 'registro-perfil-voae',
           registroVerified: regSession.status === 'synced',
           message: directRes.message || regSession.message,
@@ -5772,11 +6179,13 @@ async function startServer() {
         lastSyncAt: nowIso,
       });
 
-      if (portalRes.registroVerified && storedUnah) {
+      const resolvedVoaeName = pickBestStudentName([portalRes.studentName, storedUnah?.studentName]);
+      if (storedUnah && (portalRes.registroVerified || resolvedVoaeName)) {
         await saveEncryptedUnahCredentials(authUser.uid, {
           ...storedUnah,
           accountNumber: effectiveAcct,
-          registroPassword: cleanVoaePass,
+          ...(portalRes.registroVerified ? { registroPassword: cleanVoaePass } : {}),
+          ...(resolvedVoaeName ? { studentName: resolvedVoaeName } : {}),
           lastSyncAt: nowIso,
         });
       }
@@ -5785,6 +6194,7 @@ async function startServer() {
         ok: true,
         found: true,
         voaeLinked: true,
+        studentName: resolvedVoaeName,
         art140Hours: portalRes.hours,
         activities: portalRes.activities,
         source: portalRes.source,
@@ -5875,10 +6285,19 @@ async function startServer() {
           ...storedVoae,
           lastSyncAt: nowIso,
         });
+        const resolvedNameDirect = pickBestStudentName([voaeDirectRes.studentName, storedUnah?.studentName]);
+        if (storedUnah && resolvedNameDirect && resolvedNameDirect !== storedUnah.studentName) {
+          await saveEncryptedUnahCredentials(authUser.uid, {
+            ...storedUnah,
+            studentName: resolvedNameDirect,
+            lastSyncAt: nowIso,
+          });
+        }
         return res.json({
           ok: true,
           found: true,
           voaeLinked: true,
+          studentName: resolvedNameDirect,
           art140Hours: voaeDirectRes.hours,
           activities: voaeDirectRes.activities,
           source: 'articulo140-voae',
@@ -5909,6 +6328,7 @@ async function startServer() {
           ok: true,
           found: true,
           voaeLinked: true,
+          studentName: pickBestStudentName([voaeDirectRes.studentName]),
           art140Hours: voaeDirectRes.hours,
           activities: voaeDirectRes.activities,
           source: 'articulo140-voae',
@@ -5971,10 +6391,19 @@ async function startServer() {
         linkedAt: storedVoae?.linkedAt || nowIso,
         lastSyncAt: nowIso,
       });
+      const resolvedNamePortal = pickBestStudentName([portalFromUnah.studentName, storedUnah.studentName]);
+      if (resolvedNamePortal && resolvedNamePortal !== storedUnah.studentName) {
+        await saveEncryptedUnahCredentials(authUser.uid, {
+          ...storedUnah,
+          studentName: resolvedNamePortal,
+          lastSyncAt: nowIso,
+        });
+      }
       return res.json({
         ok: true,
         found: true,
         voaeLinked: true,
+        studentName: resolvedNamePortal,
         art140Hours: portalFromUnah.hours,
         activities: portalFromUnah.activities,
         source: 'articulo140-voae',
@@ -6038,6 +6467,12 @@ async function startServer() {
           ? registroRes.voaeActivities
           : qrExtractedActs;
 
+    const resolvedMergedName = pickBestStudentName([
+      registroRes.studentName,
+      portalFromUnah.studentName,
+      storedUnah.studentName,
+    ]);
+
     if (mergedHours) {
       const nowIso = new Date().toISOString();
       await saveEncryptedVoaeCredentials(authUser.uid, {
@@ -6046,10 +6481,18 @@ async function startServer() {
         linkedAt: storedVoae?.linkedAt || nowIso,
         lastSyncAt: nowIso,
       });
+      if (resolvedMergedName && resolvedMergedName !== storedUnah.studentName) {
+        await saveEncryptedUnahCredentials(authUser.uid, {
+          ...storedUnah,
+          studentName: resolvedMergedName,
+          lastSyncAt: nowIso,
+        });
+      }
       return res.json({
         ok: true,
         found: true,
         voaeLinked: true,
+        studentName: resolvedMergedName,
         art140Hours: mergedHours,
         activities: mergedActivities,
         source:
@@ -6738,27 +7181,39 @@ async function startServer() {
         return res.status(400).json({ error: 'URL inválida.' });
       }
 
-      const allowedHosts = new Set(['www.unah.edu.hn', 'serviciosestudiantiles.unah.edu.hn']);
-      if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname)) {
+      const isAllowedHttpFaces =
+        parsed.protocol === 'http:' && parsed.hostname.toLowerCase() === 'faces.unah.edu.hn';
+      if (
+        (parsed.protocol !== 'https:' && !isAllowedHttpFaces) ||
+        !isAllowedUnahHost(parsed.hostname)
+      ) {
         return res.status(403).json({ error: 'Dominio de imagen no permitido.' });
       }
 
       const upstream = await fetch(parsed.toString(), {
         method: 'GET',
+        redirect: 'follow',
         signal: AbortSignal.timeout(7000),
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)' },
       });
+      if (upstream.url) {
+        const finalParsed = new URL(upstream.url);
+        if (!isAllowedUnahHost(finalParsed.hostname)) {
+          return res.status(403).json({ error: 'Redirección fuera del dominio UNAH.' });
+        }
+      }
       if (!upstream.ok) {
         return res.status(502).json({ error: 'No se pudo obtener el logo desde UNAH.' });
       }
 
-      const contentType = upstream.headers.get('content-type') || 'image/png';
-      if (!contentType.startsWith('image/')) {
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      const detectedMime = detectRasterImageMime(buffer, ct);
+      if (!detectedMime) {
         return res.status(400).json({ error: 'El recurso no es una imagen válida.' });
       }
 
-      const buffer = Buffer.from(await upstream.arrayBuffer());
-      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Type', detectedMime);
       res.setHeader('Cache-Control', 'public, max-age=86400');
       return res.send(buffer);
     } catch {
@@ -7057,19 +7512,27 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
 
       const textMimes = ['text/plain', 'text/csv', 'text/html', 'application/xhtml+xml'];
       let plainInputText = rawText ? rawText.slice(0, 120000) : '';
+      let rawHtmlInput = '';
 
       if (fileBase64 && mimeType && textMimes.includes(mimeType)) {
         const decoded = Buffer.from(fileBase64, 'base64').toString('utf-8').slice(0, 180000);
-        plainInputText =
-          mimeType === 'text/html' || mimeType === 'application/xhtml+xml'
-            ? htmlToStructuredText(decoded)
-            : decoded;
+        if (mimeType === 'text/html' || mimeType === 'application/xhtml+xml') {
+          rawHtmlInput = decoded;
+          plainInputText = htmlToStructuredText(decoded);
+        } else {
+          plainInputText = decoded;
+        }
       }
 
       if (plainInputText.trim()) {
         const { rows: deterministicRows, detectedCareer } = extractRegistroUnahDeterministic(
           plainInputText,
           existingCourses
+        );
+        const extractedProfile = extractRegistroStudentProfile(
+          plainInputText,
+          '',
+          rawHtmlInput
         );
 
         if (deterministicRows.length > 0) {
@@ -7146,6 +7609,7 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
 
           return res.json({
             source: 'registro-unah',
+            studentName: extractedProfile.studentName,
             detectedCareer,
             grades: enriched,
           });
@@ -7171,13 +7635,14 @@ El documento puede provenir de:
 A) El Historial Académico del Sistema de Registro UNAH (/Estudiantes/HistorialEstudiante.aspx).
 B) El reporte general de calificaciones del Campus Virtual Trimestral UNAH (/grade/report/overview/index.php), con los puntajes del período en curso.
 
-Extrae TODAS las asignaturas, talleres, prácticas o unipersonales encontrados con sus puntajes oficiales, UV, período y carrera detectada.${pensumContext}
+Extrae el nombre completo del estudiante ("studentName" si aparece en el encabezado o cuerpo del documento), TODAS las asignaturas, talleres, prácticas o unipersonales encontrados con sus puntajes oficiales, UV, período y carrera detectada.${pensumContext}
 
 Reglas:
 1. Limpia el código oficial UNAH quitando números de sección como "-1400".
 2. Si coincide con una asignatura del pensum, pon el código exacto en "matchedExistingCode".
 3. Convierte la calificación o puntaje del período a número 0..100 (-1 si no tiene puntaje aún).
-4. Clasifica "courseType" ("asignatura", "taller", "practica", "unipersonal") y dificultad.${plainInputText ? `\n\nContenido oficial:\n${plainInputText.slice(0, 80000)}` : ''}`;
+4. Clasifica "courseType" ("asignatura", "taller", "practica", "unipersonal") y dificultad.
+5. Si el documento muestra el nombre del estudiante o alumno, devuélvelo completo en "studentName".${plainInputText ? `\n\nContenido oficial:\n${plainInputText.slice(0, 80000)}` : ''}`;
 
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
       if (fileBase64 && mimeType && !textMimes.includes(mimeType)) {
@@ -7192,6 +7657,7 @@ Reglas:
         responseSchema: {
           type: Type.OBJECT,
           properties: {
+            studentName: { type: Type.STRING },
             detectedCareer: { type: Type.STRING },
             grades: {
               type: Type.ARRAY,
@@ -7230,6 +7696,7 @@ Reglas:
       });
 
       const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        studentName?: string;
         detectedCareer?: string;
         grades?: Array<Record<string, unknown>>;
       };
@@ -7280,8 +7747,13 @@ Reglas:
         });
       }
 
+      const textProfileFallback = plainInputText.trim()
+        ? extractRegistroStudentProfile(plainInputText, '', rawHtmlInput).studentName
+        : '';
+
       return res.json({
         source: 'ai-extract',
+        studentName: pickBestStudentName([String(parsed.studentName ?? ''), textProfileFallback]),
         detectedCareer: String(parsed.detectedCareer ?? '').trim().slice(0, 160),
         grades: sanitized,
       });

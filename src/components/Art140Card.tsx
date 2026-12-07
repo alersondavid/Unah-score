@@ -498,7 +498,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                No. de Cuenta UNAH
+                Cuenta UNAH
               </label>
               <input
                 type="text"

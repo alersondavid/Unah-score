@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { GraduationCap } from 'lucide-react';
+import { isOfficialUnahPortalLogoUrl } from '../data/careerLogos';
 
 interface FacultyEmblemProps {
   imageUrl?: string;
@@ -16,21 +17,22 @@ export function FacultyEmblem({
   sizeClass = 'w-14 h-14 rounded-xl',
   iconClass = 'w-6 h-6',
 }: FacultyEmblemProps) {
-  const [proxyAttempted, setProxyAttempted] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [directFallbackAttempted, setDirectFallbackAttempted] = useState(false);
 
   useEffect(() => {
-    setProxyAttempted(false);
     setLoadFailed(false);
+    setDirectFallbackAttempted(false);
   }, [imageUrl]);
 
   const cleanUrl = (imageUrl || '').trim();
-  const isUnahHttps =
-    cleanUrl.startsWith('https://www.unah.edu.hn/') ||
-    cleanUrl.startsWith('https://serviciosestudiantiles.unah.edu.hn/');
+  const isOfficialUnah = isOfficialUnahPortalLogoUrl(cleanUrl);
+  const isHttpOnlyFaces = cleanUrl.startsWith('http://faces.unah.edu.hn/');
 
+  // Proxy official *.unah.edu.hn career/faculty logos through our same-origin server endpoint
+  // to guarantee clean rendering (handles mixed-content HTTP & cross-origin headers).
   const displaySrc =
-    proxyAttempted && isUnahHttps
+    isOfficialUnah && (!directFallbackAttempted || isHttpOnlyFaces)
       ? `/api/unah/faculty-logo-image?url=${encodeURIComponent(cleanUrl)}`
       : cleanUrl;
 
@@ -40,16 +42,22 @@ export function FacultyEmblem({
     return (
       <img
         src={displaySrc}
-        alt={facultyName ? `Escudo de ${facultyName}` : `Imagen de ${careerName || 'la facultad'}`}
+        alt={
+          careerName && careerName !== 'Carrera UNAH'
+            ? `Logo oficial de ${careerName}`
+            : facultyName
+              ? `Escudo de ${facultyName}`
+              : 'Logo oficial UNAH'
+        }
         referrerPolicy="no-referrer"
         onError={() => {
-          if (!proxyAttempted && isUnahHttps) {
-            setProxyAttempted(true);
+          if (isOfficialUnah && !directFallbackAttempted && !isHttpOnlyFaces) {
+            setDirectFallbackAttempted(true);
           } else {
             setLoadFailed(true);
           }
         }}
-        className={`${sizeClass} object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0`}
+        className={`${sizeClass} object-contain p-0.5 border border-slate-200 dark:border-slate-700 bg-white shrink-0`}
       />
     );
   }

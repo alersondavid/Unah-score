@@ -55,24 +55,35 @@ export async function compressImageSourceToDataUrl(
   const trimmed = (rawSource || '').trim();
   if (!trimmed) return '';
 
+  const normalizedDataUrl = trimmed.startsWith('data:image/')
+    ? trimmed.replace(/\s+/g, '')
+    : trimmed;
+
   if (
-    trimmed.length <= 68000 &&
-    (/^https:\/\/.+/i.test(trimmed) ||
-      /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed))
+    normalizedDataUrl.length <= 68000 &&
+    (/^https:\/\/.+/i.test(normalizedDataUrl) ||
+      normalizedDataUrl.startsWith('/api/') ||
+      /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(normalizedDataUrl))
   ) {
-    return trimmed;
+    return normalizedDataUrl;
   }
 
-  if (trimmed.startsWith('data:image/')) {
+  if (normalizedDataUrl.startsWith('data:image/')) {
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const image = new Image();
         image.onload = () => resolve(image);
         image.onerror = () => reject(new Error('No se pudo cargar la imagen del carnet.'));
-        image.src = trimmed;
+        image.src = normalizedDataUrl;
       });
       return await compressHtmlImageToDataUrl(img, maxSize);
     } catch {
+      if (
+        normalizedDataUrl.length <= 175000 &&
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(normalizedDataUrl)
+      ) {
+        return normalizedDataUrl;
+      }
       return '';
     }
   }

@@ -34,6 +34,10 @@ import { PeriodProjectionCard } from '../components/PeriodProjectionCard';
 import { UvCircularProgress } from '../components/UvCircularProgress';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
 import {
+  isPlaceholderStudentName,
+  resolveStudentDisplayName,
+} from '../services/internalStorageService';
+import {
   getCourseTypeLabel,
   isCourseInProgress,
   type AcademicStats,
@@ -58,6 +62,7 @@ export type OverviewNavTab =
 
 interface OverviewViewProps {
   profile: UserProfile | null;
+  fallbackDisplayName?: string;
   courses: CourseRecord[];
   plans: StudyPlanPeriod[];
   stats: AcademicStats;
@@ -83,6 +88,7 @@ interface OverviewViewProps {
 
 export function OverviewView({
   profile,
+  fallbackDisplayName,
   courses,
   plans,
   stats,
@@ -104,6 +110,15 @@ export function OverviewView({
   const [uploadingCarnet, setUploadingCarnet] = useState(false);
   const [carnetNote, setCarnetNote] = useState<{ found: boolean; text: string } | null>(null);
   const [carnetLightboxOpen, setCarnetLightboxOpen] = useState(false);
+
+  const resolvedStudentName = resolveStudentDisplayName(
+    [profile?.displayName, fallbackDisplayName],
+    profile?.institutionalEmail
+  );
+  const hasRealStudentName = !isPlaceholderStudentName(
+    resolvedStudentName,
+    profile?.institutionalEmail
+  );
 
   const openCarnetConfig = () => {
     if (onOpenCarnetModal) {
@@ -204,7 +219,7 @@ export function OverviewView({
                 Credencial Estudiantil UNAH
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {profile.displayName || 'Estudiante UNAH'}
+                {resolvedStudentName}
                 {profile.studentAccountNumber ? ` · Cuenta ${profile.studentAccountNumber}` : ''}
               </p>
             </div>
@@ -259,7 +274,7 @@ export function OverviewView({
           />
           <div className="space-y-2">
             <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Bienvenido a UNAH Score{profile?.displayName ? `, ${profile.displayName.split(' ')[0]}` : ''}
+              Bienvenido a UNAH Score{hasRealStudentName ? `, ${resolvedStudentName.split(' ')[0]}` : ''}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
               Vincula tu cuenta UNAH una sola vez para sincronizar automáticamente tus notas aprobadas, carnet universitario y puntajes en curso, o sube el pensum PDF/web de tu facultad.
@@ -463,6 +478,9 @@ export function OverviewView({
                   </span>
                 )}
               </div>
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
+                {resolvedStudentName}
+              </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {profile?.facultyName || visual.matchedLabel || 'Agrega el nombre e imagen de tu facultad UNAH'}
               </p>
@@ -583,12 +601,12 @@ export function OverviewView({
                 Credencial Estudiantil
               </p>
               <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                {profile?.displayName || 'Estudiante UNAH'}
+                {resolvedStudentName}
               </p>
               <p className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums truncate">
                 {profile?.studentAccountNumber
                   ? `Cuenta: ${profile.studentAccountNumber}`
-                  : 'Sin número de cuenta vinculado'}
+                  : 'Sin cuenta vinculada'}
               </p>
             </div>
 

@@ -48,6 +48,50 @@ export function getInternalStorageKey(uid: string): string {
   return `unah-internal-workspace-${uid}`;
 }
 
+export function isPlaceholderStudentName(
+  name?: string | null,
+  email?: string | null
+): boolean {
+  const clean = String(name ?? '').trim();
+  if (clean.length < 3 || clean.length > 120) return true;
+  if (/^\d+$/.test(clean) || clean.includes('@')) return true;
+  if (
+    /^(?:estudiante\s+unah|sin\s+nombre|cuenta\s+\d+|alumno\s+unah|usuario\s+unah|unah)$/i.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  const emailPrefix = String(email ?? '')
+    .split('@')[0]
+    ?.trim()
+    .toLowerCase();
+  if (emailPrefix && clean.toLowerCase() === emailPrefix) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveStudentDisplayName(
+  candidates: Array<string | null | undefined>,
+  email?: string | null,
+  fallback = 'Estudiante UNAH'
+): string {
+  for (const cand of candidates) {
+    const clean = String(cand ?? '').trim();
+    if (!isPlaceholderStudentName(clean, email)) {
+      return clean;
+    }
+  }
+  for (const cand of candidates) {
+    const clean = String(cand ?? '').trim();
+    if (clean && !/^(?:estudiante\s+unah|sin\s+nombre)$/i.test(clean)) {
+      return clean;
+    }
+  }
+  return fallback;
+}
+
 export function createDefaultProfile(
   uid: string,
   fallbackEmail: string,
@@ -57,7 +101,7 @@ export function createDefaultProfile(
 ): UserProfile {
   return {
     uid,
-    displayName: fallbackName || 'Estudiante UNAH',
+    displayName: resolveStudentDisplayName([fallbackName], fallbackEmail, 'Estudiante UNAH'),
     careerName: 'Carrera UNAH',
     facultyName: '',
     facultyImageUrl: '',
@@ -95,20 +139,26 @@ export function normalizeWorkspaceSnapshot(
   const rawMode = rawProfile?.trayectoriaAvatarMode;
   const avatarMode: TrayectoriaAvatarMode =
     rawMode === 'custom' || rawMode === 'faculty' ? rawMode : 'carnet';
+  const effectiveEmail = String(rawProfile?.institutionalEmail || fallbackEmail || '')
+    .trim()
+    .toLowerCase();
+  const resolvedDisplayName = resolveStudentDisplayName(
+    [rawProfile?.displayName, fallbackName],
+    effectiveEmail,
+    'Estudiante UNAH'
+  );
 
   const profile: UserProfile = rawProfile
     ? {
         ...defaults,
         ...rawProfile,
         uid,
-        displayName: String(rawProfile.displayName || fallbackName || 'Estudiante UNAH').trim(),
+        displayName: resolvedDisplayName,
         careerName: String(rawProfile.careerName || 'Carrera UNAH').trim(),
         studentAccountNumber: String(
           rawProfile.studentAccountNumber || fallbackAccount || ''
         ).replace(/\D/g, ''),
-        institutionalEmail: String(rawProfile.institutionalEmail || fallbackEmail || '')
-          .trim()
-          .toLowerCase(),
+        institutionalEmail: effectiveEmail,
         trayectoriaAvatarMode: avatarMode,
         art140Hours: sanitizeArt140Hours(rawProfile.art140Hours),
         autoSyncEnabled: rawProfile.autoSyncEnabled !== false,
