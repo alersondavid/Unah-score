@@ -273,3 +273,84 @@ export function getCompletedCodesBeforePeriod(
 
   return completed;
 }
+
+/**
+ * Eliminates any approved or currently in-progress ("ya cursadas / en curso") classes
+ * from the personal study plan and recalculates periods around the remaining pending classes.
+ */
+export function reconcileStudyPlanWithCourses(
+  ownerId: string,
+  allCourses: CourseRecord[],
+  existingPlans: StudyPlanPeriod[],
+  options?: { forceRebuild?: boolean; respectPrerequisites?: boolean }
+): StudyPlanPeriod[] {
+  if (existingPlans.length === 0) return [];
+
+  const blockedNorm = new Set(
+    allCourses
+      .filter((c) => c.approved || isCourseInProgress(c))
+      .map((c) => normalizeCodeKey(c.code))
+  );
+  const seenPending = new Set<string>();
+  const pendingCourses = allCourses.filter((c) => {
+    if (c.approved || isCourseInProgress(c)) return false;
+    const norm = normalizeCodeKey(c.code);
+    if (blockedNorm.has(norm) || seenPending.has(norm)) return false;
+    seenPending.add(norm);
+    return true;
+  });
+
+  if (pendingCourses.length === 0) {
+    return [];
+  }
+
+  const pendingById = new Map(pendingCourses.map((c) => [c.id, c]));
+  const scheduledSeenNorm = new Set<string>();
+  let needsRebuild = Boolean(options?.forceRebuild);
+
+  if (!needsRebuild) {
+    for (const p of existingPlans) {
+      if (p.courseIds.length === 0) {
+        needsRebuild = true;
+        break;
+      }
+      for (const cid of p.courseIds) {
+        const pendingCourse = pendingById.get(cid);
+        if (!pendingCourse) {
+          needsRebuild = true;
+          break;
+        }
+        const norm = normalizeCodeKey(pendingCourse.code);
+        if (scheduledSeenNorm.has(norm)) {
+          needsRebuild = true;
+          break;
+        }
+        scheduledSeenNorm.add(norm);
+      }
+      if (needsRebuild) break;
+    }
+  }
+
+  if (!needsRebuild) {
+    return existingPlans;
+  }
+
+  const rebuilt = refreshStudyPlanKeepingStructure(
+    allCourses,
+    existingPlans,
+    options?.respectPrerequisites ?? true
+  );
+
+  return rebuilt.map((d) => ({
+    id: d.id,
+    ownerId,
+    label: d.label,
+    orderIndex: d.orderIndex,
+    targetTotal: d.targetTotal,
+    targetEasy: d.targetEasy,
+    targetMedium: d.targetMedium,
+    targetHard: d.targetHard,
+    courseIds: d.courseIds,
+  }));
+}
+

@@ -278,6 +278,8 @@ interface StoredUnahCredentials {
   unahUser: string;
   unahPassword: string;
   registroPassword?: string;
+  campusUser?: string;
+  campusPassword?: string;
   accountNumber: string;
   institutionalEmail?: string;
   qrProfileUrl?: string;
@@ -883,6 +885,15 @@ function extractRegistroUnahDeterministic(
   return { rows, detectedCareer };
 }
 
+function decodeBasicHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;|&#x0*27;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
 function extractAspNetLoginForm(
   html: string,
   currentUrl: string,
@@ -893,7 +904,7 @@ function extractAspNetLoginForm(
   let actionUrl = currentUrl;
   if (formTagMatch?.[1]) {
     try {
-      const candidate = new URL(formTagMatch[1].replace(/&amp;/g, '&'), currentUrl);
+      const candidate = new URL(decodeBasicHtmlEntities(formTagMatch[1]), currentUrl);
       if (isAllowedUnahHost(candidate.hostname)) {
         actionUrl = candidate.toString();
       }
@@ -911,10 +922,13 @@ function extractAspNetLoginForm(
   let m: RegExpExecArray | null;
   while ((m = inputRe.exec(html)) !== null) {
     const tag = m[0];
-    const name = tag.match(/\bname=["']([^"']+)["']/i)?.[1] ?? '';
+    if (/\bdisabled\b/i.test(tag)) continue;
+    const rawName = tag.match(/\bname=["']([^"']+)["']/i)?.[1] ?? '';
+    const name = decodeBasicHtmlEntities(rawName);
     if (!name) continue;
     const type = (tag.match(/\btype=["']([^"']+)["']/i)?.[1] ?? 'text').toLowerCase();
-    const val = tag.match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '';
+    const rawVal = tag.match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '';
+    const val = decodeBasicHtmlEntities(rawVal);
 
     if (type === 'submit' || type === 'image') {
       submitButtons.push({ name, value: val || 'Ingresar' });
@@ -995,31 +1009,165 @@ function isRegistroLoginPage(finalUrl: string, html: string): boolean {
 
 function discoverRegistroStudentLinks(html: string, baseUrl: string): string[] {
   const discovered = new Set<string>();
-  const hrefRe = /<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = hrefRe.exec(html)) !== null) {
-    const rawHref = (m[1] || '').trim().replace(/&amp;/g, '&');
-    const linkText = htmlToStructuredText(m[2] || '').toLowerCase();
-    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
-    const combined = `${rawHref.toLowerCase()} ${linkText}`;
-    if (
-      !/historial|calificaci|notas|forma\s*0?3|matricul|carnet|credencial|voae|140|estudiante|academ/i.test(
-        combined
-      )
-    ) {
-      continue;
-    }
-    if (/logout|salir|cerrar|recuperar|crear\s*expediente/i.test(combined)) continue;
-    try {
-      const resolved = new URL(rawHref, baseUrl);
-      if (isAllowedUnahHost(resolved.hostname) && /\.aspx/i.test(resolved.pathname)) {
-        discovered.add(resolved.toString());
+  const urlPatterns = [
+    /<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+    /<(?:iframe|frame)\b[^>]*\bsrc=["']([^"']+)["'][^>]*>()/gi,
+    /(?:window\.open|location(?:\.href)?\s*=)\s*\(?\s*["']([^"']+\.aspx[^"']*)["']()/gi,
+  ];
+  const relevantRe =
+    /historial|calificaci|notas|forma\s*0?3|matricul|carnet|credencial|voae|140|estudiante|academ|perfil|profile|datos|resumen|actividades|constancia|articulo|horas|inicio|home|principal|menu|ficha|expediente/i;
+
+  for (const re of urlPatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      const rawHref = decodeBasicHtmlEntities((m[1] || '').trim());
+      const linkText = htmlToStructuredText(m[2] || '').toLowerCase();
+      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
+      const combined = `${rawHref.toLowerCase()} ${linkText}`;
+      if (!relevantRe.test(combined)) continue;
+      if (/logout|salir|cerrar|recuperar|crear\s*expediente/i.test(combined)) continue;
+      try {
+        const resolved = new URL(rawHref, baseUrl);
+        if (isAllowedUnahHost(resolved.hostname) && /\.aspx/i.test(resolved.pathname)) {
+          discovered.add(resolved.toString());
+        }
+      } catch {
+        // Ignore malformed relative href
       }
-    } catch {
-      // Ignore malformed relative href
     }
   }
   return Array.from(discovered);
+}
+
+interface RegistroPostBackTarget {
+  kind: 'postback' | 'submit';
+  eventTarget: string;
+  eventArgument: string;
+  submitName?: string;
+  submitValue?: string;
+  label: string;
+}
+
+function discoverRegistroPostBackTargets(html: string): RegistroPostBackTarget[] {
+  const targets: RegistroPostBackTarget[] = [];
+  const seen = new Set<string>();
+  const priorityRe = /perfil|voae|art[íi]culo\s*140|art\.?\s*140|horas\s*(?:voae|140)/i;
+  const excludeRe = /logout|salir|cerrar|cancelar|eliminar|recuperar/i;
+
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let am: RegExpExecArray | null;
+  while ((am = anchorRe.exec(html)) !== null) {
+    const attrs = am[1] || '';
+    const text = htmlToStructuredText(am[2] || '').trim();
+    const pbMatch = attrs.match(/__doPostBack\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i);
+    if (!pbMatch) continue;
+    const combined = `${pbMatch[1]} ${pbMatch[2]} ${text}`;
+    if (!priorityRe.test(combined) || excludeRe.test(combined)) continue;
+    const key = `pb:${pbMatch[1]}:${pbMatch[2]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push({
+      kind: 'postback',
+      eventTarget: decodeBasicHtmlEntities(pbMatch[1]),
+      eventArgument: decodeBasicHtmlEntities(pbMatch[2]),
+      label: text || pbMatch[1],
+    });
+  }
+
+  const btnRe = /<(?:input|button)\b([^>]*)>/gi;
+  let bm: RegExpExecArray | null;
+  while ((bm = btnRe.exec(html)) !== null) {
+    const attrs = bm[1] || '';
+    const type = (attrs.match(/\btype=["']([^"']+)["']/i)?.[1] ?? '').toLowerCase();
+    if (type !== 'submit' && type !== 'image' && type !== 'button') continue;
+    const name = decodeBasicHtmlEntities(attrs.match(/\bname=["']([^"']+)["']/i)?.[1] ?? '');
+    const value = decodeBasicHtmlEntities(attrs.match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '');
+    const onclickPb = attrs.match(/__doPostBack\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i);
+    const combined = `${name} ${value}`;
+    if (!priorityRe.test(combined) || excludeRe.test(combined)) continue;
+    if (onclickPb) {
+      const key = `pb:${onclickPb[1]}:${onclickPb[2]}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({
+        kind: 'postback',
+        eventTarget: decodeBasicHtmlEntities(onclickPb[1]),
+        eventArgument: decodeBasicHtmlEntities(onclickPb[2]),
+        label: value || name,
+      });
+    } else if (name && type === 'submit') {
+      const key = `sub:${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({
+        kind: 'submit',
+        eventTarget: '',
+        eventArgument: '',
+        submitName: name,
+        submitValue: value || 'Ver',
+        label: value || name,
+      });
+    }
+  }
+
+  return targets.slice(0, 4);
+}
+
+async function executeAspNetPostBack(
+  jar: SimpleCookieJar,
+  pageUrl: string,
+  pageHtml: string,
+  target: RegistroPostBackTarget
+): Promise<{ finalUrl: string; html: string } | null> {
+  try {
+    const formTagMatch = pageHtml.match(/<form\b[^>]*\baction=["']([^"']+)["'][^>]*>/i);
+    let actionUrl = pageUrl;
+    if (formTagMatch?.[1]) {
+      const candidate = new URL(decodeBasicHtmlEntities(formTagMatch[1]), pageUrl);
+      if (isAllowedUnahHost(candidate.hostname)) {
+        actionUrl = candidate.toString();
+      }
+    }
+
+    const form = new URLSearchParams();
+    const inputRe = /<input\b[^>]*>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = inputRe.exec(pageHtml)) !== null) {
+      const tag = m[0];
+      if (/\bdisabled\b/i.test(tag)) continue;
+      const type = (tag.match(/\btype=["']([^"']+)["']/i)?.[1] ?? 'text').toLowerCase();
+      if (type === 'submit' || type === 'image' || type === 'button' || type === 'reset') continue;
+      const name = decodeBasicHtmlEntities(tag.match(/\bname=["']([^"']+)["']/i)?.[1] ?? '');
+      if (!name) continue;
+      const val = decodeBasicHtmlEntities(tag.match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '');
+      form.set(name, val);
+    }
+
+    if (target.kind === 'postback') {
+      form.set('__EVENTTARGET', target.eventTarget);
+      form.set('__EVENTARGUMENT', target.eventArgument);
+    } else if (target.submitName) {
+      form.set(target.submitName, target.submitValue || '');
+    }
+
+    const { response, finalUrl } = await fetchWithCookies(jar, actionUrl, {
+      method: 'POST',
+      timeoutMs: 6500,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: `https://${new URL(actionUrl).hostname}`,
+        Referer: pageUrl,
+      },
+      body: form.toString(),
+    });
+
+    if (!response.ok) return null;
+    const respHtml = await response.text();
+    if (isRegistroLoginPage(finalUrl, respHtml)) return null;
+    return { finalUrl, html: respHtml };
+  } catch {
+    return null;
+  }
 }
 
 function isAllowedUnahHost(hostname: string): boolean {
@@ -1168,84 +1316,104 @@ async function createRegistroSessionJar(
   message?: string;
 }> {
   const loginUrl = 'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/LoginEstudiantes.aspx';
-  const jar = new SimpleCookieJar();
+  const trimmedPass = unahPassword.trim();
+  const passwordAttempts =
+    trimmedPass.length >= 4 && trimmedPass !== unahPassword
+      ? [unahPassword, trimmedPass]
+      : [unahPassword];
 
-  try {
-    const { response: getResp, finalUrl: getFinalUrl } = await fetchWithCookies(jar, loginUrl, {
-      method: 'GET',
-      timeoutMs: 9000,
-    });
+  for (let idx = 0; idx < passwordAttempts.length; idx++) {
+    const attemptPass = passwordAttempts[idx];
+    const jar = new SimpleCookieJar();
 
-    if (!getResp.ok) {
+    try {
+      const { response: getResp, finalUrl: getFinalUrl } = await fetchWithCookies(jar, loginUrl, {
+        method: 'GET',
+        timeoutMs: 9000,
+      });
+
+      if (!getResp.ok) {
+        return {
+          ok: false,
+          jar,
+          challengeReason: 'unreachable',
+          message: `Registro UNAH respondió con estado HTTP ${getResp.status}.`,
+        };
+      }
+
+      const loginHtml = await getResp.text();
+      const hasCaptcha = /g-recaptcha|hcaptcha|cf-turnstile|captcha/i.test(loginHtml);
+      if (hasCaptcha) {
+        return {
+          ok: false,
+          jar,
+          challengeReason: 'portal_challenge',
+          message:
+            'Registro UNAH requiere verificación interactiva (reCAPTCHA) en el portal oficial.',
+        };
+      }
+
+      const { actionUrl, formBody } = extractAspNetLoginForm(
+        loginHtml,
+        getFinalUrl,
+        accountNumber,
+        attemptPass
+      );
+
+      const { response: postResp, finalUrl: postFinalUrl } = await fetchWithCookies(jar, actionUrl, {
+        method: 'POST',
+        timeoutMs: 10000,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Origin: 'https://serviciosestudiantiles.unah.edu.hn',
+          Referer: getFinalUrl,
+        },
+        body: formBody,
+      });
+
+      const postHtml = await postResp.text();
+      const postTextLower = htmlToStructuredText(postHtml).toLowerCase();
+
+      if (isRegistroInvalidCredentialsText(postTextLower)) {
+        if (idx < passwordAttempts.length - 1) {
+          continue;
+        }
+        return {
+          ok: false,
+          jar,
+          challengeReason: 'invalid_credentials',
+          message:
+            'Registro UNAH (serviciosestudiantiles.unah.edu.hn) indicó: Cuenta o contraseña incorrecta. Si tu clave de Registro DIPP es distinta a tu contraseña de acceso, puedes actualizarla dentro de Vinculación UNAH.',
+        };
+      }
+
+      if (isRegistroLoginPage(postFinalUrl, postHtml)) {
+        return {
+          ok: false,
+          jar,
+          challengeReason: 'portal_challenge',
+          message:
+            'Registro UNAH no inició sesión con las credenciales enviadas. Verifica tu número de cuenta (11 dígitos) y contraseña de Registro.',
+        };
+      }
+
+      return { ok: true, jar, postHtml, postUrl: postFinalUrl };
+    } catch {
       return {
         ok: false,
         jar,
         challengeReason: 'unreachable',
-        message: `Registro UNAH respondió con estado HTTP ${getResp.status}.`,
+        message: 'No se pudo conectar directamente con Registro UNAH en este momento.',
       };
     }
-
-    const loginHtml = await getResp.text();
-    const hasCaptcha = /g-recaptcha|hcaptcha|cf-turnstile|captcha/i.test(loginHtml);
-    if (hasCaptcha) {
-      return {
-        ok: false,
-        jar,
-        challengeReason: 'portal_challenge',
-        message:
-          'Registro UNAH requiere verificación interactiva (reCAPTCHA) en el portal oficial.',
-      };
-    }
-
-    const { actionUrl, formBody } = extractAspNetLoginForm(
-      loginHtml,
-      getFinalUrl,
-      accountNumber,
-      unahPassword
-    );
-
-    const { response: postResp, finalUrl: postFinalUrl } = await fetchWithCookies(jar, actionUrl, {
-      method: 'POST',
-      timeoutMs: 10000,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Origin: 'https://serviciosestudiantiles.unah.edu.hn',
-        Referer: getFinalUrl,
-      },
-      body: formBody,
-    });
-
-    const postHtml = await postResp.text();
-    const postTextLower = htmlToStructuredText(postHtml).toLowerCase();
-
-    if (isRegistroInvalidCredentialsText(postTextLower)) {
-      return {
-        ok: false,
-        jar,
-        challengeReason: 'invalid_credentials',
-        message: 'Registro UNAH (serviciosestudiantiles.unah.edu.hn) indicó: Cuenta o contraseña incorrecta.',
-      };
-    }
-
-    if (isRegistroLoginPage(postFinalUrl, postHtml)) {
-      return {
-        ok: false,
-        jar,
-        challengeReason: 'portal_challenge',
-        message:
-          'Registro UNAH no inició sesión con las credenciales enviadas. Verifica tu número de cuenta (11 dígitos) y contraseña de Registro.',
-      };
-    }
-
-    return { ok: true, jar, postHtml, postUrl: postFinalUrl };
-  } catch {
-    return {
-      ok: false,
-      jar,
-      challengeReason: 'unreachable',
-      message: 'No se pudo conectar directamente con Registro UNAH en este momento.',
-    };
   }
+
+  return {
+    ok: false,
+    jar: new SimpleCookieJar(),
+    challengeReason: 'unreachable',
+    message: 'No se pudo conectar directamente con Registro UNAH en este momento.',
+  };
 }
 
 interface Art140HoursServer {
@@ -1270,6 +1438,14 @@ interface UnahSyncCourse {
   campusSummary?: string;
 }
 
+interface VoaeActivitySummary {
+  title: string;
+  ambit: string;
+  hours: number;
+  status: string;
+  date: string;
+}
+
 interface PortalSyncOutcome {
   portal: 'registro' | 'campus';
   status: 'synced' | 'portal_challenge' | 'invalid_credentials' | 'unreachable';
@@ -1277,6 +1453,7 @@ interface PortalSyncOutcome {
   courses: UnahSyncCourse[];
   enrolledCourses?: UnahSyncCourse[];
   art140Hours?: Art140HoursServer;
+  voaeActivities?: VoaeActivitySummary[];
   detectedCareer?: string;
   detectedFaculty?: string;
   studentName?: string;
@@ -1340,58 +1517,236 @@ function extractForma03EnrolledCourses(
 function extractArt140HoursDeterministic(rawInput: string): {
   hours: Art140HoursServer;
   foundAny: boolean;
+  activities: VoaeActivitySummary[];
 } {
-  const plain = /<[a-z][\s\S]*>/i.test(rawInput) ? htmlToStructuredText(rawInput) : rawInput;
+  const hasHtml = /<[a-z][\s\S]*>/i.test(rawInput);
+  const plain = hasHtml ? htmlToStructuredText(rawInput) : rawInput;
   const hours: Art140HoursServer = {
     cientifico: 0,
     cultural: 0,
     deportivo: 0,
     social: 0,
   };
-  let foundAny = false;
+  const matchedKeys = new Set<keyof Art140HoursServer>();
+  let explicitUnitHit = false;
 
-  const patterns: Array<{ key: keyof Art140HoursServer; re: RegExp }> = [
-    {
-      key: 'cientifico',
-      re: /(?:cient[ií]fic[oa]|acad[eé]mic[oa]|investigaci[oó]n)[^0-9\n]{0,45}(\d{1,3})\s*(?:h|hrs|horas?)?/i,
-    },
-    {
-      key: 'cultural',
-      re: /(?:cultural(?:es)?|art[ií]stic[oa]s?)[^0-9\n]{0,45}(\d{1,3})\s*(?:h|hrs|horas?)?/i,
-    },
-    {
-      key: 'deportivo',
-      re: /(?:deportiv[oa]s?|recreaci[oó]n)[^0-9\n]{0,45}(\d{1,3})\s*(?:h|hrs|horas?)?/i,
-    },
-    {
-      key: 'social',
-      re: /(?:social(?:es)?|voluntariado|comunitari[oa])[^0-9\n]{0,45}(\d{1,3})\s*(?:h|hrs|horas?)?/i,
-    },
-  ];
+  const hasVoaeContext =
+    /voae|art[íi]culo\s*140|art\.?\s*140|horas\s+voae|horas\s+art|ámbito|ambito|horas\s+acumuladas|requisito\s+de\s+graduaci/i.test(
+      plain
+    ) || /voae|art140|articulo140/i.test(rawInput);
 
-  for (const { key, re } of patterns) {
-    const match = plain.match(re);
-    if (match?.[1]) {
-      const val = Math.min(200, Math.max(0, Math.round(Number(match[1]) || 0)));
-      hours[key] = val;
-      foundAny = true;
+  const assignHour = (key: keyof Art140HoursServer, rawVal: string | number, explicitUnit = false) => {
+    const n = Math.round(Number(rawVal));
+    if (Number.isNaN(n) || n < 0 || n > 200) return;
+    hours[key] = Math.max(hours[key], n);
+    matchedKeys.add(key);
+    if (explicitUnit) explicitUnitHit = true;
+  };
+
+  // 1. Inspect ASP.NET / HTML labeled controls (e.g., <span id="lblHorasCientifico">15</span>)
+  if (hasHtml) {
+    const controlTagRe =
+      /<(?:span|label|td|div|p|strong|b|h[1-6])\b[^>]*(?:id|name|data-area)=["']([^"']+)["'][^>]*>([\s\S]{1,80}?)<\/(?:span|label|td|div|p|strong|b|h[1-6])>/gi;
+    let cm: RegExpExecArray | null;
+    while ((cm = controlTagRe.exec(rawInput)) !== null) {
+      const attrId = cm[1].toLowerCase();
+      if (/total|meta|max|requerid/i.test(attrId)) continue;
+      if (!/hora|hrs|voae|140|ambito|area|lbl|txt/i.test(attrId) && !hasVoaeContext) continue;
+      const valText = htmlToStructuredText(cm[2]).trim();
+      const numMatch = valText.match(/^(?:hrs?\.?\s*)?\b(\d{1,3})\b(?:\s*(?:\/|\bde\b)\s*\d{1,3})?\s*(?:h|hrs|horas?)?$/i);
+      if (!numMatch?.[1]) continue;
+      const mapped = mapAmbitNameToArt140Key(attrId);
+      if (mapped) {
+        assignHour(mapped, numMatch[1], /h|hrs|horas?/i.test(valText));
+      }
+    }
+
+    const inputValRe = /<input\b([^>]+)>/gi;
+    let im: RegExpExecArray | null;
+    while ((im = inputValRe.exec(rawInput)) !== null) {
+      const attrs = im[1];
+      const attrId = (attrs.match(/\b(?:id|name)=["']([^"']+)["']/i)?.[1] ?? '').toLowerCase();
+      if (!attrId || /total|meta|max/i.test(attrId)) continue;
+      if (!/hora|hrs|voae|140|ambito|area|lbl|txt/i.test(attrId) && !hasVoaeContext) continue;
+      const valAttr = (attrs.match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '').trim();
+      const numMatch = valAttr.match(/^\b(\d{1,3})\b$/);
+      if (!numMatch?.[1]) continue;
+      const mapped = mapAmbitNameToArt140Key(attrId);
+      if (mapped) {
+        assignHour(mapped, numMatch[1], true);
+      }
     }
   }
 
-  return { hours, foundAny };
-}
+  // 2. Inspect tabular header row + subsequent value row (e.g., Científico | Cultural | Deportivo | Social)
+  const lines = plain.split(/\r?\n/).map((l) => l.trimEnd());
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const cols = line.includes('\t')
+      ? line.split('\t').map((c) => c.trim()).filter(Boolean)
+      : line.split(/\s{2,}|\|/).map((c) => c.trim()).filter(Boolean);
 
-interface VoaeActivitySummary {
-  title: string;
-  ambit: string;
-  hours: number;
-  status: string;
-  date: string;
+    if (cols.length >= 2) {
+      const colKeys = cols.map((col) => mapAmbitNameToArt140Key(col));
+      const distinctAreas = new Set(colKeys.filter((k): k is keyof Art140HoursServer => k !== null));
+      if (distinctAreas.size >= 2) {
+        for (let offset = 1; offset <= 2 && i + offset < lines.length; offset++) {
+          const nextLine = lines[i + offset].trim();
+          if (!nextLine) continue;
+          const nextCols = nextLine.includes('\t')
+            ? nextLine.split('\t').map((c) => c.trim()).filter(Boolean)
+            : nextLine.split(/\s{2,}|\||\s+/).map((c) => c.trim()).filter(Boolean);
+          const numericCols = nextCols.map((c) => {
+            const m = c.match(/^(\d{1,3})(?:\s*(?:\/|\bde\b)\s*\d{1,3})?\s*(?:h|hrs|horas?)?$/i);
+            return m?.[1] ? Number(m[1]) : null;
+          });
+          if (numericCols.filter((n) => n !== null).length >= 2 && nextCols.length >= distinctAreas.size) {
+            for (let cIdx = 0; cIdx < Math.min(colKeys.length, numericCols.length); cIdx++) {
+              const areaKey = colKeys[cIdx];
+              const num = numericCols[cIdx];
+              if (areaKey && num !== null) {
+                assignHour(areaKey, num, true);
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Line-by-line key/value & reversed number-before-label matching (strictly word-bounded)
+  const linePatterns: Array<{ key: keyof Art140HoursServer; re: RegExp; revRe: RegExp }> = [
+    {
+      key: 'cientifico',
+      re: /(?:(?:[áa]mbito|[áa]rea)\s+)?(?:cient[ií]fic[oa](?:\s*[-/y]\s*acad[eé]mic[oa])?|acad[eé]mic[oa]\s*[-/y]\s*cient[ií]fic[oa]|investigaci[oó]n)[^0-9\n]{0,45}\b(\d{1,3})\b(?:\s*(?:\/|\bde\b)\s*\d{1,3})?\s*(h|hrs|horas?)?/i,
+      revRe: /\b(\d{1,3})\s*(h|hrs|horas?)\s*(?:de\s+|en\s+)?(?:(?:[áa]mbito|[áa]rea)\s+)?(?:cient[ií]fic[oa]|acad[eé]mic[oa])/i,
+    },
+    {
+      key: 'cultural',
+      re: /(?:(?:[áa]mbito|[áa]rea)\s+)?(?:cultural(?:es)?|art[ií]stic[oa]s?(?:\s*[-/y]\s*cultural(?:es)?)?)[^0-9\n]{0,45}\b(\d{1,3})\b(?:\s*(?:\/|\bde\b)\s*\d{1,3})?\s*(h|hrs|horas?)?/i,
+      revRe: /\b(\d{1,3})\s*(h|hrs|horas?)\s*(?:de\s+|en\s+)?(?:(?:[áa]mbito|[áa]rea)\s+)?(?:cultural(?:es)?|art[ií]stic[oa]s?)/i,
+    },
+    {
+      key: 'deportivo',
+      re: /(?:(?:[áa]mbito|[áa]rea)\s+)?(?:deportiv[oa]s?(?:\s*[-/y]\s*recreaci[oó]n)?|recreaci[oó]n)[^0-9\n]{0,45}\b(\d{1,3})\b(?:\s*(?:\/|\bde\b)\s*\d{1,3})?\s*(h|hrs|horas?)?/i,
+      revRe: /\b(\d{1,3})\s*(h|hrs|horas?)\s*(?:de\s+|en\s+)?(?:(?:[áa]mbito|[áa]rea)\s+)?(?:deportiv[oa]s?|recreaci[oó]n)/i,
+    },
+    {
+      key: 'social',
+      re: /(?:(?:[áa]mbito|[áa]rea)\s+)?(?:social(?:es)?(?:\s*[-/y]\s*voluntariado)?|voluntariado|comunitari[oa])[^0-9\n]{0,45}\b(\d{1,3})\b(?:\s*(?:\/|\bde\b)\s*\d{1,3})?\s*(h|hrs|horas?)?/i,
+      revRe: /\b(\d{1,3})\s*(h|hrs|horas?)\s*(?:de\s+|en\s+)?(?:(?:[áa]mbito|[áa]rea)\s+)?(?:social(?:es)?|voluntariado|comunitari[oa])/i,
+    },
+  ];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.length < 4) continue;
+    // Skip academic metadata headers like "Facultad de Ciencias Sociales" or "Carrera ..."
+    if (/^(?:facultad|carrera|centro|campus|escuela|departamento)\b/i.test(line)) continue;
+    if (/ciencias?\s+sociales|trabajo\s+social|estudios\s+culturales/i.test(line) && !/hora|hrs|voae|140/i.test(line)) {
+      continue;
+    }
+
+    for (const { key, re, revRe } of linePatterns) {
+      const m = line.match(re);
+      if (m?.[1]) {
+        const hasUnit = Boolean(m[2]);
+        if (hasVoaeContext || hasUnit) {
+          assignHour(key, m[1], hasUnit);
+        }
+      }
+      const rm = line.match(revRe);
+      if (rm?.[1]) {
+        assignHour(key, rm[1], true);
+      }
+    }
+  }
+
+  // 4. Parse VOAE activity rows if present inside Registro Perfil HTML/text
+  const activities: VoaeActivitySummary[] = [];
+  if (hasVoaeContext) {
+    const seenActs = new Set<string>();
+    const actSumByArea: Art140HoursServer = { cientifico: 0, cultural: 0, deportivo: 0, social: 0 };
+    for (const rawLine of lines) {
+      const cols = rawLine.includes('\t')
+        ? rawLine.split('\t').map((c) => c.trim()).filter(Boolean)
+        : rawLine.split(/\s{2,}|\|/).map((c) => c.trim()).filter(Boolean);
+      if (cols.length < 3) continue;
+      let areaColIdx = -1;
+      let areaKey: keyof Art140HoursServer | null = null;
+      let hourColIdx = -1;
+      let rowHours = 0;
+
+      for (let idx = 0; idx < cols.length; idx++) {
+        const mapped = mapAmbitNameToArt140Key(cols[idx]);
+        if (mapped && cols[idx].length <= 45) {
+          areaColIdx = idx;
+          areaKey = mapped;
+        }
+        const hm = cols[idx].match(/^(\d{1,2})\s*(?:h|hrs|horas?)?$/i);
+        if (hm?.[1]) {
+          const hv = Number(hm[1]);
+          if (hv > 0 && hv <= 60) {
+            hourColIdx = idx;
+            rowHours = hv;
+          }
+        }
+      }
+
+      if (areaKey && hourColIdx !== -1 && rowHours > 0) {
+        const titleCandidate =
+          cols.find(
+            (c, idx) =>
+              idx !== areaColIdx &&
+              idx !== hourColIdx &&
+              c.length >= 4 &&
+              !/^\d{1,4}$/.test(c) &&
+              !/^(?:aprobada|finalizada|pendiente|validada|estado)$/i.test(c)
+          ) || 'Actividad VOAE Artículo 140';
+        if (/^(?:actividad|descripci[oó]n|nombre|proyecto|[áa]mbito|[áa]rea)$/i.test(titleCandidate)) continue;
+        const dateCandidate = cols.find((c) => /\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(c)) || '';
+        const statusCandidate =
+          cols.find((c) => /aprob|final|complet|valid|constanc/i.test(c)) || 'Registrada';
+        const dedupKey = `${titleCandidate.toLowerCase()}|${dateCandidate}`;
+        if (!seenActs.has(dedupKey)) {
+          seenActs.add(dedupKey);
+          activities.push({
+            title: titleCandidate.slice(0, 140),
+            ambit: cols[areaColIdx].slice(0, 64),
+            hours: rowHours,
+            status: statusCandidate.slice(0, 48),
+            date: dateCandidate.slice(0, 24),
+          });
+          actSumByArea[areaKey] = Math.min(200, actSumByArea[areaKey] + rowHours);
+        }
+      }
+    }
+
+    if (activities.length > 0 && hours.cientifico + hours.cultural + hours.deportivo + hours.social === 0) {
+      for (const k of ['cientifico', 'cultural', 'deportivo', 'social'] as const) {
+        if (actSumByArea[k] > 0) {
+          assignHour(k, actSumByArea[k], true);
+        }
+      }
+    }
+  }
+
+  const totalMatched = hours.cientifico + hours.cultural + hours.deportivo + hours.social;
+  const foundAny = hasVoaeContext
+    ? matchedKeys.size >= 2 || totalMatched > 0 || activities.length > 0
+    : matchedKeys.size >= 2 && (totalMatched > 0 || explicitUnitHit);
+
+  return { hours, foundAny, activities };
 }
 
 const ART140_VOAE_API_BASE = 'https://gt2f3y3yg6.execute-api.us-east-1.amazonaws.com/prod';
 
-function mapAmbitNameToArt140Key(rawName: string): keyof Art140HoursServer | null {
+function mapAmbitNameToArt140Key(
+  rawName: string,
+  idActionAmbit?: number | string
+): keyof Art140HoursServer | null {
   const norm = rawName
     .toLowerCase()
     .normalize('NFD')
@@ -1400,6 +1755,417 @@ function mapAmbitNameToArt140Key(rawName: string): keyof Art140HoursServer | nul
   if (/cultur|artist/.test(norm)) return 'cultural';
   if (/deport|recrea/.test(norm)) return 'deportivo';
   if (/social|volunt|comunit/.test(norm)) return 'social';
+  const numId = Number(idActionAmbit);
+  if (numId === 1) return 'cientifico';
+  if (numId === 2) return 'social';
+  if (numId === 3) return 'deportivo';
+  if (numId === 4) return 'cultural';
+  return null;
+}
+
+function normalizeVoaeBearerToken(rawHeader: string): string {
+  const trimmed = String(rawHeader || '').trim();
+  if (!trimmed) return '';
+  return /^Bearer\s+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
+}
+
+function extractVoaeSsoTokensFromText(input: string): string[] {
+  const found = new Set<string>();
+  const re = /articulo140-voae\.unah\.edu\.hn\/(?:#\/)?loading\/([A-Za-z0-9%+/=._-]{12,})/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(input)) !== null) {
+    const raw = m[1]?.trim();
+    if (!raw) continue;
+    try {
+      found.add(decodeURIComponent(raw));
+    } catch {
+      found.add(raw);
+    }
+  }
+  return Array.from(found);
+}
+
+interface VoaeLoginResponseBody {
+  hasError?: boolean;
+  message?: string;
+  meta?: Array<{ status?: number; message?: string; criticity?: number }>;
+  data?: Array<{
+    firstName?: string;
+    lastName?: string;
+    idUserStudentAcademicProgram?: number | string;
+    idUserSap?: number | string;
+  }>;
+}
+
+async function fetchVoaeDataWithToken(
+  authTokenHeader: string,
+  loginBody: VoaeLoginResponseBody
+): Promise<{
+  status: 'synced';
+  hours: Art140HoursServer;
+  activities: VoaeActivitySummary[];
+  studentName?: string;
+  message: string;
+}> {
+  const bearerHeader = normalizeVoaeBearerToken(authTokenHeader);
+  const userRow = loginBody.data?.[0];
+  const studentName = [userRow?.firstName, userRow?.lastName]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  const voaeHeaders = {
+    'Auth-Token': bearerHeader,
+    Origin: 'https://articulo140-voae.unah.edu.hn',
+    Referer: 'https://articulo140-voae.unah.edu.hn/',
+    'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
+  };
+
+  const prgResp = await fetch(`${ART140_VOAE_API_BASE}/activity/stAcadPrg/`, {
+    method: 'GET',
+    signal: AbortSignal.timeout(7000),
+    headers: voaeHeaders,
+  });
+
+  const sapIdsSet = new Set<string>();
+  if (prgResp.ok) {
+    const prgJson = (await prgResp.json().catch(() => ({}))) as {
+      hasError?: boolean;
+      data?: Array<{
+        idUserStudentAcademicProgram?: number | string;
+        idUserSap?: number | string;
+      }>;
+    };
+    if (Array.isArray(prgJson.data)) {
+      for (const d of prgJson.data) {
+        const val = String(d.idUserStudentAcademicProgram ?? d.idUserSap ?? '').trim();
+        if (val) sapIdsSet.add(val);
+      }
+    }
+  }
+  if (sapIdsSet.size === 0) {
+    const fallbackId = String(
+      userRow?.idUserStudentAcademicProgram ?? userRow?.idUserSap ?? ''
+    ).trim();
+    if (fallbackId) sapIdsSet.add(fallbackId);
+  }
+  const sapIds = Array.from(sapIdsSet);
+
+  const hours: Art140HoursServer = {
+    cientifico: 0,
+    cultural: 0,
+    deportivo: 0,
+    social: 0,
+  };
+  const activities: VoaeActivitySummary[] = [];
+  const seenActivityKeys = new Set<string>();
+
+  for (const sapId of sapIds) {
+    const hoursResp = await fetch(
+      `${ART140_VOAE_API_BASE}/activity/student/studentHours/${encodeURIComponent(sapId)}`,
+      {
+        method: 'GET',
+        signal: AbortSignal.timeout(7000),
+        headers: voaeHeaders,
+      }
+    );
+
+    if (hoursResp.ok) {
+      const hoursJson = (await hoursResp.json().catch(() => ({}))) as {
+        hasError?: boolean;
+        data?: Array<{
+          accumulatedHours?: number | string;
+          idActionAmbit?: number | { idActionAmbit?: number; actionAmbitName?: string };
+        }>;
+      };
+      if (Array.isArray(hoursJson.data)) {
+        for (const row of hoursJson.data) {
+          const ambitObj =
+            typeof row.idActionAmbit === 'object' && row.idActionAmbit !== null
+              ? row.idActionAmbit
+              : null;
+          const ambitName = String(ambitObj?.actionAmbitName || '');
+          const ambitId = ambitObj?.idActionAmbit ?? (typeof row.idActionAmbit === 'number' ? row.idActionAmbit : undefined);
+          const key = mapAmbitNameToArt140Key(ambitName, ambitId);
+          const val = Math.min(200, Math.max(0, Math.round(Number(row.accumulatedHours) || 0)));
+          if (key) {
+            hours[key] = Math.max(hours[key], val);
+          }
+        }
+      }
+    }
+
+    const statusChecks: Array<{ code: string; fallbackLabel: string }> = [
+      { code: '9', fallbackLabel: 'Aprobada / Completada' },
+      { code: '8', fallbackLabel: 'Finalizada' },
+      { code: '3', fallbackLabel: 'Inscrita' },
+    ];
+
+    await Promise.all([
+      ...statusChecks.map(async ({ code, fallbackLabel }) => {
+        try {
+          const actResp = await fetch(
+            `${ART140_VOAE_API_BASE}/activity/student/myActivities/status/${code}/idUserSap/${encodeURIComponent(sapId)}/1/100/startDate/0`,
+            {
+              method: 'GET',
+              signal: AbortSignal.timeout(6000),
+              headers: voaeHeaders,
+            }
+          );
+          if (!actResp.ok) return;
+          const actJson = (await actResp.json().catch(() => ({}))) as {
+            hasError?: boolean;
+            data?: Array<Record<string, unknown>>;
+          };
+          if (!Array.isArray(actJson.data)) return;
+          for (const item of actJson.data) {
+            const title = String(
+              item.activityName || item.name || item.title || 'Actividad Artículo 140'
+            )
+              .trim()
+              .slice(0, 140);
+            const date = String(item.startDate || item.date || item.creationDate || '')
+              .trim()
+              .slice(0, 24);
+            const statusObj = item.idStatus as { statusName?: string } | undefined;
+            const statusLabel = String(statusObj?.statusName || fallbackLabel).slice(0, 48);
+
+            const ambitList = Array.isArray(item.actionAmbits)
+              ? (item.actionAmbits as Array<{
+                  assignedHours?: number;
+                  hours?: number;
+                  idActionAmbit?: { actionAmbitName?: string };
+                  actionAmbitName?: string;
+                }>)
+              : Array.isArray(item.activityHours)
+                ? (item.activityHours as Array<{
+                    assignedHours?: number;
+                    hours?: number;
+                    idActionAmbit?: { actionAmbitName?: string };
+                    actionAmbitName?: string;
+                  }>)
+                : [];
+
+            const ambitNames = ambitList
+              .map((a) => a.idActionAmbit?.actionAmbitName || a.actionAmbitName || '')
+              .filter(Boolean);
+            const singleAmbit = (
+              item.idActionAmbit as { actionAmbitName?: string } | undefined
+            )?.actionAmbitName;
+            const ambit =
+              ambitNames.length > 0
+                ? ambitNames.join(', ')
+                : String(singleAmbit || 'VOAE').slice(0, 64);
+
+            const sumHours =
+              ambitList.reduce(
+                (acc, a) => acc + (Number(a.assignedHours ?? a.hours ?? 0) || 0),
+                0
+              ) || Number(item.totalHours ?? item.assignedHours ?? item.hours ?? 0) || 0;
+
+            const dedupKey = `${title.toLowerCase()}|${date}`;
+            if (!seenActivityKeys.has(dedupKey)) {
+              seenActivityKeys.add(dedupKey);
+              activities.push({
+                title,
+                ambit,
+                hours: Math.max(0, Math.round(sumHours)),
+                status: statusLabel,
+                date,
+              });
+            }
+          }
+        } catch {
+          // Ignore optional status failure
+        }
+      }),
+      (async () => {
+        try {
+          const histResp = await fetch(
+            `${ART140_VOAE_API_BASE}/activity/student/exceptionalActivities/idUserSap/${encodeURIComponent(sapId)}/1/100`,
+            {
+              method: 'GET',
+              signal: AbortSignal.timeout(6000),
+              headers: voaeHeaders,
+            }
+          );
+          if (!histResp.ok) return;
+          const histJson = (await histResp.json().catch(() => ({}))) as {
+            hasError?: boolean;
+            data?: Array<Record<string, unknown>>;
+          };
+          if (!Array.isArray(histJson.data)) return;
+          for (const item of histJson.data) {
+            const title = String(
+              item.activityName ||
+                item.exceptionalActivityName ||
+                item.name ||
+                item.description ||
+                'Actividad Histórica Art. 140'
+            )
+              .trim()
+              .slice(0, 140);
+            const date = String(
+              item.dataRegisterDate || item.startDate || item.date || item.creationDate || ''
+            )
+              .trim()
+              .slice(0, 24);
+            const expHours = Array.isArray(item.exceptionalActivityHours)
+              ? (item.exceptionalActivityHours as Array<{
+                  assignedHours?: number;
+                  idActionAmbit?: { actionAmbitName?: string };
+                }>)
+              : [];
+            const ambit =
+              expHours
+                .map((h) => h.idActionAmbit?.actionAmbitName || '')
+                .filter(Boolean)
+                .join(', ') || 'Histórica VOAE';
+            const totalH = expHours.reduce((acc, h) => acc + (Number(h.assignedHours) || 0), 0);
+            const dedupKey = `${title.toLowerCase()}|${date}`;
+            if (!seenActivityKeys.has(dedupKey)) {
+              seenActivityKeys.add(dedupKey);
+              activities.push({
+                title,
+                ambit,
+                hours: Math.max(0, Math.round(totalH)),
+                status: 'Constancia Histórica',
+                date,
+              });
+            }
+          }
+        } catch {
+          // Ignore optional historical failure
+        }
+      })(),
+    ]);
+  }
+
+  return {
+    status: 'synced',
+    hours,
+    activities: activities.slice(0, 80),
+    studentName,
+    message: `Portal Artículo 140 sincronizado (${activities.length} actividades en historial).`,
+  };
+}
+
+async function attemptArticulo140ViaSsoToken(
+  encryptedMessage: string
+): Promise<{
+  status: 'synced' | 'invalid_credentials' | 'unreachable';
+  hours?: Art140HoursServer;
+  activities: VoaeActivitySummary[];
+  studentName?: string;
+  message: string;
+}> {
+  const tokenPayload = encryptedMessage.trim();
+  if (!tokenPayload) {
+    return {
+      status: 'invalid_credentials',
+      activities: [],
+      message: 'Token SSO de Artículo 140 vacío.',
+    };
+  }
+  try {
+    const loginResp = await fetch(`${ART140_VOAE_API_BASE}/auth/login/student`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(9000),
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://articulo140-voae.unah.edu.hn',
+        Referer: 'https://articulo140-voae.unah.edu.hn/',
+        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
+      },
+      body: JSON.stringify({ data: tokenPayload }),
+    });
+
+    const authTokenHeader =
+      loginResp.headers.get('auth-token') || loginResp.headers.get('Auth-Token') || '';
+    const loginBody = (await loginResp.json().catch(() => ({}))) as VoaeLoginResponseBody;
+    const metaStatus = Number(loginBody.meta?.[0]?.status || loginResp.status || 0);
+
+    if (!loginResp.ok || loginBody.hasError || !authTokenHeader) {
+      const isAuthFailure = metaStatus === 401 || metaStatus === 403 || metaStatus === 400;
+      return {
+        status: isAuthFailure ? 'invalid_credentials' : 'unreachable',
+        activities: [],
+        message:
+          loginBody.meta?.[0]?.message ||
+          loginBody.message ||
+          'El enlace SSO de Registro hacia Artículo 140 expiró o fue rechazado.',
+      };
+    }
+
+    return await fetchVoaeDataWithToken(authTokenHeader, loginBody);
+  } catch {
+    return {
+      status: 'unreachable',
+      activities: [],
+      message: 'No se pudo completar el acceso SSO con articulo140-voae.unah.edu.hn.',
+    };
+  }
+}
+
+async function attemptArticulo140ViaRegistroJar(
+  jar: SimpleCookieJar,
+  htmlSources: Array<{ url: string; html: string }>
+): Promise<{
+  status: 'synced' | 'invalid_credentials' | 'unreachable';
+  hours?: Art140HoursServer;
+  activities: VoaeActivitySummary[];
+  studentName?: string;
+  message: string;
+} | null> {
+  const tokens = new Set<string>();
+  const followUrls = new Set<string>();
+
+  for (const src of htmlSources) {
+    if (!src.html) continue;
+    for (const tk of extractVoaeSsoTokensFromText(`${src.url}\n${src.html}`)) {
+      tokens.add(tk);
+    }
+
+    // Look for explicit links or window.open/redirect scripts mentioning VOAE or Artículo 140
+    const attrRe = /(?:href|action|src)=["']([^"']+)["']|location(?:\.href)?\s*=\s*["']([^"']+)["']/gi;
+    let m: RegExpExecArray | null;
+    while ((m = attrRe.exec(src.html)) !== null) {
+      const rawUrl = decodeBasicHtmlEntities((m[1] || m[2] || '').trim());
+      if (!rawUrl || rawUrl.startsWith('#') || rawUrl.startsWith('javascript:')) continue;
+      if (!/voae|articulo140|art\.?\s*140|horas/i.test(rawUrl)) continue;
+      try {
+        const resolved = new URL(rawUrl, src.url);
+        if (isAllowedUnahHost(resolved.hostname)) {
+          followUrls.add(resolved.toString());
+        }
+      } catch {
+        // Skip malformed URL
+      }
+    }
+  }
+
+  for (const candidateUrl of Array.from(followUrls).slice(0, 6)) {
+    if (tokens.size > 0) break;
+    try {
+      const { response: fResp, finalUrl: fUrl } = await fetchWithCookies(jar, candidateUrl, {
+        method: 'GET',
+        timeoutMs: 6000,
+      });
+      const fHtml = fResp.ok ? await fResp.text() : '';
+      for (const tk of extractVoaeSsoTokensFromText(`${fUrl}\n${fHtml}`)) {
+        tokens.add(tk);
+      }
+    } catch {
+      // Ignore optional follow failure
+    }
+  }
+
+  for (const tk of tokens) {
+    const res = await attemptArticulo140ViaSsoToken(tk);
+    if (res.status === 'synced') {
+      return res;
+    }
+  }
   return null;
 }
 
@@ -1413,284 +2179,95 @@ async function attemptArticulo140PortalSync(
   studentName?: string;
   message: string;
 }> {
-  const cleanAccount = accountNumber.trim().replace(/\s+/g, '');
-  if (!cleanAccount || !password) {
+  const cleanAccount = accountNumber.replace(/\D+/g, '').trim();
+  if (!/^\d{8,15}$/.test(cleanAccount) || !password || password.length < 4) {
     return {
       status: 'invalid_credentials',
       activities: [],
-      message: 'Ingresa tu número de cuenta y contraseña del portal Artículo 140.',
+      message: 'Ingresa tu número de cuenta UNAH (11 dígitos) y contraseña del portal Artículo 140.',
     };
   }
 
-  try {
-    const hashedPassword = crypto.createHash('sha256').update(password).digest('hex');
-    const loginResp = await fetch(`${ART140_VOAE_API_BASE}/auth/login/student`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(9000),
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: 'https://articulo140-voae.unah.edu.hn',
-        Referer: 'https://articulo140-voae.unah.edu.hn/',
-        'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-      },
-      body: JSON.stringify({
-        account: cleanAccount,
-        password: hashedPassword,
-      }),
-    });
+  const trimmedPass = password.trim();
+  const passwordCandidates =
+    trimmedPass.length >= 4 && trimmedPass !== password
+      ? [password, trimmedPass]
+      : [password];
 
-    const authTokenHeader =
-      loginResp.headers.get('auth-token') || loginResp.headers.get('Auth-Token') || '';
-    const loginBody = (await loginResp.json().catch(() => ({}))) as {
-      hasError?: boolean;
-      message?: string;
-      data?: Array<{
-        firstName?: string;
-        lastName?: string;
-        idUserStudentAcademicProgram?: number | string;
-      }>;
-    };
+  let lastFailure: {
+    status: 'invalid_credentials' | 'unreachable';
+    message: string;
+  } | null = null;
 
-    if (!loginResp.ok || loginBody.hasError || !authTokenHeader) {
-      const isAuthFailure = loginResp.status === 401 || loginResp.status === 403 || loginResp.status === 400;
-      return {
-        status: isAuthFailure ? 'invalid_credentials' : 'unreachable',
-        activities: [],
-        message: isAuthFailure
-          ? 'El portal Artículo 140 (articulo140-voae.unah.edu.hn) rechazó el número de cuenta o contraseña.'
-          : 'No se pudo iniciar sesión en el portal Artículo 140 en este momento.',
-      };
-    }
-
-    const userRow = loginBody.data?.[0];
-    const studentName = [userRow?.firstName, userRow?.lastName]
-      .filter(Boolean)
-      .join(' ')
-      .trim();
-
-    const voaeHeaders = {
-      'Auth-Token': authTokenHeader,
-      Origin: 'https://articulo140-voae.unah.edu.hn',
-      Referer: 'https://articulo140-voae.unah.edu.hn/',
-      'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
-    };
-
-    const prgResp = await fetch(`${ART140_VOAE_API_BASE}/activity/stAcadPrg/`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(7000),
-      headers: voaeHeaders,
-    });
-
-    let sapIds: string[] = [];
-    if (prgResp.ok) {
-      const prgJson = (await prgResp.json().catch(() => ({}))) as {
-        hasError?: boolean;
-        data?: Array<{ idUserStudentAcademicProgram?: number | string }>;
-      };
-      if (Array.isArray(prgJson.data)) {
-        sapIds = prgJson.data
-          .map((d) => String(d.idUserStudentAcademicProgram ?? '').trim())
-          .filter(Boolean);
-      }
-    }
-    if (sapIds.length === 0 && userRow?.idUserStudentAcademicProgram) {
-      sapIds = [String(userRow.idUserStudentAcademicProgram)];
-    }
-
-    const hours: Art140HoursServer = {
-      cientifico: 0,
-      cultural: 0,
-      deportivo: 0,
-      social: 0,
-    };
-    const activities: VoaeActivitySummary[] = [];
-    const seenActivityKeys = new Set<string>();
-
-    for (const sapId of sapIds) {
-      const hoursResp = await fetch(
-        `${ART140_VOAE_API_BASE}/activity/student/studentHours/${encodeURIComponent(sapId)}`,
-        {
-          method: 'GET',
-          signal: AbortSignal.timeout(7000),
-          headers: voaeHeaders,
-        }
-      );
-
-      if (hoursResp.ok) {
-        const hoursJson = (await hoursResp.json().catch(() => ({}))) as {
-          hasError?: boolean;
-          data?: Array<{
-            accumulatedHours?: number | string;
-            idActionAmbit?: { idActionAmbit?: number; actionAmbitName?: string };
-          }>;
-        };
-        if (Array.isArray(hoursJson.data)) {
-          for (const row of hoursJson.data) {
-            const ambitName = String(row.idActionAmbit?.actionAmbitName || '');
-            const key = mapAmbitNameToArt140Key(ambitName);
-            const val = Math.min(200, Math.max(0, Math.round(Number(row.accumulatedHours) || 0)));
-            if (key) {
-              hours[key] = Math.max(hours[key], val);
-            }
-          }
-        }
-      }
-
-      // Fetch activities history across approved/completed/enrolled status buckets & historical certificates
-      const statusChecks: Array<{ code: string; fallbackLabel: string }> = [
-        { code: '9', fallbackLabel: 'Aprobada / Completada' },
-        { code: '8', fallbackLabel: 'Finalizada' },
-        { code: '3', fallbackLabel: 'Inscrita' },
-      ];
-
-      await Promise.all([
-        ...statusChecks.map(async ({ code, fallbackLabel }) => {
-          try {
-            const actResp = await fetch(
-              `${ART140_VOAE_API_BASE}/activity/student/myActivities/status/${code}/idUserSap/${encodeURIComponent(sapId)}/1/100/startDate/0`,
-              {
-                method: 'GET',
-                signal: AbortSignal.timeout(6000),
-                headers: voaeHeaders,
-              }
-            );
-            if (!actResp.ok) return;
-            const actJson = (await actResp.json().catch(() => ({}))) as {
-              hasError?: boolean;
-              data?: Array<Record<string, unknown>>;
-            };
-            if (!Array.isArray(actJson.data)) return;
-            for (const item of actJson.data) {
-              const title = String(
-                item.activityName || item.name || item.title || 'Actividad Artículo 140'
-              )
-                .trim()
-                .slice(0, 140);
-              const date = String(item.startDate || item.date || item.creationDate || '')
-                .trim()
-                .slice(0, 24);
-              const statusObj = item.idStatus as { statusName?: string } | undefined;
-              const statusLabel = String(statusObj?.statusName || fallbackLabel).slice(0, 48);
-
-              const ambitList = Array.isArray(item.actionAmbits)
-                ? (item.actionAmbits as Array<{
-                    assignedHours?: number;
-                    hours?: number;
-                    idActionAmbit?: { actionAmbitName?: string };
-                    actionAmbitName?: string;
-                  }>)
-                : Array.isArray(item.activityHours)
-                  ? (item.activityHours as Array<{
-                      assignedHours?: number;
-                      hours?: number;
-                      idActionAmbit?: { actionAmbitName?: string };
-                      actionAmbitName?: string;
-                    }>)
-                  : [];
-
-              const ambitNames = ambitList
-                .map((a) => a.idActionAmbit?.actionAmbitName || a.actionAmbitName || '')
-                .filter(Boolean);
-              const singleAmbit = (
-                item.idActionAmbit as { actionAmbitName?: string } | undefined
-              )?.actionAmbitName;
-              const ambit =
-                ambitNames.length > 0
-                  ? ambitNames.join(', ')
-                  : String(singleAmbit || 'VOAE').slice(0, 64);
-
-              const sumHours =
-                ambitList.reduce(
-                  (acc, a) => acc + (Number(a.assignedHours ?? a.hours ?? 0) || 0),
-                  0
-                ) || Number(item.totalHours ?? item.assignedHours ?? item.hours ?? 0) || 0;
-
-              const dedupKey = `${title.toLowerCase()}|${date}`;
-              if (!seenActivityKeys.has(dedupKey)) {
-                seenActivityKeys.add(dedupKey);
-                activities.push({
-                  title,
-                  ambit,
-                  hours: Math.max(0, Math.round(sumHours)),
-                  status: statusLabel,
-                  date,
-                });
-              }
-            }
-          } catch {
-            // Ignore optional status failure
-          }
+  for (let i = 0; i < passwordCandidates.length; i++) {
+    const attemptPwd = passwordCandidates[i];
+    try {
+      const hashedPassword = crypto.createHash('sha256').update(attemptPwd).digest('hex');
+      const loginResp = await fetch(`${ART140_VOAE_API_BASE}/auth/login/student`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(9000),
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://articulo140-voae.unah.edu.hn',
+          Referer: 'https://articulo140-voae.unah.edu.hn/',
+          'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
+        },
+        body: JSON.stringify({
+          account: cleanAccount,
+          password: hashedPassword,
         }),
-        (async () => {
-          try {
-            const histResp = await fetch(
-              `${ART140_VOAE_API_BASE}/activity/student/exceptionalActivities/idUserSap/${encodeURIComponent(sapId)}/1/100`,
-              {
-                method: 'GET',
-                signal: AbortSignal.timeout(6000),
-                headers: voaeHeaders,
-              }
-            );
-            if (!histResp.ok) return;
-            const histJson = (await histResp.json().catch(() => ({}))) as {
-              hasError?: boolean;
-              data?: Array<Record<string, unknown>>;
-            };
-            if (!Array.isArray(histJson.data)) return;
-            for (const item of histJson.data) {
-              const title = String(
-                item.activityName || item.name || item.description || 'Actividad Histórica Art. 140'
-              )
-                .trim()
-                .slice(0, 140);
-              const date = String(item.startDate || item.date || item.creationDate || '')
-                .trim()
-                .slice(0, 24);
-              const expHours = Array.isArray(item.exceptionalActivityHours)
-                ? (item.exceptionalActivityHours as Array<{
-                    assignedHours?: number;
-                    idActionAmbit?: { actionAmbitName?: string };
-                  }>)
-                : [];
-              const ambit =
-                expHours
-                  .map((h) => h.idActionAmbit?.actionAmbitName || '')
-                  .filter(Boolean)
-                  .join(', ') || 'Histórica VOAE';
-              const totalH = expHours.reduce((acc, h) => acc + (Number(h.assignedHours) || 0), 0);
-              const dedupKey = `${title.toLowerCase()}|${date}`;
-              if (!seenActivityKeys.has(dedupKey)) {
-                seenActivityKeys.add(dedupKey);
-                activities.push({
-                  title,
-                  ambit,
-                  hours: Math.max(0, Math.round(totalH)),
-                  status: 'Constancia Histórica',
-                  date,
-                });
-              }
-            }
-          } catch {
-            // Ignore optional historical failure
-          }
-        })(),
-      ]);
-    }
+      });
 
-    return {
-      status: 'synced',
-      hours,
-      activities: activities.slice(0, 80),
-      studentName,
-      message: `Portal Artículo 140 sincronizado (${activities.length} actividades en historial).`,
-    };
-  } catch {
-    return {
-      status: 'unreachable',
-      activities: [],
-      message: 'No se pudo conectar con articulo140-voae.unah.edu.hn en este momento.',
-    };
+      const authTokenHeader =
+        loginResp.headers.get('auth-token') || loginResp.headers.get('Auth-Token') || '';
+      const loginBody = (await loginResp.json().catch(() => ({}))) as VoaeLoginResponseBody;
+      const metaStatus = Number(loginBody.meta?.[0]?.status || loginResp.status || 0);
+      const portalMessage =
+        loginBody.meta?.[0]?.message || loginBody.message || '';
+
+      if (!loginResp.ok || loginBody.hasError || !authTokenHeader) {
+        const isAuthFailure =
+          metaStatus === 401 ||
+          metaStatus === 403 ||
+          metaStatus === 400 ||
+          loginResp.status === 401 ||
+          loginResp.status === 403 ||
+          loginResp.status === 400 ||
+          /incorrect|inv[aá]lid|credencial|datos de inicio/i.test(portalMessage);
+        lastFailure = {
+          status: isAuthFailure ? 'invalid_credentials' : 'unreachable',
+          message: isAuthFailure
+            ? portalMessage
+              ? `Artículo 140 (articulo140-voae.unah.edu.hn) indicó: ${portalMessage}`
+              : 'El portal Artículo 140 (articulo140-voae.unah.edu.hn) rechazó el número de cuenta o contraseña.'
+            : portalMessage || 'No se pudo iniciar sesión en el portal Artículo 140 en este momento.',
+        };
+        if (isAuthFailure && i < passwordCandidates.length - 1) {
+          continue;
+        }
+        return {
+          status: lastFailure.status,
+          activities: [],
+          message: lastFailure.message,
+        };
+      }
+
+      return await fetchVoaeDataWithToken(authTokenHeader, loginBody);
+    } catch {
+      lastFailure = {
+        status: 'unreachable',
+        message: 'No se pudo conectar con articulo140-voae.unah.edu.hn en este momento.',
+      };
+    }
   }
+
+  return {
+    status: lastFailure?.status || 'unreachable',
+    activities: [],
+    message:
+      lastFailure?.message ||
+      'No se pudo conectar con articulo140-voae.unah.edu.hn en este momento.',
+  };
 }
 
 interface CampusActivityRow {
@@ -1841,8 +2418,67 @@ async function attemptRegistroUnahSync(
 
     let forma03Courses: UnahSyncCourse[] = [];
     let art140Hours: Art140HoursServer | undefined;
+    let voaeActivities: VoaeActivitySummary[] = [];
+    const collectedHtmlSources: Array<{ url: string; html: string }> = [
+      { url: postUrl, html: postHtml },
+      ...(!histBouncedToLogin && histHtml ? [{ url: histFinalUrl, html: histHtml }] : []),
+    ];
+
+    const mergeDetectedArt140 = (candidateHtml: string) => {
+      if (!candidateHtml) return;
+      const voaeParsed = extractArt140HoursDeterministic(candidateHtml);
+      if (voaeParsed.foundAny) {
+        const prevSum = art140Hours
+          ? art140Hours.cientifico + art140Hours.cultural + art140Hours.deportivo + art140Hours.social
+          : -1;
+        const nextSum =
+          voaeParsed.hours.cientifico +
+          voaeParsed.hours.cultural +
+          voaeParsed.hours.deportivo +
+          voaeParsed.hours.social;
+        if (!art140Hours || nextSum > prevSum) {
+          art140Hours = voaeParsed.hours;
+        }
+      }
+      if (voaeParsed.activities.length > voaeActivities.length) {
+        voaeActivities = voaeParsed.activities;
+      }
+    };
+
+    // Scan login landing page (postHtml) and Historial page immediately for Perfil VOAE / Art. 140 hours
+    mergeDetectedArt140(postHtml);
+    if (!histBouncedToLogin && histHtml) {
+      mergeDetectedArt140(histHtml);
+    }
+
+    const baseStudentRoot = (() => {
+      try {
+        const u = new URL(postUrl);
+        const dir = u.pathname.toLowerCase().includes('/estudiantes/')
+          ? u.pathname.replace(/\/[^/]*$/, '/')
+          : '/Estudiantes/';
+        return `${u.origin}${dir}`;
+      } catch {
+        return 'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/';
+      }
+    })();
 
     const extraPagesSet = new Set<string>([
+      `${baseStudentRoot}Perfil.aspx`,
+      `${baseStudentRoot}PerfilEstudiante.aspx`,
+      `${baseStudentRoot}PerfilEstudiantes.aspx`,
+      `${baseStudentRoot}MainEstudiantes.aspx`,
+      `${baseStudentRoot}MenuEstudiantes.aspx`,
+      `${baseStudentRoot}DatosEstudiante.aspx`,
+      `${baseStudentRoot}InformacionEstudiante.aspx`,
+      `${baseStudentRoot}VOAE.aspx`,
+      `${baseStudentRoot}HorasVOAE.aspx`,
+      `${baseStudentRoot}Articulo140.aspx`,
+      `${baseStudentRoot}Art140.aspx`,
+      `${baseStudentRoot}ActividadesVOAE.aspx`,
+      `${baseStudentRoot}VoaeEstudiantes.aspx`,
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Perfil.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/PerfilEstudiante.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/MainEstudiantes.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/estudiantes/MainEstudiantes.aspx',
       'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Forma03.aspx',
@@ -1859,7 +2495,7 @@ async function attemptRegistroUnahSync(
     ]);
     extraPagesSet.delete(historialUrl);
 
-    const extraRegistroPages = Array.from(extraPagesSet).slice(0, 16);
+    const extraRegistroPages = Array.from(extraPagesSet).slice(0, 24);
     const seenVisitedUrls = new Set<string>([histFinalUrl]);
     let altHistPlain = '';
 
@@ -1877,6 +2513,8 @@ async function attemptRegistroUnahSync(
         const extraHtml = await extraResp.text();
         if (isRegistroLoginPage(extraFinalUrl, extraHtml)) continue;
 
+        collectedHtmlSources.push({ url: extraFinalUrl, html: extraHtml });
+
         const extraPlain = htmlToStructuredText(extraHtml);
         const extraProfile = extractRegistroStudentProfile(extraPlain, extraFinalUrl);
         if (!studentName && extraProfile.studentName) studentName = extraProfile.studentName;
@@ -1892,10 +2530,10 @@ async function attemptRegistroUnahSync(
           );
         }
 
-        // If MainEstudiantes/MenuEstudiantes exposes links for Historial/Forma03, discover them
-        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio/i.test(extraFinalUrl)) {
+        // Discover nested links from menu, home, profile, or VOAE pages
+        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio|Perfil|Datos|VOAE|Art140|Resumen|Home/i.test(extraFinalUrl)) {
           for (const nestedUrl of discoverRegistroStudentLinks(extraHtml, extraFinalUrl)) {
-            if (!seenVisitedUrls.has(nestedUrl) && !extraPagesSet.has(nestedUrl) && extraPagesSet.size < 24) {
+            if (!seenVisitedUrls.has(nestedUrl) && !extraPagesSet.has(nestedUrl) && extraPagesSet.size < 32) {
               extraPagesSet.add(nestedUrl);
               extraRegistroPages.push(nestedUrl);
             }
@@ -1923,14 +2561,115 @@ async function attemptRegistroUnahSync(
           }
         }
 
-        if (!art140Hours) {
-          const voaeParsed = extractArt140HoursDeterministic(extraHtml);
-          if (voaeParsed.foundAny) {
-            art140Hours = voaeParsed.hours;
-          }
-        }
+        mergeDetectedArt140(extraHtml);
       } catch {
         // Ignore optional page failures
+      }
+    }
+
+    // If GET links did not expose Art. 140 hours or VOAE SSO token yet, follow ASP.NET PostBack Perfil/VOAE buttons
+    const currentArtSum = art140Hours
+      ? art140Hours.cientifico + art140Hours.cultural + art140Hours.deportivo + art140Hours.social
+      : 0;
+    if (currentArtSum === 0) {
+      const triedPostBacks = new Set<string>();
+      for (const src of collectedHtmlSources.slice(0, 5)) {
+        const pbTargets = discoverRegistroPostBackTargets(src.html);
+        for (const pb of pbTargets) {
+          const key = `${pb.kind}:${pb.eventTarget}:${pb.submitName || ''}`;
+          if (triedPostBacks.has(key)) continue;
+          triedPostBacks.add(key);
+          const pbRes = await executeAspNetPostBack(jar, src.url, src.html, pb);
+          if (pbRes) {
+            collectedHtmlSources.push({ url: pbRes.finalUrl, html: pbRes.html });
+            mergeDetectedArt140(pbRes.html);
+          }
+          if (triedPostBacks.size >= 4) break;
+        }
+        if (triedPostBacks.size >= 4) break;
+      }
+    }
+
+    // Attempt official SSO handoff to articulo140-voae.unah.edu.hn using authenticated Registro session
+    try {
+      const ssoVoae = await attemptArticulo140ViaRegistroJar(jar, collectedHtmlSources);
+      if (ssoVoae?.status === 'synced' && ssoVoae.hours) {
+        const ssoSum =
+          ssoVoae.hours.cientifico +
+          ssoVoae.hours.cultural +
+          ssoVoae.hours.deportivo +
+          ssoVoae.hours.social;
+        const detSum = art140Hours
+          ? art140Hours.cientifico + art140Hours.cultural + art140Hours.deportivo + art140Hours.social
+          : 0;
+        if (!art140Hours || ssoSum > 0) {
+          art140Hours = {
+            cientifico: Math.max(ssoVoae.hours.cientifico, detSum > 0 && art140Hours ? art140Hours.cientifico : 0),
+            cultural: Math.max(ssoVoae.hours.cultural, detSum > 0 && art140Hours ? art140Hours.cultural : 0),
+            deportivo: Math.max(ssoVoae.hours.deportivo, detSum > 0 && art140Hours ? art140Hours.deportivo : 0),
+            social: Math.max(ssoVoae.hours.social, detSum > 0 && art140Hours ? art140Hours.social : 0),
+          };
+        }
+        if (ssoVoae.activities.length > 0) {
+          voaeActivities = ssoVoae.activities;
+        }
+      }
+    } catch {
+      // Optional VOAE SSO fallback
+    }
+
+    // AI structured fallback for Registro Perfil/VOAE pages that display non-standard HTML layout
+    if (
+      (!art140Hours ||
+        art140Hours.cientifico + art140Hours.cultural + art140Hours.deportivo + art140Hours.social === 0) &&
+      process.env.GEMINI_API_KEY
+    ) {
+      const voaeSource = collectedHtmlSources.find((src) => {
+        const p = htmlToStructuredText(src.html);
+        return /voae|art[íi]culo\s*140|art\.?\s*140/i.test(`${src.url}\n${p}`) && /\d{1,3}/.test(p);
+      });
+      if (voaeSource) {
+        try {
+          const voaePlain = htmlToStructuredText(voaeSource.html).slice(0, 14000);
+          const aiVoaeResp = await generateWithResilience({
+            contents: `Extrae las horas acumuladas del Artículo 140 VOAE (cientifico, cultural, deportivo, social) desde este perfil del portal de Registro UNAH. Si un área no aparece o está en 0, devuelve 0:\n${voaePlain}`,
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                foundSection: { type: Type.BOOLEAN },
+                cientifico: { type: Type.INTEGER },
+                cultural: { type: Type.INTEGER },
+                deportivo: { type: Type.INTEGER },
+                social: { type: Type.INTEGER },
+              },
+              required: ['foundSection', 'cientifico', 'cultural', 'deportivo', 'social'],
+            },
+          });
+          const aiParsed = JSON.parse((aiVoaeResp.text ?? '{}').trim()) as {
+            foundSection?: boolean;
+            cientifico?: number;
+            cultural?: number;
+            deportivo?: number;
+            social?: number;
+          };
+          if (aiParsed.foundSection) {
+            const candidateHours: Art140HoursServer = {
+              cientifico: Math.min(200, Math.max(0, Math.round(Number(aiParsed.cientifico) || 0))),
+              cultural: Math.min(200, Math.max(0, Math.round(Number(aiParsed.cultural) || 0))),
+              deportivo: Math.min(200, Math.max(0, Math.round(Number(aiParsed.deportivo) || 0))),
+              social: Math.min(200, Math.max(0, Math.round(Number(aiParsed.social) || 0))),
+            };
+            if (
+              !art140Hours ||
+              candidateHours.cientifico + candidateHours.cultural + candidateHours.deportivo + candidateHours.social >
+                0
+            ) {
+              art140Hours = candidateHours;
+            }
+          }
+        } catch {
+          // Ignore optional AI VOAE fallback failure
+        }
       }
     }
 
@@ -2034,6 +2773,7 @@ async function attemptRegistroUnahSync(
       courses: approvedCourses,
       enrolledCourses: forma03Courses,
       art140Hours,
+      voaeActivities,
       detectedCareer,
       detectedFaculty,
       studentName,
@@ -2081,8 +2821,11 @@ async function attemptCampusVirtualOnHost(
     }
 
     const loginHtml = await getResp.text();
+    const hasUsernameField = /<input\b[^>]*name=["']username["']/i.test(loginHtml);
+    const hasPasswordField = /<input\b[^>]*name=["']password["']/i.test(loginHtml);
     const hasSsoLogin = /auth\/oauth2\/login\.php|microsoftonline|saml|oauth2/i.test(loginHtml);
-    if (hasSsoLogin && !/name=["']logintoken["']/i.test(loginHtml)) {
+
+    if (hasSsoLogin && (!hasUsernameField || !hasPasswordField)) {
       return {
         portal: 'campus',
         status: 'portal_challenge',
@@ -2092,7 +2835,7 @@ async function attemptCampusVirtualOnHost(
       };
     }
 
-    if (!/name=["']username["']/i.test(loginHtml) && !/name=["']logintoken["']/i.test(loginHtml)) {
+    if (!hasUsernameField && !hasPasswordField && !/name=["']logintoken["']/i.test(loginHtml)) {
       return {
         portal: 'campus',
         status: 'unreachable',
@@ -2101,23 +2844,52 @@ async function attemptCampusVirtualOnHost(
       };
     }
 
+    // Resolve the actual Moodle login <form action="..."> and carry any hidden inputs + logintoken
+    let postTargetUrl = getFinalUrl || loginUrl;
+    const moodleFormMatch = loginHtml.match(/<form\b[^>]*>[\s\S]*?<\/form>/gi)?.find((f) =>
+      /name=["'](?:username|password|logintoken)["']/i.test(f)
+    );
+    const formActionAttr = (moodleFormMatch || loginHtml).match(/<form\b[^>]*\baction=["']([^"']+)["']/i)?.[1];
+    if (formActionAttr) {
+      try {
+        const candidatePost = new URL(decodeBasicHtmlEntities(formActionAttr), getFinalUrl || loginUrl);
+        if (isAllowedUnahHost(candidatePost.hostname)) {
+          postTargetUrl = candidatePost.toString();
+        }
+      } catch {
+        // Keep loginUrl fallback
+      }
+    }
+
+    const form = new URLSearchParams();
+    if (moodleFormMatch) {
+      const hiddenRe = /<input\b[^>]*\btype=["']hidden["'][^>]*>/gi;
+      let hm: RegExpExecArray | null;
+      while ((hm = hiddenRe.exec(moodleFormMatch)) !== null) {
+        const name = decodeBasicHtmlEntities(hm[0].match(/\bname=["']([^"']+)["']/i)?.[1] ?? '');
+        const value = decodeBasicHtmlEntities(hm[0].match(/\bvalue=["']([^"']*)["']/i)?.[1] ?? '');
+        if (name && name !== 'username' && name !== 'password') {
+          form.set(name, value);
+        }
+      }
+    }
+
     const tokenMatch =
       loginHtml.match(/name=["']logintoken["'][^>]*value=["']([^"']+)["']/i) ||
       loginHtml.match(/value=["']([^"']+)["'][^>]*name=["']logintoken["']/i);
-    const form = new URLSearchParams();
+    if (tokenMatch?.[1]) {
+      form.set('logintoken', decodeBasicHtmlEntities(tokenMatch[1]));
+    }
     form.set('username', unahUser);
     form.set('password', unahPassword);
-    if (tokenMatch?.[1]) {
-      form.set('logintoken', tokenMatch[1]);
-    }
 
-    const { response: postResp, finalUrl: postFinalUrl } = await fetchWithCookies(jar, loginUrl, {
+    const { response: postResp, finalUrl: postFinalUrl } = await fetchWithCookies(jar, postTargetUrl, {
       method: 'POST',
       timeoutMs: 9000,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Origin: `https://${baseHost}`,
-        Referer: getFinalUrl,
+        Origin: `https://${new URL(postTargetUrl).hostname}`,
+        Referer: getFinalUrl || loginUrl,
       },
       body: form.toString(),
     });
@@ -2131,15 +2903,6 @@ async function attemptCampusVirtualOnHost(
       /invalid login|datos erróneos|acceso inválido/i.test(postHtml) ||
       /loginredirect=1/i.test(postFinalUrl)
     ) {
-      if (hasSsoLogin) {
-        return {
-          portal: 'campus',
-          status: 'portal_challenge',
-          message:
-            'Campus Virtual UNAH usa acceso Microsoft 365 (@unah.hn) en lugar de cuenta externa Moodle. Tus clases en curso se sincronizan desde Registro (Forma 03) o QR.',
-          courses: [],
-        };
-      }
       return {
         portal: 'campus',
         status: 'invalid_credentials',
@@ -2148,9 +2911,20 @@ async function attemptCampusVirtualOnHost(
       };
     }
 
+    let activeHost = baseHost;
+    try {
+      const resolvedPostHost = new URL(postFinalUrl).hostname;
+      if (isAllowedUnahHost(resolvedPostHost)) {
+        activeHost = resolvedPostHost;
+      }
+    } catch {
+      // Keep baseHost
+    }
+
+    const activeOverviewUrl = `https://${activeHost}/grade/report/overview/index.php`;
     const { response: gradesResp, finalUrl: gradesFinalUrl } = await fetchWithCookies(
       jar,
-      overviewUrl,
+      activeOverviewUrl,
       {
         method: 'GET',
         timeoutMs: 9000,
@@ -2165,6 +2939,15 @@ async function attemptCampusVirtualOnHost(
           'Campus Virtual solicitó autenticación SSO/interactiva adicional. Vinculación guardada; también puedes actualizar puntajes en curso vía QR o copia de Campus Virtual.',
         courses: [],
       };
+    }
+
+    try {
+      const resolvedGradesHost = new URL(gradesFinalUrl).hostname;
+      if (isAllowedUnahHost(resolvedGradesHost)) {
+        activeHost = resolvedGradesHost;
+      }
+    } catch {
+      // Keep activeHost
     }
 
     const plain = htmlToStructuredText(gradesHtml);
@@ -2206,11 +2989,11 @@ async function attemptCampusVirtualOnHost(
     let myHtml = '';
     try {
       const [{ response: myResp }, { response: myCoursesResp }] = await Promise.all([
-        fetchWithCookies(jar, `https://${baseHost}/my/`, {
+        fetchWithCookies(jar, `https://${activeHost}/my/`, {
           method: 'GET',
           timeoutMs: 7000,
         }),
-        fetchWithCookies(jar, `https://${baseHost}/my/courses.php`, {
+        fetchWithCookies(jar, `https://${activeHost}/my/courses.php`, {
           method: 'GET',
           timeoutMs: 7000,
         }).catch(() => ({ response: { ok: false, text: async () => '' } as globalThis.Response, finalUrl: '' })),
@@ -2230,14 +3013,14 @@ async function attemptCampusVirtualOnHost(
 
       if (sesskeyMatch?.[1]) {
         try {
-          const ajaxUrl = `https://${baseHost}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskeyMatch[1])}&info=core_course_get_enrolled_courses_by_timeline_classification`;
+          const ajaxUrl = `https://${activeHost}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskeyMatch[1])}&info=core_course_get_enrolled_courses_by_timeline_classification`;
           const { response: ajaxResp } = await fetchWithCookies(jar, ajaxUrl, {
             method: 'POST',
             timeoutMs: 6000,
             headers: {
               'Content-Type': 'application/json',
-              Origin: `https://${baseHost}`,
-              Referer: `https://${baseHost}/my/`,
+              Origin: `https://${activeHost}`,
+              Referer: `https://${activeHost}/my/`,
             },
             body: JSON.stringify([
               {
@@ -2326,7 +3109,7 @@ async function attemptCampusVirtualOnHost(
         let detailSummary = existingEntry?.campusSummary ?? '';
 
         try {
-          const reportUrl = `https://${baseHost}/grade/report/user/index.php?id=${link.courseId}`;
+          const reportUrl = `https://${activeHost}/grade/report/user/index.php?id=${link.courseId}`;
           const { response: uResp } = await fetchWithCookies(jar, reportUrl, {
             method: 'GET',
             timeoutMs: 4500,
@@ -2369,16 +3152,16 @@ async function attemptCampusVirtualOnHost(
     const courses = Array.from(courseMap.values());
 
     let carnetImageUrl =
-      (await extractStudentPhotoFromHtml(gradesHtml, overviewUrl, jar.toHeader())) ||
-      (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${baseHost}/my/`, jar.toHeader()) : undefined) ||
-      (await extractStudentPhotoFromHtml(postHtml, loginUrl, jar.toHeader()));
+      (await extractStudentPhotoFromHtml(gradesHtml, gradesFinalUrl || activeOverviewUrl, jar.toHeader())) ||
+      (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${activeHost}/my/`, jar.toHeader()) : undefined) ||
+      (await extractStudentPhotoFromHtml(postHtml, postFinalUrl || loginUrl, jar.toHeader()));
 
     let studentName = '';
     let studentAccountNumber = '';
     let detectedCareer = '';
 
     try {
-      const profileUrl = `https://${baseHost}/user/profile.php`;
+      const profileUrl = `https://${activeHost}/user/profile.php`;
       const { response: profResp, finalUrl: profFinalUrl } = await fetchWithCookies(jar, profileUrl, {
         method: 'GET',
         timeoutMs: 4500,
@@ -2415,8 +3198,8 @@ async function attemptCampusVirtualOnHost(
       status: 'synced',
       message:
         courses.length > 0
-          ? `Campus Virtual (${baseHost}) sincronizado: ${courses.length} clases en curso detectadas.`
-          : `Sesión verificada en Campus Virtual (${baseHost}) sin cursos activos visibles aún.`,
+          ? `Campus Virtual (${activeHost}) sincronizado: ${courses.length} clases en curso detectadas.`
+          : `Sesión verificada en Campus Virtual (${activeHost}) sin cursos activos visibles aún.`,
       courses,
       studentName,
       studentAccountNumber,
@@ -2438,7 +3221,11 @@ async function attemptCampusVirtualSync(
   unahPassword: string,
   existingCourses: Array<{ code: string; name: string }>
 ): Promise<PortalSyncOutcome> {
-  const hosts = ['campusvirtualtrimestral.unah.edu.hn', 'campusvirtualsemestral.unah.edu.hn'];
+  const hosts = [
+    'campusvirtualtrimestral.unah.edu.hn',
+    'campusvirtualsemestral.unah.edu.hn',
+    'campusvirtual.unah.edu.hn',
+  ];
   let bestOutcome: PortalSyncOutcome | null = null;
 
   for (const host of hosts) {
@@ -2636,6 +3423,8 @@ async function startServer() {
     detectedFaculty: string;
     carnetImageUrl: string;
     courses: UnahSyncCourse[];
+    art140Hours?: Art140HoursServer;
+    voaeActivities?: VoaeActivitySummary[];
     message: string;
   }
 
@@ -2709,7 +3498,11 @@ async function startServer() {
   async function inspectQrTargetWithCreds(params: {
     qrUrl: string;
     existingCourses?: Array<{ code: string; name: string }>;
-    storedCreds?: { accountNumber?: string; unahPassword?: string } | null;
+    storedCreds?: {
+      accountNumber?: string;
+      unahPassword?: string;
+      registroPassword?: string;
+    } | null;
     authUser?: VerifiedInternalUser | null;
   }): Promise<QrInspectionResult> {
     const raw = normalizeQrTarget(String(params.qrUrl ?? ''));
@@ -3254,12 +4047,15 @@ async function startServer() {
       }
     }
 
+    const qrArt140Parsed = extractArt140HoursDeterministic(html || plainText);
+
     const detectedSummaryParts: string[] = [];
     if (carnetImageUrl) detectedSummaryParts.push('foto de credencial');
     if (profileData.studentName) detectedSummaryParts.push('nombre');
     if (profileData.studentAccountNumber) detectedSummaryParts.push('número de cuenta');
     if (profileData.detectedCareer) detectedSummaryParts.push('carrera');
     if (foundCourses.length > 0) detectedSummaryParts.push(`${foundCourses.length} clases`);
+    if (qrArt140Parsed.foundAny) detectedSummaryParts.push('horas Artículo 140 VOAE');
 
     return {
       ok: true,
@@ -3273,6 +4069,8 @@ async function startServer() {
       detectedFaculty: profileData.detectedFaculty,
       carnetImageUrl,
       courses: foundCourses,
+      art140Hours: qrArt140Parsed.foundAny ? qrArt140Parsed.hours : undefined,
+      voaeActivities: qrArt140Parsed.activities,
       message:
         detectedSummaryParts.length > 0
           ? `Acceso a Registro UNAH mediante QR completado (${detectedSummaryParts.join(', ')}).`
@@ -3311,6 +4109,8 @@ async function startServer() {
     unahUser?: string;
     unahPassword?: string;
     registroPassword?: string;
+    campusUser?: string;
+    campusPassword?: string;
     accountNumber?: string;
     institutionalEmail?: string;
     qrProfileUrl?: string;
@@ -3319,30 +4119,39 @@ async function startServer() {
     existingCourses?: Array<{ code: string; name: string }>;
   }) {
     const cleanUser = String(params.unahUser ?? '').trim().slice(0, 120);
+    const cleanCampusUserInput = String(params.campusUser ?? '').trim().slice(0, 120);
     const cleanPass = String(params.unahPassword ?? '').slice(0, 160);
     const cleanRegPass = String(params.registroPassword || cleanPass).slice(0, 160);
+    const cleanCampusPass = String(params.campusPassword || cleanPass).slice(0, 160);
     const rawAccount = String(params.accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
     const cleanAccount = /^\d{8,15}$/.test(rawAccount) ? rawAccount : '';
     const cleanQr = String(params.qrProfileUrl ?? '').trim().slice(0, 1000);
     const existingCourses = params.existingCourses ?? [];
 
-    const userDigits = cleanUser.replace(/\D+/g, '');
-    const preKnownAccount = cleanAccount || (/^\d{8,15}$/.test(userDigits) ? userDigits : '');
+    const userDigits = (cleanUser || cleanCampusUserInput).replace(/\D+/g, '');
+    const campusDigits = cleanCampusUserInput.replace(/\D+/g, '');
+    const preKnownAccount =
+      cleanAccount ||
+      (/^\d{8,15}$/.test(userDigits) ? userDigits : '') ||
+      (/^\d{8,15}$/.test(campusDigits) ? campusDigits : '');
+
     const initialCampusUsers = Array.from(
       new Set(
         [
+          cleanCampusUserInput,
+          cleanCampusUserInput.includes('@') ? cleanCampusUserInput.split('@')[0]?.trim() || '' : '',
           cleanUser,
           cleanUser.includes('@') ? cleanUser.split('@')[0]?.trim() || '' : '',
           preKnownAccount,
         ].filter((u) => u.length >= 3)
       )
     );
-    const candidatePasswords = Array.from(
-      new Set([cleanPass, cleanRegPass].filter((p) => p.length >= 4))
+    const candidateCampusPasswords = Array.from(
+      new Set([cleanCampusPass, cleanCampusPass.trim(), cleanPass, cleanRegPass].filter((p) => p.length >= 4))
     );
 
     const tryCampusWithUsers = async (users: string[]): Promise<PortalSyncOutcome> => {
-      if (users.length === 0 || candidatePasswords.length === 0) {
+      if (users.length === 0 || candidateCampusPasswords.length === 0) {
         return {
           portal: 'campus',
           status: 'unreachable',
@@ -3356,7 +4165,7 @@ async function startServer() {
         s === 'synced' ? 4 : s === 'portal_challenge' ? 3 : s === 'invalid_credentials' ? 2 : 1;
 
       for (const candidateUser of users) {
-        for (const candidatePass of candidatePasswords) {
+        for (const candidatePass of candidateCampusPasswords) {
           const res = await attemptCampusVirtualSync(candidateUser, candidatePass, existingCourses);
           if (res.status === 'synced' && res.courses.length > 0) {
             return res;
@@ -3411,22 +4220,45 @@ async function startServer() {
           )
         : initialCampusSync;
 
-    const registroPromise: Promise<PortalSyncOutcome> =
-      effectiveAccountNumber && cleanRegPass.length >= 4
-        ? attemptRegistroUnahSync(effectiveAccountNumber, cleanRegPass, existingCourses)
-        : Promise.resolve({
-            portal: 'registro',
-            status: 'unreachable',
-            message: effectiveAccountNumber
-              ? 'Ingresa la contraseña de Registro UNAH para consultar tu historial.'
-              : 'Agrega tu número de cuenta UNAH (11 dígitos) o código QR para extraer tu historial de Registro UNAH.',
-            courses: [],
-          });
+    const registroPromise: Promise<PortalSyncOutcome> = (async () => {
+      const regPasswords = Array.from(
+        new Set([cleanRegPass, cleanPass, cleanCampusPass].filter((p) => p.length >= 4))
+      );
+      if (!effectiveAccountNumber || regPasswords.length === 0) {
+        return {
+          portal: 'registro',
+          status: 'unreachable',
+          message: effectiveAccountNumber
+            ? 'Ingresa la contraseña de Registro UNAH para consultar tu historial.'
+            : 'Agrega tu número de cuenta UNAH (11 dígitos) o código QR para extraer tu historial de Registro UNAH.',
+          courses: [],
+        };
+      }
+      let firstOutcome: PortalSyncOutcome | null = null;
+      for (const pwd of regPasswords) {
+        const outcome = await attemptRegistroUnahSync(effectiveAccountNumber, pwd, existingCourses);
+        if (outcome.status === 'synced') return outcome;
+        if (!firstOutcome) firstOutcome = outcome;
+        if (outcome.status !== 'invalid_credentials') return outcome;
+      }
+      return (
+        firstOutcome ?? {
+          portal: 'registro',
+          status: 'unreachable',
+          message: 'No se pudo conectar con Registro UNAH en este momento.',
+          courses: [],
+        }
+      );
+    })();
 
     const voaeAcct = params.voaeAccountNumber?.replace(/\D+/g, '') || effectiveAccountNumber;
-    const voaePrimaryPass = params.voaePassword || cleanRegPass;
+    const voaePasswordCandidates = Array.from(
+      new Set(
+        [params.voaePassword || '', cleanRegPass, cleanPass].filter((p) => p.length >= 4)
+      )
+    );
     const voaePromise = (async () => {
-      if (!voaeAcct || !/^\d{8,15}$/.test(voaeAcct) || voaePrimaryPass.length < 4) {
+      if (!voaeAcct || !/^\d{8,15}$/.test(voaeAcct) || voaePasswordCandidates.length === 0) {
         return {
           status: 'unreachable' as const,
           message: 'Se requiere número de cuenta UNAH y contraseña para consultar Artículo 140.',
@@ -3434,16 +4266,21 @@ async function startServer() {
           activities: [] as VoaeActivitySummary[],
         };
       }
-      const primaryVoae = await attemptArticulo140PortalSync(voaeAcct, voaePrimaryPass);
-      if (
-        primaryVoae.status === 'invalid_credentials' &&
-        cleanPass.length >= 4 &&
-        cleanPass !== voaePrimaryPass
-      ) {
-        const secondaryVoae = await attemptArticulo140PortalSync(voaeAcct, cleanPass);
-        if (secondaryVoae.status === 'synced') return secondaryVoae;
+      let firstVoae: Awaited<ReturnType<typeof attemptArticulo140PortalSync>> | null = null;
+      for (const candidatePwd of voaePasswordCandidates) {
+        const resVoae = await attemptArticulo140PortalSync(voaeAcct, candidatePwd);
+        if (resVoae.status === 'synced') return resVoae;
+        if (!firstVoae) firstVoae = resVoae;
+        if (resVoae.status !== 'invalid_credentials') return resVoae;
       }
-      return primaryVoae;
+      return (
+        firstVoae ?? {
+          status: 'unreachable' as const,
+          message: 'No se pudo consultar el portal Artículo 140.',
+          hours: null,
+          activities: [] as VoaeActivitySummary[],
+        }
+      );
     })();
 
     const needQrAuthRetry =
@@ -3467,10 +4304,43 @@ async function startServer() {
 
     const qrResult = retriedQrResult ?? initialQrResult;
 
-    const resolvedArt140 =
-      voaePortalSync.status === 'synced' && voaePortalSync.hours
-        ? voaePortalSync.hours
-        : registroSync.art140Hours || null;
+    const sumArt140 = (h?: Art140HoursServer | null) =>
+      h ? h.cientifico + h.cultural + h.deportivo + h.social : 0;
+
+    const qrArt140 = qrResult && 'art140Hours' in qrResult ? qrResult.art140Hours : undefined;
+    const qrVoaeActs =
+      qrResult && 'voaeActivities' in qrResult && Array.isArray(qrResult.voaeActivities)
+        ? qrResult.voaeActivities
+        : [];
+
+    const resolvedArt140 = (() => {
+      const candidates = [
+        voaePortalSync.status === 'synced' ? voaePortalSync.hours : null,
+        registroSync.art140Hours ?? null,
+        qrArt140 ?? null,
+      ].filter((h): h is Art140HoursServer => Boolean(h));
+      if (candidates.length === 0) return null;
+      const nonZero = candidates.filter((h) => sumArt140(h) > 0);
+      if (nonZero.length === 0) return candidates[0];
+      return {
+        cientifico: Math.max(...nonZero.map((h) => h.cientifico)),
+        cultural: Math.max(...nonZero.map((h) => h.cultural)),
+        deportivo: Math.max(...nonZero.map((h) => h.deportivo)),
+        social: Math.max(...nonZero.map((h) => h.social)),
+      };
+    })();
+
+    const resolvedVoaeActivities =
+      voaePortalSync.status === 'synced' && voaePortalSync.activities.length > 0
+        ? voaePortalSync.activities
+        : registroSync.voaeActivities && registroSync.voaeActivities.length > 0
+          ? registroSync.voaeActivities
+          : qrVoaeActs.length > 0
+            ? qrVoaeActs
+            : voaePortalSync.activities;
+
+    const resolvedVoaeLinked =
+      voaePortalSync.status === 'synced' || Boolean(resolvedArt140);
 
     const mergedInProgressMap = new Map<string, UnahSyncCourse>();
     for (const c of registroSync.enrolledCourses || []) {
@@ -3525,8 +4395,8 @@ async function startServer() {
       approvedCourses: registroSync.courses,
       inProgressCourses: Array.from(mergedInProgressMap.values()),
       art140Hours: resolvedArt140,
-      voaeLinked: voaePortalSync.status === 'synced' || Boolean(resolvedArt140),
-      voaeActivities: voaePortalSync.activities,
+      voaeLinked: resolvedVoaeLinked,
+      voaeActivities: resolvedVoaeActivities,
       registroSync: {
         status: registroSync.status,
         message: registroSync.message,
@@ -3536,8 +4406,11 @@ async function startServer() {
         message: campusSync.message,
       },
       voaeSync: {
-        status: voaePortalSync.status,
-        message: voaePortalSync.message,
+        status: resolvedVoaeLinked ? 'synced' : voaePortalSync.status,
+        message:
+          resolvedVoaeLinked && voaePortalSync.status !== 'synced'
+            ? 'Horas del Artículo 140 sincronizadas automáticamente vía Registro DIPP / VOAE.'
+            : voaePortalSync.message,
       },
       qrSync: qrResult
         ? {
@@ -3561,6 +4434,15 @@ async function startServer() {
     const makeId = (seed: string) =>
       `inst_${crypto.createHash('sha256').update(seed.toLowerCase().trim()).digest('hex').slice(0, 28)}`;
 
+    if (/^\d{8,15}$/.test(cleanAcct)) {
+      const acctHash = await computeAccountHmac(cleanAcct);
+      const bindings = await readAccountBindings();
+      const boundOwner = bindings[acctHash];
+      if (boundOwner?.uid && boundOwner.uid.startsWith('inst_')) {
+        return boundOwner.uid;
+      }
+    }
+
     const acctId = /^\d{8,15}$/.test(cleanAcct) ? makeId(cleanAcct) : '';
     const emailId = cleanEmail ? makeId(cleanEmail) : '';
 
@@ -3577,11 +4459,32 @@ async function startServer() {
     return makeId(params.fallbackSeed);
   }
 
+  function matchesStoredCredentialSecret(candidate: string, storedSecret?: string): boolean {
+    if (!candidate || !storedSecret) return false;
+    const a = crypto.createHash('sha256').update(candidate).digest();
+    const b = crypto.createHash('sha256').update(storedSecret).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  function matchesExistingVaultPassword(
+    candidate: string,
+    existingCreds: StoredUnahCredentials
+  ): boolean {
+    return (
+      matchesStoredCredentialSecret(candidate, existingCreds.unahPassword) ||
+      matchesStoredCredentialSecret(candidate, existingCreds.registroPassword) ||
+      matchesStoredCredentialSecret(candidate, existingCreds.campusPassword)
+    );
+  }
+
   app.post('/api/unah/institutional-login', async (req, res) => {
     const {
       institutionalEmail,
       password,
       registroPassword,
+      campusUser,
+      campusPassword,
+      voaePassword,
       accountNumber,
       qrProfileUrl,
       existingCourses = [],
@@ -3589,14 +4492,20 @@ async function startServer() {
       institutionalEmail?: string;
       password?: string;
       registroPassword?: string;
+      campusUser?: string;
+      campusPassword?: string;
+      voaePassword?: string;
       accountNumber?: string;
       qrProfileUrl?: string;
       existingCourses?: Array<{ code: string; name: string }>;
     };
 
-    const cleanEmail = String(institutionalEmail ?? '').trim().toLowerCase().slice(0, 120);
-    const cleanPass = String(password ?? '').slice(0, 160);
+    const cleanCampusUserInput = String(campusUser ?? '').trim().toLowerCase().slice(0, 120);
+    const cleanEmail = String(institutionalEmail || cleanCampusUserInput || '').trim().toLowerCase().slice(0, 120);
+    const cleanPass = String(password || registroPassword || campusPassword || '').slice(0, 160);
     const cleanRegPass = String(registroPassword || cleanPass).slice(0, 160);
+    const cleanCampusPass = String(campusPassword || cleanPass).slice(0, 160);
+    const cleanVoaePass = String(voaePassword ?? '').slice(0, 160);
     const cleanAccount = String(accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
     const cleanQr = String(qrProfileUrl ?? '').trim().slice(0, 1000);
 
@@ -3604,71 +4513,103 @@ async function startServer() {
     const isLegacyUserOrAcct = /^[a-z0-9._-]{3,60}$/i.test(cleanEmail);
     const acctFromInput = /^\d{8,15}$/.test(cleanEmail) ? cleanEmail : '';
     const effectiveInputAccount = cleanAccount || acctFromInput;
+    const effectiveCampusEmail = cleanCampusUserInput.includes('@')
+      ? cleanCampusUserInput
+      : isUnahEmail
+        ? cleanEmail
+        : '';
 
-    if ((!isUnahEmail && !isLegacyUserOrAcct) || cleanPass.length < 4) {
+    if (
+      (!isUnahEmail && !isLegacyUserOrAcct && !effectiveInputAccount) ||
+      (cleanPass.length < 4 && cleanRegPass.length < 4 && cleanCampusPass.length < 4)
+    ) {
       return res.status(400).json({
         error:
-          'Ingresa tu número de cuenta UNAH (11 dígitos) o correo institucional (@unah.hn) y tu contraseña.',
+          'Ingresa tu cuenta de UNAH (número de cuenta o correo @unah.hn) y tu contraseña.',
       });
     }
 
     const extraction = await runUnifiedUnahExtraction({
-      unahUser: cleanEmail,
+      unahUser: cleanEmail || effectiveInputAccount,
       unahPassword: cleanPass,
       registroPassword: cleanRegPass,
+      campusUser: cleanCampusUserInput || cleanEmail || effectiveInputAccount,
+      campusPassword: cleanCampusPass,
+      voaePassword: cleanVoaePass || cleanRegPass,
       accountNumber: effectiveInputAccount,
-      institutionalEmail: isUnahEmail ? cleanEmail : '',
+      institutionalEmail: effectiveCampusEmail,
       qrProfileUrl: cleanQr,
       existingCourses,
     });
 
-    const anyPortalSynced =
+    const resolvedAccount = extraction.accountNumber || effectiveInputAccount;
+    const instId = await resolveInstitutionalId({
+      accountNumber: resolvedAccount,
+      email: effectiveCampusEmail,
+      fallbackSeed: cleanEmail || effectiveInputAccount,
+    });
+
+    const anyLivePortalAuth =
       extraction.registroSync.status === 'synced' ||
       extraction.campusSync.status === 'synced' ||
       extraction.voaeSync.status === 'synced';
 
-    // Only block with 401 when logging in directly with numeric account (no @unah.hn email)
-    // and Registro explicitly rejects the account/password while no other portal synced.
-    if (
-      !isUnahEmail &&
-      extraction.registroSync.status === 'invalid_credentials' &&
-      !anyPortalSynced
-    ) {
+    if (resolvedAccount && /^\d{8,15}$/.test(resolvedAccount)) {
+      const acctHash = await computeAccountHmac(resolvedAccount);
+      const bindings = await readAccountBindings();
+      const boundOwner = bindings[acctHash];
+      if (boundOwner && boundOwner.uid !== instId && !anyLivePortalAuth) {
+        return res.status(409).json({
+          error:
+            'Esta cuenta universitaria ya está vinculada a otro perfil registrado. Inicia sesión con ese perfil o verifica tus credenciales.',
+        });
+      }
+    }
+
+    const existingCreds = await loadEncryptedUnahCredentials(instId);
+    const submittedSecrets = Array.from(
+      new Set([cleanPass, cleanRegPass, cleanCampusPass].filter((s) => s.length >= 4))
+    );
+    const matchedSavedSecret = Boolean(
+      existingCreds &&
+        submittedSecrets.some((candidate) => matchesExistingVaultPassword(candidate, existingCreds))
+    );
+
+    if (existingCreds && !anyLivePortalAuth && !matchedSavedSecret) {
       return res.status(401).json({
-        error:
-          extraction.registroSync.message ||
-          'Registro UNAH rechazó el número de cuenta o la contraseña ingresada. Verifica tus credenciales o indica una contraseña distinta de Registro.',
-        registroRejectedPassword: true,
+        error: 'Cuenta de UNAH o contraseña incorrecta.',
+        registroRejectedPassword: extraction.registroSync.status === 'invalid_credentials',
+        campusRejectedPassword: extraction.campusSync.status === 'invalid_credentials',
         registroSync: extraction.registroSync,
         campusSync: extraction.campusSync,
         voaeSync: extraction.voaeSync,
       });
     }
 
-    const resolvedAccount = extraction.accountNumber || effectiveInputAccount;
-    const instId = await resolveInstitutionalId({
-      accountNumber: resolvedAccount,
-      email: isUnahEmail ? cleanEmail : '',
-      fallbackSeed: cleanEmail,
-    });
-
-    if (resolvedAccount && anyPortalSynced) {
+    if (resolvedAccount && anyLivePortalAuth) {
       await validateAndBindUniversityAccount({
         accountNumber: resolvedAccount,
         uid: instId,
-        email: isUnahEmail ? cleanEmail : '',
+        email: effectiveCampusEmail,
         persistBinding: true,
       }).catch(() => undefined);
     }
 
     const nowIso = new Date().toISOString();
-    const existingCreds = await loadEncryptedUnahCredentials(instId);
     await saveEncryptedUnahCredentials(instId, {
-      unahUser: cleanEmail,
-      unahPassword: cleanPass,
-      registroPassword: cleanRegPass,
+      unahUser: cleanEmail || effectiveInputAccount,
+      unahPassword: anyLivePortalAuth ? cleanPass : existingCreds?.unahPassword || cleanPass,
+      registroPassword:
+        extraction.registroSync.status === 'synced'
+          ? cleanRegPass
+          : existingCreds?.registroPassword || cleanRegPass,
+      campusUser: cleanCampusUserInput || existingCreds?.campusUser || cleanEmail || effectiveInputAccount,
+      campusPassword:
+        extraction.campusSync.status === 'synced'
+          ? cleanCampusPass
+          : existingCreds?.campusPassword || cleanCampusPass,
       accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
-      institutionalEmail: isUnahEmail ? cleanEmail : existingCreds?.institutionalEmail,
+      institutionalEmail: effectiveCampusEmail || existingCreds?.institutionalEmail,
       qrProfileUrl: extraction.qrProfileUrl || cleanQr || existingCreds?.qrProfileUrl || undefined,
       linkedAt: existingCreds?.linkedAt || nowIso,
       lastSyncAt: nowIso,
@@ -3677,7 +4618,7 @@ async function startServer() {
     if (extraction.voaeLinked && resolvedAccount) {
       await saveEncryptedVoaeCredentials(instId, {
         accountNumber: resolvedAccount,
-        voaePassword: cleanRegPass,
+        voaePassword: cleanVoaePass || cleanRegPass || cleanPass,
         linkedAt: nowIso,
         lastSyncAt: nowIso,
       });
@@ -3685,7 +4626,7 @@ async function startServer() {
 
     const token = await signInstitutionalSessionToken({
       instId,
-      email: isUnahEmail ? cleanEmail : existingCreds?.institutionalEmail || '',
+      email: effectiveCampusEmail || existingCreds?.institutionalEmail || '',
       accountNumber: resolvedAccount || existingCreds?.accountNumber || '',
     });
     setInstitutionalCookie(req, res, token);
@@ -3697,7 +4638,9 @@ async function startServer() {
       authKind: 'institutional',
       instId,
       institutionalToken: token,
-      unahUserMasked: maskUsername(cleanEmail),
+      registroRejectedPassword: extraction.registroSync.status === 'invalid_credentials',
+      campusRejectedPassword: extraction.campusSync.status === 'invalid_credentials',
+      unahUserMasked: maskUsername(cleanEmail || effectiveInputAccount),
       linkedAt: existingCreds?.linkedAt || nowIso,
     });
   });
@@ -4201,7 +5144,12 @@ async function startServer() {
       linked: true,
       hasAccountNumber: /^\d{8,15}$/.test((stored.accountNumber || '').replace(/\D+/g, '')),
       hasRegistroPassword: Boolean(stored.registroPassword || stored.unahPassword),
+      hasCampusPassword: Boolean(stored.campusPassword || stored.unahPassword),
       unahUserMasked: maskUsername(stored.unahUser),
+      campusUser: stored.campusUser || '',
+      campusUserMasked: stored.campusUser
+        ? maskUsername(stored.campusUser)
+        : maskUsername(stored.unahUser),
       accountNumber: stored.accountNumber,
       institutionalEmail: stored.institutionalEmail || '',
       qrProfileUrl: stored.qrProfileUrl || '',
@@ -4218,6 +5166,9 @@ async function startServer() {
       unahUser,
       unahPassword,
       registroPassword,
+      campusUser,
+      campusPassword,
+      voaePassword,
       accountNumber,
       qrProfileUrl,
       existingCourses = [],
@@ -4225,6 +5176,9 @@ async function startServer() {
       unahUser?: string;
       unahPassword?: string;
       registroPassword?: string;
+      campusUser?: string;
+      campusPassword?: string;
+      voaePassword?: string;
       accountNumber?: string;
       qrProfileUrl?: string;
       existingCourses?: Array<{ code: string; name: string }>;
@@ -4235,16 +5189,47 @@ async function startServer() {
       .replace(/\D+/g, '')
       .slice(0, 15);
     const rawUser = String(unahUser ?? '').trim().slice(0, 120);
-    const cleanUser = rawUser.length >= 3 ? rawUser : existingStored?.unahUser || cleanAccount;
+    const cleanCampusUser = String(campusUser ?? '').trim().slice(0, 120);
+    const cleanUser =
+      rawUser.length >= 3
+        ? rawUser
+        : cleanCampusUser.length >= 3
+          ? cleanCampusUser
+          : existingStored?.unahUser || cleanAccount;
+    const effectiveCampusUser =
+      cleanCampusUser.length >= 3
+        ? cleanCampusUser
+        : existingStored?.campusUser || cleanUser;
+
     const cleanRegPass = String(registroPassword ?? '').slice(0, 160);
-    const cleanPass = String(unahPassword || cleanRegPass || existingStored?.unahPassword || '').slice(0, 160);
-    const effectiveRegPass = String(cleanRegPass || cleanPass || existingStored?.registroPassword || '').slice(0, 160);
+    const cleanCampusPassInput = String(campusPassword ?? '').slice(0, 160);
+    const cleanVoaePass = String(voaePassword ?? '').slice(0, 160);
+
+    const effectiveRegPass = String(
+      cleanRegPass ||
+        unahPassword ||
+        existingStored?.registroPassword ||
+        existingStored?.unahPassword ||
+        ''
+    ).slice(0, 160);
+    const effectiveCampusPass = String(
+      cleanCampusPassInput ||
+        unahPassword ||
+        cleanRegPass ||
+        existingStored?.campusPassword ||
+        existingStored?.unahPassword ||
+        ''
+    ).slice(0, 160);
+    const cleanPass = String(effectiveCampusPass || effectiveRegPass).slice(0, 160);
     const cleanQr = String(qrProfileUrl || existingStored?.qrProfileUrl || '').trim().slice(0, 1000);
 
-    if (!/^\d{8,15}$/.test(cleanAccount) || effectiveRegPass.length < 4) {
+    if (
+      !/^\d{8,15}$/.test(cleanAccount) ||
+      (effectiveRegPass.length < 4 && effectiveCampusPass.length < 4 && cleanVoaePass.length < 4)
+    ) {
       return res.status(400).json({
         error:
-          'Ingresa tu número de cuenta UNAH válido (11 dígitos) y tu contraseña de Registro UNAH.',
+          'Ingresa tu número de cuenta UNAH válido (11 dígitos) y tu contraseña de Registro o Campus Virtual UNAH.',
       });
     }
 
@@ -4261,42 +5246,43 @@ async function startServer() {
       });
     }
 
-    const isEmail = cleanUser.includes('@');
+    const emailCandidate = effectiveCampusUser.includes('@')
+      ? effectiveCampusUser.toLowerCase()
+      : cleanUser.includes('@')
+        ? cleanUser.toLowerCase()
+        : existingStored?.institutionalEmail || '';
     const savedVoaeCreds = await loadEncryptedVoaeCredentials(authUser.uid);
     const extraction = await runUnifiedUnahExtraction({
       unahUser: cleanUser,
       unahPassword: cleanPass,
       registroPassword: effectiveRegPass,
+      campusUser: effectiveCampusUser,
+      campusPassword: effectiveCampusPass,
       accountNumber: cleanAccount,
-      institutionalEmail: isEmail ? cleanUser.toLowerCase() : existingStored?.institutionalEmail,
+      institutionalEmail: emailCandidate,
       qrProfileUrl: cleanQr,
       voaeAccountNumber: savedVoaeCreds?.accountNumber || cleanAccount,
-      voaePassword: savedVoaeCreds?.voaePassword || effectiveRegPass,
+      voaePassword: cleanVoaePass || savedVoaeCreds?.voaePassword || effectiveRegPass || cleanPass,
       existingCourses,
     });
 
     const regStatus = extraction.registroSync.status;
     const campusStatus = extraction.campusSync.status;
     const voaeStatus = extraction.voaeSync.status;
+    const qrStatus = extraction.qrSync?.status;
     const anySynced =
-      regStatus === 'synced' || campusStatus === 'synced' || voaeStatus === 'synced';
+      regStatus === 'synced' ||
+      campusStatus === 'synced' ||
+      voaeStatus === 'synced' ||
+      qrStatus === 'synced';
 
-    if (regStatus === 'invalid_credentials' && voaeStatus !== 'synced') {
+    if (!anySynced && regStatus === 'invalid_credentials') {
       return res.status(401).json({
         error:
           extraction.registroSync.message ||
           'Registro UNAH rechazó el número de cuenta o la contraseña ingresada. Si tu contraseña de Registro es distinta a la de Campus Virtual, ingrésala en el campo correspondiente.',
         registroRejectedPassword: true,
-        registroSync: extraction.registroSync,
-        campusSync: extraction.campusSync,
-        voaeSync: extraction.voaeSync,
-      });
-    }
-
-    if (!anySynced && regStatus === 'invalid_credentials') {
-      return res.status(401).json({
-        error: extraction.registroSync.message || 'Credenciales rechazadas por Registro UNAH.',
-        registroRejectedPassword: true,
+        campusRejectedPassword: campusStatus === 'invalid_credentials',
         registroSync: extraction.registroSync,
         campusSync: extraction.campusSync,
         voaeSync: extraction.voaeSync,
@@ -4315,17 +5301,19 @@ async function startServer() {
       unahUser: cleanUser,
       unahPassword: cleanPass,
       registroPassword: effectiveRegPass,
+      campusUser: effectiveCampusUser,
+      campusPassword: effectiveCampusPass,
       accountNumber: cleanAccount,
-      institutionalEmail: isEmail ? cleanUser.toLowerCase() : existingStored?.institutionalEmail,
+      institutionalEmail: emailCandidate || undefined,
       qrProfileUrl: extraction.qrProfileUrl || cleanQr || undefined,
       linkedAt: existingStored?.linkedAt || nowIso,
       lastSyncAt: nowIso,
     });
 
-    if (extraction.voaeLinked || regStatus === 'synced') {
+    if (extraction.voaeLinked || regStatus === 'synced' || cleanVoaePass.length >= 4) {
       await saveEncryptedVoaeCredentials(authUser.uid, {
         accountNumber: cleanAccount,
-        voaePassword: effectiveRegPass,
+        voaePassword: cleanVoaePass || effectiveRegPass || cleanPass,
         linkedAt: savedVoaeCreds?.linkedAt || nowIso,
         lastSyncAt: nowIso,
       });
@@ -4335,8 +5323,143 @@ async function startServer() {
       ...extraction,
       ok: true,
       linked: true,
+      registroRejectedPassword: regStatus === 'invalid_credentials',
+      campusRejectedPassword: campusStatus === 'invalid_credentials',
       unahUserMasked: maskUsername(cleanUser),
+      campusUserMasked: maskUsername(effectiveCampusUser),
       linkedAt: existingStored?.linkedAt || nowIso,
+    });
+  });
+
+  app.post('/api/unah/portal-extract', async (req, res) => {
+    const authUser = await requireAuthenticatedUser(req, res);
+    if (!authUser) return;
+
+    const {
+      accountNumber,
+      registroPassword,
+      campusUser,
+      campusPassword,
+      voaePassword,
+      saveCredentials = true,
+      existingCourses = [],
+    } = (req.body || {}) as {
+      accountNumber?: string;
+      registroPassword?: string;
+      campusUser?: string;
+      campusPassword?: string;
+      voaePassword?: string;
+      saveCredentials?: boolean;
+      existingCourses?: Array<{ code: string; name: string }>;
+    };
+
+    const cleanAccount = String(accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
+    const cleanCampusUser = String(campusUser ?? '').trim().slice(0, 120);
+    const cleanRegPass = String(registroPassword ?? '').slice(0, 160);
+    const cleanCampusPass = String(campusPassword || cleanRegPass).slice(0, 160);
+    const cleanVoaePass = String(voaePassword ?? '').slice(0, 160);
+
+    const campusDigits = cleanCampusUser.replace(/\D+/g, '');
+    const effectiveAccount =
+      /^\d{8,15}$/.test(cleanAccount)
+        ? cleanAccount
+        : /^\d{8,15}$/.test(campusDigits)
+          ? campusDigits
+          : '';
+    const effectiveCampusUser = cleanCampusUser || effectiveAccount;
+
+    if (
+      (!effectiveAccount && !effectiveCampusUser) ||
+      (cleanRegPass.length < 4 && cleanCampusPass.length < 4)
+    ) {
+      return res.status(400).json({
+        error:
+          'Ingresa tu número de cuenta UNAH o usuario de Campus Virtual y tu contraseña para acceder a los portales.',
+      });
+    }
+
+    if (saveCredentials && effectiveAccount) {
+      const bindingCheck = await validateAndBindUniversityAccount({
+        accountNumber: effectiveAccount,
+        uid: authUser.uid,
+        email: authUser.email,
+        persistBinding: false,
+      });
+      if (!bindingCheck.ok) {
+        return res.status(409).json({
+          error: bindingCheck.error,
+          requiresAccountSwitch: true,
+        });
+      }
+    }
+
+    const existingStored = await loadEncryptedUnahCredentials(authUser.uid);
+    const savedVoaeCreds = await loadEncryptedVoaeCredentials(authUser.uid);
+    const effectiveQr = String(existingStored?.qrProfileUrl || '').trim();
+    const isCampusEmail = effectiveCampusUser.includes('@');
+
+    const extraction = await runUnifiedUnahExtraction({
+      unahUser: effectiveCampusUser || effectiveAccount,
+      unahPassword: cleanCampusPass || cleanRegPass,
+      registroPassword: cleanRegPass || cleanCampusPass,
+      campusUser: effectiveCampusUser,
+      campusPassword: cleanCampusPass,
+      accountNumber: effectiveAccount,
+      institutionalEmail: isCampusEmail
+        ? effectiveCampusUser.toLowerCase()
+        : existingStored?.institutionalEmail || '',
+      qrProfileUrl: effectiveQr,
+      voaeAccountNumber: effectiveAccount || savedVoaeCreds?.accountNumber || '',
+      voaePassword: cleanVoaePass || cleanRegPass || cleanCampusPass,
+      existingCourses,
+    });
+
+    if (
+      saveCredentials &&
+      effectiveAccount &&
+      (extraction.registroSync.status === 'synced' ||
+        extraction.campusSync.status === 'synced' ||
+        extraction.voaeSync.status === 'synced')
+    ) {
+      await validateAndBindUniversityAccount({
+        accountNumber: effectiveAccount,
+        uid: authUser.uid,
+        email: authUser.email,
+        persistBinding: true,
+      }).catch(() => undefined);
+
+      const nowIso = new Date().toISOString();
+      await saveEncryptedUnahCredentials(authUser.uid, {
+        unahUser: effectiveCampusUser || effectiveAccount,
+        unahPassword: cleanCampusPass || cleanRegPass,
+        registroPassword: cleanRegPass || cleanCampusPass,
+        campusUser: effectiveCampusUser,
+        campusPassword: cleanCampusPass || cleanRegPass,
+        accountNumber: effectiveAccount,
+        institutionalEmail: isCampusEmail
+          ? effectiveCampusUser.toLowerCase()
+          : existingStored?.institutionalEmail,
+        qrProfileUrl: extraction.qrProfileUrl || existingStored?.qrProfileUrl,
+        linkedAt: existingStored?.linkedAt || nowIso,
+        lastSyncAt: nowIso,
+      });
+
+      if (extraction.voaeLinked || extraction.registroSync.status === 'synced') {
+        await saveEncryptedVoaeCredentials(authUser.uid, {
+          accountNumber: effectiveAccount,
+          voaePassword: cleanVoaePass || cleanRegPass || cleanCampusPass,
+          linkedAt: savedVoaeCreds?.linkedAt || nowIso,
+          lastSyncAt: nowIso,
+        });
+      }
+    }
+
+    return res.json({
+      ...extraction,
+      ok: true,
+      linked: saveCredentials,
+      registroRejectedPassword: extraction.registroSync.status === 'invalid_credentials',
+      campusRejectedPassword: extraction.campusSync.status === 'invalid_credentials',
     });
   });
 
@@ -4364,6 +5487,8 @@ async function startServer() {
       unahUser: stored?.unahUser || '',
       unahPassword: stored?.unahPassword || '',
       registroPassword: stored?.registroPassword || stored?.unahPassword || '',
+      campusUser: stored?.campusUser || stored?.unahUser || stored?.accountNumber || '',
+      campusPassword: stored?.campusPassword || stored?.unahPassword || stored?.registroPassword || '',
       accountNumber: stored?.accountNumber || savedVoaeCreds?.accountNumber || '',
       institutionalEmail: stored?.institutionalEmail || '',
       qrProfileUrl: effectiveQr,
@@ -4428,8 +5553,8 @@ async function startServer() {
           []
         ),
         attemptCampusVirtualSync(
-          stored.unahUser || stored.accountNumber,
-          stored.unahPassword || stored.registroPassword || '',
+          stored.campusUser || stored.unahUser || stored.accountNumber,
+          stored.campusPassword || stored.unahPassword || stored.registroPassword || '',
           []
         ),
       ]);
@@ -4505,12 +5630,19 @@ async function startServer() {
       voaePassword?: string;
     };
     const cleanInput = String(rawText ?? '').trim();
-    const cleanAccount = String(accountNumber ?? '').replace(/\s+/g, '').slice(0, 32);
+    const rawCleanAccount = String(accountNumber ?? '').replace(/\D+/g, '').slice(0, 15);
     const cleanVoaePass = String(voaePassword ?? '').slice(0, 160);
+    const storedUnah = await loadEncryptedUnahCredentials(authUser.uid);
+    const storedVoae = await loadEncryptedVoaeCredentials(authUser.uid);
 
     // 1. Direct linking & sync with https://articulo140-voae.unah.edu.hn/st/activities
-    if (cleanAccount || cleanVoaePass) {
-      if (!/^\d{8,15}$/.test(cleanAccount) || cleanVoaePass.length < 4) {
+    if (rawCleanAccount || cleanVoaePass) {
+      const effectiveAcct =
+        rawCleanAccount ||
+        storedVoae?.accountNumber?.replace(/\D+/g, '') ||
+        storedUnah?.accountNumber?.replace(/\D+/g, '') ||
+        '';
+      if (!/^\d{8,15}$/.test(effectiveAcct) || cleanVoaePass.length < 4) {
         return res.status(400).json({
           error:
             'Ingresa un número de cuenta UNAH válido (11 dígitos) y tu contraseña del portal Artículo 140.',
@@ -4518,10 +5650,10 @@ async function startServer() {
       }
 
       const bindingCheck = await validateAndBindUniversityAccount({
-        accountNumber: cleanAccount,
+        accountNumber: effectiveAcct,
         uid: authUser.uid,
         email: authUser.email,
-        persistBinding: true,
+        persistBinding: false,
       });
       if (!bindingCheck.ok) {
         return res.status(409).json({
@@ -4530,7 +5662,89 @@ async function startServer() {
         });
       }
 
-      const portalRes = await attemptArticulo140PortalSync(cleanAccount, cleanVoaePass);
+      const tryVoaePassWithFallbacks = async (
+        acct: string,
+        pass: string
+      ): Promise<{
+        status: 'synced' | 'invalid_credentials' | 'unreachable';
+        hours?: Art140HoursServer;
+        activities: VoaeActivitySummary[];
+        source: string;
+        registroVerified: boolean;
+        message: string;
+      }> => {
+        const directRes = await attemptArticulo140PortalSync(acct, pass);
+        const directSum = directRes.hours
+          ? directRes.hours.cientifico +
+            directRes.hours.cultural +
+            directRes.hours.deportivo +
+            directRes.hours.social
+          : 0;
+
+        if (directRes.status === 'synced' && directRes.hours && directSum > 0) {
+          return {
+            status: 'synced',
+            hours: directRes.hours,
+            activities: directRes.activities,
+            source: 'articulo140-voae',
+            registroVerified: false,
+            message: directRes.message,
+          };
+        }
+
+        // Check Registro UNAH Perfil & SSO handoff (serviciosestudiantiles.unah.edu.hn)
+        const regSession = await attemptRegistroUnahSync(acct, pass, []);
+        if (regSession.status === 'synced' && regSession.art140Hours) {
+          return {
+            status: 'synced',
+            hours: regSession.art140Hours,
+            activities:
+              regSession.voaeActivities && regSession.voaeActivities.length > 0
+                ? regSession.voaeActivities
+                : directRes.activities,
+            source:
+              regSession.voaeActivities && regSession.voaeActivities.length > 0
+                ? 'articulo140-voae-sso'
+                : 'registro-perfil-voae',
+            registroVerified: true,
+            message:
+              regSession.voaeActivities && regSession.voaeActivities.length > 0
+                ? `Horas VOAE Artículo 140 vinculadas desde Registro UNAH (${regSession.voaeActivities.length} actividades).`
+                : 'Horas VOAE del Artículo 140 vinculadas automáticamente desde tu perfil del portal de Registro UNAH.',
+          };
+        }
+
+        if (directRes.status === 'synced' && directRes.hours) {
+          return {
+            status: 'synced',
+            hours: directRes.hours,
+            activities: directRes.activities,
+            source: 'articulo140-voae',
+            registroVerified: regSession.status === 'synced',
+            message: directRes.message,
+          };
+        }
+
+        if (directRes.status === 'invalid_credentials') {
+          return {
+            status: 'invalid_credentials',
+            activities: [],
+            source: 'articulo140-voae',
+            registroVerified: regSession.status === 'synced',
+            message: directRes.message,
+          };
+        }
+
+        return {
+          status: regSession.status === 'invalid_credentials' ? 'invalid_credentials' : 'unreachable',
+          activities: [],
+          source: 'registro-perfil-voae',
+          registroVerified: regSession.status === 'synced',
+          message: directRes.message || regSession.message,
+        };
+      };
+
+      const portalRes = await tryVoaePassWithFallbacks(effectiveAcct, cleanVoaePass);
       if (portalRes.status === 'invalid_credentials') {
         return res.status(401).json({
           error: portalRes.message,
@@ -4543,13 +5757,29 @@ async function startServer() {
         });
       }
 
+      await validateAndBindUniversityAccount({
+        accountNumber: effectiveAcct,
+        uid: authUser.uid,
+        email: authUser.email,
+        persistBinding: true,
+      });
+
       const nowIso = new Date().toISOString();
       await saveEncryptedVoaeCredentials(authUser.uid, {
-        accountNumber: cleanAccount,
+        accountNumber: effectiveAcct,
         voaePassword: cleanVoaePass,
-        linkedAt: nowIso,
+        linkedAt: storedVoae?.linkedAt || nowIso,
         lastSyncAt: nowIso,
       });
+
+      if (portalRes.registroVerified && storedUnah) {
+        await saveEncryptedUnahCredentials(authUser.uid, {
+          ...storedUnah,
+          accountNumber: effectiveAcct,
+          registroPassword: cleanVoaePass,
+          lastSyncAt: nowIso,
+        });
+      }
 
       return res.json({
         ok: true,
@@ -4557,9 +5787,9 @@ async function startServer() {
         voaeLinked: true,
         art140Hours: portalRes.hours,
         activities: portalRes.activities,
-        source: 'articulo140-voae',
+        source: portalRes.source,
         syncedAt: nowIso,
-        message: `Historial Artículo 140 vinculado y actualizado automáticamente desde articulo140-voae.unah.edu.hn (${portalRes.activities.length} actividades detectadas).`,
+        message: portalRes.message || `Historial Artículo 140 vinculado y actualizado automáticamente (${portalRes.activities.length} actividades detectadas).`,
       });
     }
 
@@ -4601,8 +5831,8 @@ async function startServer() {
       return res.json({
         ok: true,
         found: foundAny,
-        voaeLinked: true,
-        art140Hours: hours,
+        voaeLinked: foundAny,
+        art140Hours: foundAny ? hours : null,
         activities: [],
         source: 'constancia',
         syncedAt: new Date().toISOString(),
@@ -4612,14 +5842,34 @@ async function startServer() {
       });
     }
 
-    // 3. Automatic query using stored VOAE credentials or linked UNAH credentials
-    const storedVoae = await loadEncryptedVoaeCredentials(authUser.uid);
+    const sumHoursServer = (h?: Art140HoursServer | null) =>
+      h ? h.cientifico + h.cultural + h.deportivo + h.social : 0;
+
+    const mergeArt140HoursServer = (
+      a?: Art140HoursServer | null,
+      b?: Art140HoursServer | null
+    ): Art140HoursServer | null => {
+      if (!a && !b) return null;
+      if (!a) return b ?? null;
+      if (!b) return a;
+      if (sumHoursServer(a) === 0 && sumHoursServer(b) > 0) return b;
+      if (sumHoursServer(b) === 0 && sumHoursServer(a) > 0) return a;
+      return {
+        cientifico: Math.max(a.cientifico, b.cientifico),
+        cultural: Math.max(a.cultural, b.cultural),
+        deportivo: Math.max(a.deportivo, b.deportivo),
+        social: Math.max(a.social, b.social),
+      };
+    };
+
+    // 3. Automatic query using stored VOAE credentials, Registro Perfil, or QR
+    let voaeDirectRes: Awaited<ReturnType<typeof attemptArticulo140PortalSync>> | null = null;
     if (storedVoae) {
-      const portalRes = await attemptArticulo140PortalSync(
+      voaeDirectRes = await attemptArticulo140PortalSync(
         storedVoae.accountNumber,
         storedVoae.voaePassword
       );
-      if (portalRes.status === 'synced' && portalRes.hours) {
+      if (voaeDirectRes.status === 'synced' && voaeDirectRes.hours && sumHoursServer(voaeDirectRes.hours) > 0) {
         const nowIso = new Date().toISOString();
         await saveEncryptedVoaeCredentials(authUser.uid, {
           ...storedVoae,
@@ -4629,14 +5879,14 @@ async function startServer() {
           ok: true,
           found: true,
           voaeLinked: true,
-          art140Hours: portalRes.hours,
-          activities: portalRes.activities,
+          art140Hours: voaeDirectRes.hours,
+          activities: voaeDirectRes.activities,
           source: 'articulo140-voae',
           syncedAt: nowIso,
-          message: `Horas y actividades actualizadas automáticamente desde articulo140-voae.unah.edu.hn (${portalRes.activities.length} actividades).`,
+          message: `Horas y actividades actualizadas automáticamente desde articulo140-voae.unah.edu.hn (${voaeDirectRes.activities.length} actividades).`,
         });
       }
-      if (portalRes.status === 'invalid_credentials') {
+      if (voaeDirectRes.status === 'invalid_credentials' && !storedUnah) {
         return res.json({
           ok: true,
           found: false,
@@ -4647,33 +5897,78 @@ async function startServer() {
           source: 'articulo140-voae',
           syncedAt: new Date().toISOString(),
           message:
-            'Tu contraseña guardada del portal Artículo 140 expiró o cambió. Vuelve a vincular tus credenciales de articulo140-voae.unah.edu.hn.',
+            'Tu contraseña guardada del portal Artículo 140 expiró o cambió. Vuelve a vincular tus credenciales de Registro UNAH o articulo140-voae.unah.edu.hn.',
         });
       }
     }
 
-    const storedUnah = await loadEncryptedUnahCredentials(authUser.uid);
     if (!storedUnah) {
+      if (voaeDirectRes?.status === 'synced' && voaeDirectRes.hours) {
+        const nowIso = new Date().toISOString();
+        return res.json({
+          ok: true,
+          found: true,
+          voaeLinked: true,
+          art140Hours: voaeDirectRes.hours,
+          activities: voaeDirectRes.activities,
+          source: 'articulo140-voae',
+          syncedAt: nowIso,
+          message: `Portal Artículo 140 vinculado (${voaeDirectRes.activities.length} actividades).`,
+        });
+      }
       return res.status(404).json({
         error:
-          'Vincula tu cuenta del portal Artículo 140 (articulo140-voae.unah.edu.hn) para actualizar tus horas automáticamente.',
+          'Vincula tu cuenta de Registro UNAH o del portal Artículo 140 para actualizar tus horas automáticamente.',
         requiresLink: true,
         requiresVoaeCredentials: true,
       });
     }
 
+    const storedPasswords = Array.from(
+      new Set(
+        [
+          storedVoae?.voaePassword || '',
+          storedUnah.registroPassword || '',
+          storedUnah.unahPassword || '',
+          storedUnah.campusPassword || '',
+        ].filter((p) => p.length >= 4)
+      )
+    );
     const effectiveRegPass = storedUnah.registroPassword || storedUnah.unahPassword;
-    const [portalFromUnah, registroRes] = await Promise.all([
-      attemptArticulo140PortalSync(storedUnah.accountNumber, effectiveRegPass),
-      attemptRegistroUnahSync(storedUnah.accountNumber, effectiveRegPass, []),
-    ]);
 
-    if (portalFromUnah.status === 'synced' && portalFromUnah.hours) {
+    let portalFromUnah: Awaited<ReturnType<typeof attemptArticulo140PortalSync>> =
+      voaeDirectRes && voaeDirectRes.status === 'synced'
+        ? voaeDirectRes
+        : {
+            status: 'unreachable',
+            activities: [],
+            message: 'No se pudo consultar el portal Artículo 140.',
+          };
+    let winningVoaePass = storedVoae?.voaePassword || effectiveRegPass;
+
+    if (portalFromUnah.status !== 'synced' || sumHoursServer(portalFromUnah.hours) === 0) {
+      for (const candPass of storedPasswords) {
+        const resVoae = await attemptArticulo140PortalSync(storedUnah.accountNumber, candPass);
+        if (resVoae.status === 'synced' && resVoae.hours) {
+          portalFromUnah = resVoae;
+          winningVoaePass = candPass;
+          if (sumHoursServer(resVoae.hours) > 0) break;
+        } else if (portalFromUnah.status !== 'synced') {
+          portalFromUnah = resVoae;
+        }
+      }
+    }
+
+    if (
+      portalFromUnah.status === 'synced' &&
+      portalFromUnah.hours &&
+      sumHoursServer(portalFromUnah.hours) > 0
+    ) {
       const nowIso = new Date().toISOString();
       await saveEncryptedVoaeCredentials(authUser.uid, {
         accountNumber: storedUnah.accountNumber,
-        voaePassword: effectiveRegPass,
-        linkedAt: nowIso,
+        voaePassword: winningVoaePass,
+        linkedAt: storedVoae?.linkedAt || nowIso,
         lastSyncAt: nowIso,
       });
       return res.json({
@@ -4688,16 +5983,83 @@ async function startServer() {
       });
     }
 
-    if (registroRes.art140Hours) {
+    // Check Registro UNAH Perfil & VOAE SSO across all distinct stored passwords
+    let registroRes: PortalSyncOutcome = {
+      portal: 'registro',
+      status: 'unreachable',
+      message: 'No se pudo consultar el perfil de Registro UNAH.',
+      courses: [],
+    };
+    let winningRegistroPass = effectiveRegPass;
+    for (const candPass of storedPasswords) {
+      const attemptReg = await attemptRegistroUnahSync(storedUnah.accountNumber, candPass, []);
+      registroRes = attemptReg;
+      if (attemptReg.status === 'synced') {
+        winningRegistroPass = candPass;
+        break;
+      }
+      if (attemptReg.status !== 'invalid_credentials') {
+        break;
+      }
+    }
+
+    let qrExtractedHours: Art140HoursServer | undefined;
+    let qrExtractedActs: VoaeActivitySummary[] = [];
+    if (!registroRes.art140Hours && storedUnah.qrProfileUrl) {
+      try {
+        const qrOutcome = await inspectQrTargetWithCreds({
+          qrUrl: storedUnah.qrProfileUrl,
+          storedCreds: {
+            accountNumber: storedUnah.accountNumber,
+            unahPassword: winningRegistroPass || effectiveRegPass,
+            registroPassword: winningRegistroPass || effectiveRegPass,
+          },
+        });
+        if (qrOutcome.ok && 'art140Hours' in qrOutcome && qrOutcome.art140Hours) {
+          qrExtractedHours = qrOutcome.art140Hours;
+          qrExtractedActs =
+            'voaeActivities' in qrOutcome && Array.isArray(qrOutcome.voaeActivities)
+              ? qrOutcome.voaeActivities
+              : [];
+        }
+      } catch {
+        // Ignore optional QR VOAE fallback
+      }
+    }
+
+    const mergedHours = mergeArt140HoursServer(
+      portalFromUnah.status === 'synced' ? portalFromUnah.hours : null,
+      mergeArt140HoursServer(registroRes.art140Hours, qrExtractedHours)
+    );
+    const mergedActivities =
+      portalFromUnah.status === 'synced' && portalFromUnah.activities.length > 0
+        ? portalFromUnah.activities
+        : registroRes.voaeActivities && registroRes.voaeActivities.length > 0
+          ? registroRes.voaeActivities
+          : qrExtractedActs;
+
+    if (mergedHours) {
+      const nowIso = new Date().toISOString();
+      await saveEncryptedVoaeCredentials(authUser.uid, {
+        accountNumber: storedUnah.accountNumber,
+        voaePassword: winningRegistroPass || winningVoaePass || effectiveRegPass,
+        linkedAt: storedVoae?.linkedAt || nowIso,
+        lastSyncAt: nowIso,
+      });
       return res.json({
         ok: true,
         found: true,
         voaeLinked: true,
-        art140Hours: registroRes.art140Hours,
-        activities: [],
-        source: 'registro-voae',
-        syncedAt: new Date().toISOString(),
-        message: 'Horas del Artículo 140 sincronizadas automáticamente desde Registro UNAH.',
+        art140Hours: mergedHours,
+        activities: mergedActivities,
+        source:
+          portalFromUnah.status === 'synced' && sumHoursServer(registroRes.art140Hours) === 0
+            ? 'articulo140-voae'
+            : registroRes.voaeActivities && registroRes.voaeActivities.length > 0
+              ? 'articulo140-voae-sso'
+              : 'registro-perfil-voae',
+        syncedAt: nowIso,
+        message: 'Horas VOAE del Artículo 140 vinculadas y actualizadas automáticamente desde tu perfil del portal de Registro UNAH.',
       });
     }
 
@@ -4707,14 +6069,15 @@ async function startServer() {
       voaeLinked: false,
       art140Hours: null,
       activities: [],
-      requiresVoaeCredentials: portalFromUnah.status === 'invalid_credentials',
-      source: 'articulo140-voae',
+      requiresVoaeCredentials:
+        portalFromUnah.status === 'invalid_credentials' && registroRes.status !== 'synced',
+      source: 'registro-perfil-voae',
       syncedAt: new Date().toISOString(),
       message:
-        portalFromUnah.status === 'invalid_credentials'
-          ? 'El portal Artículo 140 (articulo140-voae.unah.edu.hn) utiliza una contraseña propia distinta a Registro/Campus. Usa "Vincular Portal Art. 140" e ingresa esa contraseña.'
+        portalFromUnah.status === 'invalid_credentials' && registroRes.status !== 'synced'
+          ? 'Tu clave de Registro DIPP / Artículo 140 es distinta a la guardada actualmente. Usa "Vincular Historial Art. 140" e ingresa tu contraseña de Registro DIPP.'
           : registroRes.status === 'synced'
-            ? 'Sesión verificada, pero no se pudo leer el desglose de Artículo 140 automáticamente. Puedes vincular tu clave de articulo140-voae.unah.edu.hn o pegar tu constancia.'
+            ? 'Sesión verificada en Registro UNAH, pero no se encontraron horas VOAE publicadas automáticamente. Puedes vincular tu clave o pegar tu constancia VOAE.'
             : portalFromUnah.message || registroRes.message,
     });
   });
@@ -4817,8 +6180,8 @@ async function startServer() {
     }
 
     const campusRes = await attemptCampusVirtualSync(
-      stored.unahUser,
-      stored.unahPassword,
+      stored.campusUser || stored.unahUser || stored.accountNumber,
+      stored.campusPassword || stored.unahPassword || stored.registroPassword || '',
       cleanCode ? [{ code: cleanCode, name: courseName || cleanCode }] : []
     );
 

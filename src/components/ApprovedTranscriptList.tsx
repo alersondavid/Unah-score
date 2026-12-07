@@ -409,7 +409,7 @@ export function ApprovedTranscriptList({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <FacultyEmblem
-              imageUrl={profile?.facultyImageUrl}
+              imageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl}
               facultyName={profile?.facultyName}
               careerName={profile?.careerName}
               sizeClass="w-14 h-14 rounded-xl"

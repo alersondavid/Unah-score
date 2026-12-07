@@ -2,6 +2,8 @@ import type { ChangeEvent } from 'react';
 import { useState } from 'react';
 import {
   ArrowRight,
+  Award,
+  BarChart3,
   BookOpen,
   CalendarRange,
   CheckCircle2,
@@ -20,11 +22,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {
-  Art140Card,
-  type SyncVoaeInput,
-  type SyncVoaeResponse,
-  type VoaeActivitySummary,
+import type {
+  SyncVoaeInput,
+  SyncVoaeResponse,
+  VoaeActivitySummary,
 } from '../components/Art140Card';
 import { DifficultyText } from '../components/DifficultyText';
 import { FacultyEmblem } from '../components/FacultyEmblem';
@@ -51,6 +52,8 @@ export type OverviewNavTab =
   | 'pensum'
   | 'trayectoria'
   | 'plan'
+  | 'art140'
+  | 'difficulty'
   | 'ayuda';
 
 interface OverviewViewProps {
@@ -95,8 +98,6 @@ export function OverviewView({
   onPromoteInProgress,
   onAutoSyncCarnet,
   onUploadCarnetImage,
-  onSaveArt140,
-  onSyncVoae,
   voaeActivities,
 }: OverviewViewProps) {
   const [syncingCarnet, setSyncingCarnet] = useState(false);
@@ -444,7 +445,7 @@ export function OverviewView({
         <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <FacultyEmblem
-              imageUrl={profile?.facultyImageUrl || visual.logoUrl}
+              imageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl}
               facultyName={profile?.facultyName}
               careerName={profile?.careerName}
               sizeClass="w-16 h-16 rounded-xl"
@@ -792,14 +793,62 @@ export function OverviewView({
         careerName={profile?.careerName}
       />
 
-      {/* Artículo 140 VOAE Hours by Area */}
-      <Art140Card
-        profile={profile}
-        voaeActivities={voaeActivities}
-        onSaveArt140={onSaveArt140}
-        onSyncVoae={onSyncVoae}
-        onOpenUnahLink={onOpenUnahLink}
-      />
+      {/* Artículo 140 VOAE Summary Shortcut (Dedicated Menu) */}
+      {(() => {
+        const hrs = profile?.art140Hours ?? {
+          cientifico: 0,
+          cultural: 0,
+          deportivo: 0,
+          social: 0,
+        };
+        const totalArt = hrs.cientifico + hrs.cultural + hrs.deportivo + hrs.social;
+        const pctArt = Math.min(100, (totalArt / 60) * 100);
+        return (
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center shrink-0">
+                <Award className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Horas Artículo 140 VOAE
+                  </h2>
+                  <span className="font-mono text-xs font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                    {totalArt} / 60 hrs
+                  </span>
+                  {profile?.voaeLinked && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Vinculado automáticamente
+                    </span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full max-w-md bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      totalArt >= 60 ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                    style={{ width: `${pctArt}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Científico: {hrs.cientifico}h · Cultural: {hrs.cultural}h · Deportivo: {hrs.deportivo}h · Social: {hrs.social}h
+                  {voaeActivities && voaeActivities.length > 0 ? ` · ${voaeActivities.length} actividades` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('art140')}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Award className="w-4 h-4" />
+              Abrir Menú Artículo 140
+            </button>
+          </section>
+        );
+      })()}
 
       {/* Period Academic Index Evolution Bar Chart */}
       <PeriodIndexChart
@@ -820,14 +869,24 @@ export function OverviewView({
               {profile?.careerName || 'Carrera UNAH'} · Distribución entre unidades fáciles, medias y difíciles
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('plan')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <CalendarRange className="w-4 h-4" />
-            Planificar Períodos
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('difficulty')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <BarChart3 className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              Dificultad de Clase
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('plan')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <CalendarRange className="w-4 h-4" />
+              Planificar Períodos
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">

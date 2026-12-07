@@ -149,8 +149,8 @@ export function TrayectoriaView({
   const facultyBadgeSrc = useMemo(() => {
     if (facultyBadgeError) return UNAH_FALLBACK_SHIELD;
     return (
-      (profile?.facultyImageUrl || '').trim() ||
       (profile?.careerLogoUrl || '').trim() ||
+      (profile?.facultyImageUrl || '').trim() ||
       visual.logoUrl ||
       UNAH_FALLBACK_SHIELD
     );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -6,20 +6,29 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  X,
 } from 'lucide-react';
+import {
+  getCareersForFaculty,
+  searchCareersInFaculty,
+  type UnahCareerItem,
+} from '../data/careerLogos';
+import { getFacultyPlansForFaculty, SAMPLE_PENSUMS } from '../data/samplePensums';
 import {
   searchUnahFaculties,
   type UnahFacultyOption,
   type UnahFacultySearchResponse,
 } from '../services/unahFacultyService';
-import { getFacultyPlansForFaculty } from '../data/samplePensums';
 import { FacultyEmblem } from './FacultyEmblem';
 
 interface UnahFacultySearchPanelProps {
   careerHint?: string;
   selectedFacultyName: string;
   selectedFacultyImageUrl: string;
+  selectedCareerName?: string;
   onSelectFaculty: (facultyName: string, facultyImageUrl: string) => void;
+  onSelectCareer?: (career: UnahCareerItem) => void;
+  showInlineCareerSearch?: boolean;
   actionButtonLabel?: string;
   onActionAfterSelect?: () => void;
 }
@@ -28,11 +37,15 @@ export function UnahFacultySearchPanel({
   careerHint = '',
   selectedFacultyName,
   selectedFacultyImageUrl,
+  selectedCareerName = '',
   onSelectFaculty,
+  onSelectCareer,
+  showInlineCareerSearch = true,
   actionButtonLabel,
   onActionAfterSelect,
 }: UnahFacultySearchPanelProps) {
   const [searchText, setSearchText] = useState(careerHint);
+  const [careerQuery, setCareerQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<UnahFacultySearchResponse | null>(null);
@@ -63,8 +76,7 @@ export function UnahFacultySearchPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSearchTrigger = () => {
     void runSearch(searchText, false);
   };
 
@@ -73,14 +85,27 @@ export function UnahFacultySearchPanel({
       item.id === 'registro-unah'
         ? selectedFacultyName || 'UNAH · Registro Estudiantil'
         : item.name;
+    setCareerQuery('');
     onSelectFaculty(cleanName, item.imageUrl);
   };
 
   const faculties = result?.faculties ?? [];
 
+  const facultyCareers = useMemo(
+    () => getCareersForFaculty(selectedFacultyName),
+    [selectedFacultyName]
+  );
+
+  const filteredCareers = useMemo(
+    () => (selectedFacultyName.trim() ? searchCareersInFaculty(selectedFacultyName, careerQuery) : []),
+    [selectedFacultyName, careerQuery]
+  );
+
+  const effectiveCareerName = (selectedCareerName || careerHint || '').trim().toLowerCase();
+
   return (
     <div className="space-y-4">
-      <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2">
+      <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search
             className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -90,14 +115,22 @@ export function UnahFacultySearchPanel({
             type="text"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleSearchTrigger();
+              }
+            }}
             placeholder="Buscar facultad o carrera (ej. Pedagogía, Ingeniería, Derecho...)"
             className="w-full pl-9 pr-3.5 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
           />
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
-            type="submit"
+            type="button"
             disabled={loading}
+            onClick={handleSearchTrigger}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
           >
             {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
@@ -113,7 +146,7 @@ export function UnahFacultySearchPanel({
             Actualizar
           </button>
         </div>
-      </form>
+      </div>
 
       {result && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800 pb-2.5">
@@ -141,30 +174,25 @@ export function UnahFacultySearchPanel({
           <FacultyEmblem
             imageUrl={selectedFacultyImageUrl}
             facultyName={selectedFacultyName}
-            careerName={careerHint}
+            careerName={selectedCareerName || careerHint}
             sizeClass="w-12 h-12 rounded-lg"
             iconClass="w-5 h-5"
           />
           <div className="min-w-0">
             <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-              {selectedFacultyName || 'Selecciona una facultad para asociar su logo y plan de estudio'}
+              {selectedFacultyName || 'Selecciona una facultad para buscar tu carrera y asignar su logo'}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-              {(() => {
-                const plans = getFacultyPlansForFaculty(selectedFacultyName);
-                if (selectedFacultyImageUrl && plans.length > 0) {
-                  return `Logo oficial y plan incorporado listo (${plans[0].careerName})`;
-                }
-                if (selectedFacultyImageUrl) {
-                  return 'Logo oficial UNAH listo';
-                }
-                return 'Elige "Usar facultad" para vincular su logo y pensum';
-              })()}
+              {selectedCareerName
+                ? `${selectedCareerName} · Logo asignado automáticamente`
+                : selectedFacultyImageUrl
+                  ? 'Elige tu carrera abajo para colocar automáticamente su logo'
+                  : 'Elige "Usar facultad" para habilitar el buscador de carreras'}
             </p>
           </div>
         </div>
 
-        {actionButtonLabel && onActionAfterSelect && selectedFacultyImageUrl && (
+        {actionButtonLabel && onActionAfterSelect && (selectedFacultyImageUrl || selectedCareerName) && (
           <button
             type="button"
             onClick={onActionAfterSelect}
@@ -175,6 +203,99 @@ export function UnahFacultySearchPanel({
           </button>
         )}
       </div>
+
+      {showInlineCareerSearch && onSelectCareer && facultyCareers.length > 0 && (
+        <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 bg-white dark:bg-slate-900 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                Buscar tu carrera en {selectedFacultyName}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Al seleccionar una carrera se colocará automáticamente su logo correspondiente.
+              </p>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {filteredCareers.length} de {facultyCareers.length} carreras
+            </span>
+          </div>
+
+          <div className="relative">
+            <Search
+              className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={careerQuery}
+              onChange={(e) => setCareerQuery(e.target.value)}
+              placeholder="Filtrar carrera por nombre o código..."
+              aria-label="Buscar carrera dentro de la facultad seleccionada"
+              className="w-full pl-8 pr-8 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+            />
+            {careerQuery && (
+              <button
+                type="button"
+                onClick={() => setCareerQuery('')}
+                aria-label="Limpiar búsqueda de carrera"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {filteredCareers.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
+              No se encontraron carreras que coincidan con &ldquo;{careerQuery}&rdquo;.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+              {filteredCareers.map((career) => {
+                const isSelected =
+                  effectiveCareerName === career.name.toLowerCase() &&
+                  selectedFacultyImageUrl === career.logoUrl;
+                const linkedPlan = career.planId
+                  ? SAMPLE_PENSUMS.find((p) => p.id === career.planId)
+                  : undefined;
+
+                return (
+                  <button
+                    key={career.id}
+                    type="button"
+                    onClick={() => onSelectCareer(career)}
+                    className={`text-left border rounded-lg p-2.5 flex items-center gap-2.5 transition-colors ${
+                      isSelected
+                        ? 'border-slate-900 dark:border-sky-500 bg-slate-50 dark:bg-slate-800'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <FacultyEmblem
+                      imageUrl={career.logoUrl}
+                      facultyName={career.facultyName}
+                      careerName={career.name}
+                      sizeClass="w-9 h-9 rounded-md"
+                      iconClass="w-4 h-4"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {career.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                        Código {career.badgeCode}
+                        {linkedPlan ? ` · ${linkedPlan.courses.length} clases` : ''}
+                      </p>
+                    </div>
+                    {isSelected && (
+                      <Check className="w-4 h-4 text-slate-900 dark:text-sky-400 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2.5 p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg text-xs text-rose-800 dark:text-rose-300">
@@ -189,15 +310,16 @@ export function UnahFacultySearchPanel({
           Consultando facultades UNAH...
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[34vh] overflow-y-auto pr-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[30vh] overflow-y-auto pr-1">
           {faculties.map((item) => {
             const isSelected =
-              selectedFacultyImageUrl === item.imageUrl &&
-              (item.id === 'registro-unah' ||
-                selectedFacultyName.toLowerCase() === item.name.toLowerCase());
+              item.id !== 'registro-unah' &&
+              selectedFacultyName.toLowerCase() === item.name.toLowerCase();
             const isRecommended = result?.recommendedId === item.id;
             const builtInPlans =
               item.id === 'registro-unah' ? [] : getFacultyPlansForFaculty(item.name);
+            const catalogCareers =
+              item.id === 'registro-unah' ? [] : getCareersForFaculty(item.name);
 
             return (
               <div
@@ -235,13 +357,18 @@ export function UnahFacultySearchPanel({
                       <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                     </a>
                   </div>
-                  {builtInPlans.length > 0 && (
+                  {(catalogCareers.length > 0 || builtInPlans.length > 0) && (
                     <p
-                      className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate mt-0.5"
+                      className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate mt-0.5 tabular-nums"
                       title={builtInPlans.map((p) => p.careerName).join(', ')}
                     >
-                      Plan: {builtInPlans[0].careerName}
-                      {builtInPlans.length > 1 ? ` (+${builtInPlans.length - 1})` : ''} · {builtInPlans[0].courses.length} clases
+                      {catalogCareers.length > 0
+                        ? `${catalogCareers.length} ${catalogCareers.length === 1 ? 'carrera' : 'carreras'}`
+                        : ''}
+                      {catalogCareers.length > 0 && builtInPlans.length > 0 ? ' · ' : ''}
+                      {builtInPlans.length > 0
+                        ? `${builtInPlans.length} ${builtInPlans.length === 1 ? 'plan listo' : 'planes listos'}`
+                        : ''}
                     </p>
                   )}
                 </div>

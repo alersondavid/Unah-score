@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   Loader2,
@@ -81,7 +83,10 @@ interface LinkStatusResponse {
   linked: boolean;
   hasAccountNumber?: boolean;
   hasRegistroPassword?: boolean;
+  hasCampusPassword?: boolean;
   unahUserMasked?: string;
+  campusUser?: string;
+  campusUserMasked?: string;
   accountNumber?: string;
   institutionalEmail?: string;
   qrProfileUrl?: string;
@@ -134,6 +139,9 @@ export function UnahLinkModal({
   const [unahUser, setUnahUser] = useState(profile?.institutionalEmail || '');
   const [separateCampusPass, setSeparateCampusPass] = useState(false);
   const [campusPassword, setCampusPassword] = useState('');
+  const [voaePassword, setVoaePassword] = useState('');
+  const [showRegistroPass, setShowRegistroPass] = useState(false);
+  const [showCampusPass, setShowCampusPass] = useState(false);
   const [editingCredentials, setEditingCredentials] = useState(false);
   const [linkStatus, setLinkStatus] = useState<LinkStatusResponse | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -181,8 +189,11 @@ export function UnahLinkModal({
           if (data.accountNumber) {
             setAccountNumber((prev) => prev || data.accountNumber || '');
           }
-          if (data.institutionalEmail) {
-            setUnahUser((prev) => prev || data.institutionalEmail || '');
+          if (data.campusUser || data.institutionalEmail) {
+            setUnahUser((prev) => prev || data.campusUser || data.institutionalEmail || '');
+          }
+          if (data.campusUser && data.accountNumber && data.campusUser !== data.accountNumber) {
+            setSeparateCampusPass(true);
           }
           if (!data.linked || !data.hasAccountNumber) {
             setEditingCredentials(true);
@@ -205,7 +216,8 @@ export function UnahLinkModal({
     (linkStatus?.accountNumber || profile?.studentAccountNumber || '').replace(/\D/g, '').length >= 8
   );
   const isLinked = Boolean((linkStatus?.linked ?? profile?.unahLinked) && hasSavedAccount);
-  const showCredentialsForm = !isLinked || editingCredentials || !profile?.registroLinked;
+  const showCredentialsForm =
+    !isLinked || editingCredentials || (!profile?.registroLinked && !syncResult);
   const displayEmail = accountEmailLabel || profile?.institutionalEmail || '';
 
   const handleLinkSubmit = async (e: FormEvent) => {
@@ -216,32 +228,46 @@ export function UnahLinkModal({
     const headers = await resolveHeaders();
 
     const cleanAcct = accountNumber.replace(/\D/g, '').trim();
-    if (!/^\d{8,15}$/.test(cleanAcct)) {
+    const cleanCampusUser = unahUser.trim();
+    const campusDigits = cleanCampusUser.replace(/\D/g, '').trim();
+    const effectiveRegAcct = cleanAcct || (/^\d{8,15}$/.test(campusDigits) ? campusDigits : '');
+
+    if (!/^\d{8,15}$/.test(effectiveRegAcct)) {
       setError('Ingresa un número de cuenta UNAH válido (11 dígitos, ej. 20211001234).');
       return;
     }
 
     const boundAcct = (profile?.studentAccountNumber || '').replace(/\D/g, '').trim();
-    if (boundAcct && boundAcct !== cleanAcct) {
+    const hasVerifiedBinding = Boolean(
+      boundAcct && (linkStatus?.linked || profile?.registroLinked || profile?.campusLinked)
+    );
+    if (hasVerifiedBinding && boundAcct !== effectiveRegAcct) {
       setAccountConflict(true);
       setError(
-        `Esta cuenta (${displayEmail || 'actual'}) ya está asignada a la cuenta universitaria ${boundAcct}. Cada cuenta universitaria debe usar su propia sesión.`
+        `Esta cuenta (${displayEmail || 'actual'}) ya está asignada a la cuenta universitaria ${boundAcct}. Desvincula primero o usa "Cambiar cuenta".`
       );
       return;
     }
 
-    if (registroPassword.length < 4) {
-      setError('Ingresa tu contraseña UNAH (Registro y Campus Virtual).');
-      return;
-    }
-
-    if (separateCampusPass && campusPassword.length < 4) {
-      setError('Ingresa tu contraseña de Campus Virtual.');
+    const hasSavedPasswords = Boolean(linkStatus?.hasRegistroPassword || linkStatus?.hasCampusPassword);
+    const hasTypedAnyPassword =
+      registroPassword.length >= 4 || campusPassword.length >= 4 || voaePassword.length >= 4;
+    if (!hasSavedPasswords && !hasTypedAnyPassword) {
+      setError('Ingresa tu contraseña UNAH para Registro y/o Campus Virtual.');
       return;
     }
 
     setSubmitting(true);
     try {
+      const effectiveCampusUserToSend = separateCampusPass
+        ? cleanCampusUser || effectiveRegAcct
+        : cleanCampusUser || effectiveRegAcct;
+      const effectiveCampusPassToSend = separateCampusPass
+        ? campusPassword.length >= 4
+          ? campusPassword
+          : registroPassword
+        : registroPassword;
+
       const resp = await fetch('/api/unah/link', {
         method: 'POST',
         credentials: 'same-origin',
@@ -250,10 +276,15 @@ export function UnahLinkModal({
           ...headers,
         },
         body: JSON.stringify({
-          unahUser: unahUser.trim() || cleanAcct,
-          unahPassword: separateCampusPass ? campusPassword : registroPassword,
-          registroPassword,
-          accountNumber: cleanAcct,
+          unahUser: effectiveCampusUserToSend,
+          unahPassword: effectiveCampusPassToSend || registroPassword,
+          ...(registroPassword.length >= 4 ? { registroPassword } : {}),
+          campusUser: effectiveCampusUserToSend,
+          ...(effectiveCampusPassToSend.length >= 4
+            ? { campusPassword: effectiveCampusPassToSend }
+            : {}),
+          ...(separateCampusPass && voaePassword.length >= 4 ? { voaePassword } : {}),
+          accountNumber: effectiveRegAcct,
           qrProfileUrl: profile?.qrProfileUrl || '',
           existingCourses: courses.map((c) => ({ code: c.code, name: c.name })),
         }),
@@ -261,12 +292,14 @@ export function UnahLinkModal({
       const data = (await resp.json()) as SyncApiResponse & {
         requiresAccountSwitch?: boolean;
         registroRejectedPassword?: boolean;
+        campusRejectedPassword?: boolean;
+        campusUserMasked?: string;
       };
       if (!resp.ok) {
         if (resp.status === 409 || data.requiresAccountSwitch) {
           setAccountConflict(true);
         }
-        if (data.registroRejectedPassword) {
+        if (data.registroRejectedPassword || data.campusRejectedPassword) {
           setSeparateCampusPass(true);
         }
         throw new Error(data.error || 'No se pudo vincular tu cuenta con Registro UNAH.');
@@ -297,7 +330,10 @@ export function UnahLinkModal({
         linked: true,
         hasAccountNumber: true,
         hasRegistroPassword: true,
+        hasCampusPassword: true,
         unahUserMasked: data.unahUserMasked,
+        campusUser: effectiveCampusUserToSend,
+        campusUserMasked: data.campusUserMasked || data.unahUserMasked,
         accountNumber: data.accountNumber,
         institutionalEmail: data.institutionalEmail,
         qrProfileUrl: data.qrProfileUrl,
@@ -306,6 +342,7 @@ export function UnahLinkModal({
       setEditingCredentials(false);
       setRegistroPassword('');
       setCampusPassword('');
+      setVoaePassword('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error al vincular cuenta UNAH.';
       if (
@@ -554,11 +591,14 @@ export function UnahLinkModal({
                   </span>
                 </div>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
-                  Registro UNAH, Campus Virtual, Artículo 140 VOAE y Código QR se sincronizan automáticamente. Puedes forzar una sincronización o actualizar tus credenciales en cualquier momento.
+                  Registro UNAH, Campus Virtual y Código QR se sincronizan automáticamente.{' '}
+                  {profile?.voaeLinked
+                    ? 'El portal Artículo 140 (VOAE) también está vinculado.'
+                    : 'Si Artículo 140 (VOAE) usa una clave distinta o aún no muestra horas, usa "Editar claves" o el menú Artículo 140.'}
                 </p>
-                {linkStatus?.unahUserMasked && (
+                {(linkStatus?.unahUserMasked || linkStatus?.campusUserMasked) && (
                   <p className="text-[11px] font-mono text-emerald-700/80 dark:text-emerald-400/80">
-                    Credencial cifrada: {linkStatus.unahUserMasked}
+                    Credenciales cifradas: Registro ({linkStatus.accountNumber || linkStatus.unahUserMasked}) · Campus ({linkStatus.campusUserMasked || linkStatus.unahUserMasked})
                   </p>
                 )}
               </div>
@@ -651,7 +691,7 @@ export function UnahLinkModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Número de Cuenta UNAH (11 dígitos)
+                  Número de Cuenta UNAH · Registro (11 dígitos)
                 </label>
                 <input
                   type="text"
@@ -666,52 +706,108 @@ export function UnahLinkModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Contraseña UNAH (Registro, Campus Virtual y Art. 140)
+                  Contraseña UNAH · Registro y Art. 140
+                  {linkStatus?.hasRegistroPassword && (
+                    <span className="ml-1.5 font-normal text-emerald-600 dark:text-emerald-400">
+                      (guardada · dejar vacío para conservar)
+                    </span>
+                  )}
                 </label>
-                <input
-                  type="password"
-                  value={registroPassword}
-                  onChange={(e) => setRegistroPassword(e.target.value)}
-                  placeholder="Tu contraseña oficial UNAH"
-                  required
-                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
-                />
+                <div className="relative">
+                  <input
+                    type={showRegistroPass ? 'text' : 'password'}
+                    value={registroPassword}
+                    onChange={(e) => setRegistroPassword(e.target.value)}
+                    placeholder={
+                      linkStatus?.hasRegistroPassword
+                        ? '•••••••• (opcional si no la cambias)'
+                        : 'Tu contraseña oficial de Registro UNAH'
+                    }
+                    required={!linkStatus?.hasRegistroPassword && (!separateCampusPass || campusPassword.length < 4)}
+                    className="w-full pl-3 pr-9 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRegistroPass((v) => !v)}
+                    aria-label={showRegistroPass ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {showRegistroPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Correo Institucional UNAH <span className="font-normal text-slate-400">(opcional · solo si Campus Virtual usa correo)</span>
-                </label>
-                <input
-                  type="text"
-                  value={unahUser}
-                  onChange={(e) => setUnahUser(e.target.value)}
-                  placeholder="Opcional: nombre.apellido@unah.hn"
-                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 select-none cursor-pointer">
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 font-medium select-none cursor-pointer">
                 <input
                   type="checkbox"
                   checked={separateCampusPass}
                   onChange={(e) => setSeparateCampusPass(e.target.checked)}
                   className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
                 />
-                <span>Mi contraseña de Campus Virtual es distinta a la de Registro UNAH</span>
+                <span>Ingresar cuenta/usuario o contraseña distinta para Campus Virtual UNAH o Art. 140</span>
               </label>
 
-              {separateCampusPass && (
+              {separateCampusPass ? (
+                <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Número de Cuenta o Correo @unah.hn · Campus Virtual
+                    </label>
+                    <input
+                      type="text"
+                      value={unahUser}
+                      onChange={(e) => setUnahUser(e.target.value)}
+                      placeholder="Ej. 20211001234 o nombre.apellido@unah.hn"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Contraseña Campus Virtual
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showCampusPass ? 'text' : 'password'}
+                          value={campusPassword}
+                          onChange={(e) => setCampusPassword(e.target.value)}
+                          placeholder={linkStatus?.hasCampusPassword ? 'Dejar vacío si no cambia' : 'Solo si es distinta'}
+                          className="w-full pl-3 pr-8 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCampusPass((v) => !v)}
+                          aria-label={showCampusPass ? 'Ocultar clave Campus' : 'Mostrar clave Campus'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        >
+                          {showCampusPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Contraseña Artículo 140 (opcional)
+                      </label>
+                      <input
+                        type="password"
+                        value={voaePassword}
+                        onChange={(e) => setVoaePassword(e.target.value)}
+                        placeholder="Solo si es distinta"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Contraseña de Campus Virtual
+                    Usuario o Correo @unah.hn para Campus Virtual <span className="font-normal text-slate-400">(opcional · por defecto usa tu número de cuenta)</span>
                   </label>
                   <input
-                    type="password"
-                    value={campusPassword}
-                    onChange={(e) => setCampusPassword(e.target.value)}
-                    placeholder="Contraseña de Campus Virtual"
-                    required
+                    type="text"
+                    value={unahUser}
+                    onChange={(e) => setUnahUser(e.target.value)}
+                    placeholder="Opcional: nombre.apellido@unah.hn"
                     className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
                   />
                 </div>

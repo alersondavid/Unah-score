@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
+  BarChart3,
   BookCheck,
   CalendarRange,
   Check,
@@ -69,6 +71,7 @@ import {
 } from './services/internalStorageService';
 import {
   computeAcademicStats,
+  EMPTY_ART140_HOURS,
   inferCourseType,
   isCourseInProgress,
   sanitizeDocId,
@@ -81,9 +84,14 @@ import {
   type UserProfile,
   type VoaeActivityRecord,
 } from './types/academic';
-import type { GeneratedPeriodDraft } from './utils/studyPlanGenerator';
+import {
+  reconcileStudyPlanWithCourses,
+  type GeneratedPeriodDraft,
+} from './utils/studyPlanGenerator';
 import { compressImageSourceToDataUrl } from './utils/imageCompression';
+import { Art140View } from './views/Art140View';
 import { AyudaView } from './views/AyudaView';
+import { CourseDifficultyView } from './views/CourseDifficultyView';
 import { GradesView } from './views/GradesView';
 import { InProgressView } from './views/InProgressView';
 import { OverviewView, type OverviewNavTab } from './views/OverviewView';
@@ -153,6 +161,7 @@ function AuthenticatedWorkspace({
   const [appSharedCopied, setAppSharedCopied] = useState(false);
 
   const autoSyncAttemptedUidRef = useRef<string | null>(null);
+  const voaeAutoSyncedUidRef = useRef<string | null>(null);
   const lastSyncTimestampRef = useRef<number>(0);
   const extractionAppliedRef = useRef<boolean>(false);
   const facultyBackfilledUidRef = useRef<string | null>(null);
@@ -189,8 +198,26 @@ function AuthenticatedWorkspace({
         voaeActivities: voaeActivitiesRef.current,
       };
       const nextRaw = updater(base);
+
+      const pendingSignature = (list: CourseRecord[]) =>
+        list
+          .filter((c) => !c.approved && !isCourseInProgress(c))
+          .map((c) => `${c.id}:${c.code}`)
+          .sort()
+          .join('|');
+      const pendingChanged =
+        pendingSignature(base.courses) !== pendingSignature(nextRaw.courses);
+      const plansUntouchedByCaller = nextRaw.plans === base.plans;
+      const adjustedPlans =
+        nextRaw.plans.length > 0
+          ? reconcileStudyPlanWithCourses(uid, nextRaw.courses, nextRaw.plans, {
+              forceRebuild: pendingChanged && plansUntouchedByCaller,
+            })
+          : nextRaw.plans;
+
       const next: InternalWorkspaceSnapshot = {
         ...nextRaw,
+        plans: adjustedPlans,
         updatedAt: new Date().toISOString(),
       };
       profileRef.current = next.profile;
@@ -215,12 +242,19 @@ function AuthenticatedWorkspace({
     setInitError(null);
     setProfileReady(false);
 
-    const localSnap = loadLocalWorkspaceSnapshot(
+    const localRaw = loadLocalWorkspaceSnapshot(
       uid,
       session.email,
       session.displayName,
       session.accountNumber || ''
     );
+    const localSnap: InternalWorkspaceSnapshot = {
+      ...localRaw,
+      plans:
+        localRaw.plans.length > 0
+          ? reconcileStudyPlanWithCourses(uid, localRaw.courses, localRaw.plans)
+          : localRaw.plans,
+    };
     profileRef.current = localSnap.profile;
     coursesRef.current = localSnap.courses;
     plansRef.current = localSnap.plans;
@@ -238,13 +272,24 @@ function AuthenticatedWorkspace({
         if (cancelled) return;
 
         if (serverRaw && serverRaw.profile) {
-          const serverSnap = normalizeWorkspaceSnapshot(
+          const normalizedServer = normalizeWorkspaceSnapshot(
             uid,
             serverRaw,
             session.email,
             session.displayName,
             session.accountNumber || ''
           );
+          const serverSnap: InternalWorkspaceSnapshot = {
+            ...normalizedServer,
+            plans:
+              normalizedServer.plans.length > 0
+                ? reconcileStudyPlanWithCourses(
+                    uid,
+                    normalizedServer.courses,
+                    normalizedServer.plans
+                  )
+                : normalizedServer.plans,
+          };
           const localTime = localSnap.updatedAt ? Date.parse(localSnap.updatedAt) : 0;
           const serverTime = serverSnap.updatedAt ? Date.parse(serverSnap.updatedAt) : 0;
           const serverHasMore =
@@ -362,8 +407,12 @@ function AuthenticatedWorkspace({
         currentProfile?.facultyImageUrl,
         currentProfile?.careerLogoUrl
       );
+      const voaeSyncedNow = Boolean(
+        payload.voaeLinked || payload.voaeSync?.status === 'synced' || payload.art140Hours
+      );
       const nextVoaeList: VoaeActivityRecord[] =
-        Array.isArray(payload.voaeActivities) && payload.voaeActivities.length > 0
+        Array.isArray(payload.voaeActivities) &&
+        (payload.voaeActivities.length > 0 || voaeSyncedNow)
           ? payload.voaeActivities.map((act, idx) => ({
               id: sanitizeDocId(`${act.title}-${act.date}-${idx}`),
               ownerId: uid,
@@ -406,9 +455,9 @@ function AuthenticatedWorkspace({
           unahLastSyncAt: payload.syncedAt,
           ...(registroSynced ? { registroLastSyncAt: payload.syncedAt } : {}),
           ...(campusSynced ? { campusLastSyncAt: payload.syncedAt } : {}),
-          ...(payload.art140Hours
+          ...(payload.art140Hours ? { art140Hours: payload.art140Hours } : {}),
+          ...(voaeSyncedNow
             ? {
-                art140Hours: payload.art140Hours,
                 voaeLinked: true,
                 art140LastSyncAt: payload.syncedAt,
               }
@@ -644,7 +693,7 @@ function AuthenticatedWorkspace({
         registroLinked: false,
         campusLinked: false,
         unahLastSyncAt: '',
-        ...(prev.courses.length === 0 ? { studentAccountNumber: '' } : {}),
+        studentAccountNumber: '',
       },
     }));
   };
@@ -1285,77 +1334,100 @@ function AuthenticatedWorkspace({
     }));
   };
 
-  const handleSyncVoae = async (input?: SyncVoaeInput): Promise<SyncVoaeResponse> => {
-    const bodyPayload =
-      typeof input === 'string'
-        ? { rawText: input }
-        : {
-            rawText: input?.rawText || '',
-            accountNumber: input?.accountNumber || '',
-            voaePassword: input?.voaePassword || '',
-          };
+  const handleSyncVoae = useCallback(
+    async (input?: SyncVoaeInput): Promise<SyncVoaeResponse> => {
+      const bodyPayload =
+        typeof input === 'string'
+          ? { rawText: input }
+          : {
+              rawText: input?.rawText || '',
+              accountNumber: input?.accountNumber || '',
+              voaePassword: input?.voaePassword || '',
+            };
 
-    const headers = await getAuthHeaders();
-    const resp = await fetch('/api/unah/sync-voae', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        ...headers,
-      },
-      body: JSON.stringify(bodyPayload),
-    });
-    const data = (await resp.json()) as {
-      ok?: boolean;
-      found?: boolean;
-      voaeLinked?: boolean;
-      art140Hours?: Art140Areas | null;
-      activities?: VoaeActivitySummary[];
-      requiresVoaeCredentials?: boolean;
-      syncedAt?: string;
-      message?: string;
-      error?: string;
-    };
-    if (!resp.ok) {
-      throw new Error(
-        data.error || data.message || 'No se pudo consultar el portal Artículo 140 VOAE.'
-      );
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/unah/sync-voae', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        found?: boolean;
+        voaeLinked?: boolean;
+        art140Hours?: Art140Areas | null;
+        activities?: VoaeActivitySummary[];
+        requiresVoaeCredentials?: boolean;
+        syncedAt?: string;
+        message?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(
+          data.error || data.message || 'No se pudo consultar el portal Artículo 140 VOAE.'
+        );
+      }
+
+      const nowIso = data.syncedAt || new Date().toISOString();
+      const linkedSuccess = Boolean(data.voaeLinked || data.found);
+      commitWorkspace((prev) => ({
+        ...prev,
+        ...(Array.isArray(data.activities) && (data.activities.length > 0 || linkedSuccess)
+          ? {
+              voaeActivities: data.activities.map((act, idx) => ({
+                id: sanitizeDocId(`${act.title}-${act.date}-${idx}`),
+                ownerId: uid,
+                title: act.title,
+                ambit: act.ambit,
+                hours: act.hours,
+                status: act.status,
+                date: act.date,
+              })),
+            }
+          : {}),
+        profile: {
+          ...prev.profile,
+          ...(data.art140Hours ? { art140Hours: data.art140Hours } : {}),
+          voaeLinked: Boolean(
+            data.voaeLinked || (prev.profile.voaeLinked && !data.requiresVoaeCredentials)
+          ),
+          ...(linkedSuccess ? { art140LastSyncAt: nowIso } : {}),
+        },
+      }));
+
+      return {
+        found: Boolean(data.found),
+        voaeLinked: Boolean(data.voaeLinked),
+        art140Hours: data.art140Hours ?? null,
+        activities: Array.isArray(data.activities) ? data.activities : undefined,
+        requiresVoaeCredentials: Boolean(data.requiresVoaeCredentials),
+        syncedAt: data.syncedAt,
+        message: data.message || 'Consulta de Artículo 140 completada.',
+      };
+    },
+    [commitWorkspace, getAuthHeaders, uid]
+  );
+
+  // Automatic Artículo 140 VOAE hours linking once UNAH account is linked
+  useEffect(() => {
+    if (!profileReady) return;
+    if (voaeAutoSyncedUidRef.current === uid) return;
+    const current = profileRef.current;
+    if (!current) return;
+    if (!current.unahLinked && !current.voaeLinked) return;
+    const hrs = current.art140Hours ?? EMPTY_ART140_HOURS;
+    const totalHrs = hrs.cientifico + hrs.cultural + hrs.deportivo + hrs.social;
+    if (current.art140LastSyncAt && totalHrs > 0 && current.voaeLinked) {
+      voaeAutoSyncedUidRef.current = uid;
+      return;
     }
-
-    const nowIso = data.syncedAt || new Date().toISOString();
-    commitWorkspace((prev) => ({
-      ...prev,
-      ...(Array.isArray(data.activities) && data.activities.length > 0
-        ? {
-            voaeActivities: data.activities.map((act, idx) => ({
-              id: sanitizeDocId(`${act.title}-${act.date}-${idx}`),
-              ownerId: uid,
-              title: act.title,
-              ambit: act.ambit,
-              hours: act.hours,
-              status: act.status,
-              date: act.date,
-            })),
-          }
-        : {}),
-      profile: {
-        ...prev.profile,
-        ...(data.art140Hours ? { art140Hours: data.art140Hours } : {}),
-        voaeLinked: Boolean(data.voaeLinked || prev.profile.voaeLinked),
-        art140LastSyncAt: nowIso,
-      },
-    }));
-
-    return {
-      found: Boolean(data.found),
-      voaeLinked: Boolean(data.voaeLinked),
-      art140Hours: data.art140Hours ?? null,
-      activities: Array.isArray(data.activities) ? data.activities : undefined,
-      requiresVoaeCredentials: Boolean(data.requiresVoaeCredentials),
-      syncedAt: data.syncedAt,
-      message: data.message || 'Consulta de Artículo 140 completada.',
-    };
-  };
+    voaeAutoSyncedUidRef.current = uid;
+    void handleSyncVoae().catch(() => undefined);
+  }, [profileReady, uid, handleSyncVoae]);
 
   const handleSaveCampusInfo = async (
     courseId: string,
@@ -1392,6 +1464,10 @@ function AuthenticatedWorkspace({
       setAppSharedCopied(false);
     }
   };
+
+  const art140Hrs = profile?.art140Hours ?? EMPTY_ART140_HOURS;
+  const totalArt140Hours =
+    art140Hrs.cientifico + art140Hrs.cultural + art140Hrs.deportivo + art140Hrs.social;
 
   const navItems: Array<{
     id: ActiveTab;
@@ -1436,6 +1512,18 @@ function AuthenticatedWorkspace({
       count: plans.length,
     },
     {
+      id: 'art140',
+      label: 'Artículo 140',
+      icon: Award,
+      count: totalArt140Hours,
+    },
+    {
+      id: 'difficulty',
+      label: 'Dificultad de Clase',
+      icon: BarChart3,
+      count: courses.length,
+    },
+    {
       id: 'ayuda',
       label: 'Ayuda',
       icon: HelpCircle,
@@ -1456,7 +1544,11 @@ function AuthenticatedWorkspace({
               ? 'Trayectoria Académica'
               : activeTab === 'plan'
                 ? 'Planificador de Estudio por Período'
-                : 'Centro de Ayuda';
+                : activeTab === 'art140'
+                  ? 'Artículo 140 VOAE'
+                  : activeTab === 'difficulty'
+                    ? 'Dificultad de Clase'
+                    : 'Centro de Ayuda';
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex transition-colors">
@@ -1545,7 +1637,7 @@ function AuthenticatedWorkspace({
               className="shrink-0 rounded-lg hover:opacity-90 transition-opacity"
             >
               <FacultyEmblem
-                imageUrl={profile?.facultyImageUrl || visual.logoUrl}
+                imageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl}
                 facultyName={profile?.facultyName}
                 careerName={profile?.careerName}
                 sizeClass="w-10 h-10 rounded-lg"
@@ -1903,6 +1995,21 @@ function AuthenticatedWorkspace({
               onDeleteAllPlans={handleDeleteAllPlans}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
             />
+          ) : activeTab === 'art140' ? (
+            <Art140View
+              profile={profile}
+              voaeActivities={voaeActivities}
+              onSaveArt140={handleSaveArt140}
+              onSyncVoae={handleSyncVoae}
+              onOpenUnahLink={() => setUnahLinkTab('credentials')}
+            />
+          ) : activeTab === 'difficulty' ? (
+            <CourseDifficultyView
+              profile={profile}
+              courses={courses}
+              onChangeDifficulty={handleChangeDifficulty}
+              onOpenUploadPensum={() => setUploadModalOpen(true)}
+            />
           ) : (
             <AyudaView
               onOpenUnahLink={() => setUnahLinkTab('credentials')}
@@ -1921,7 +2028,7 @@ function AuthenticatedWorkspace({
         hasExistingCourses={courses.length > 0}
         initialCareerName={profile?.careerName}
         initialFacultyName={profile?.facultyName}
-        initialFacultyImageUrl={profile?.facultyImageUrl}
+        initialFacultyImageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl}
         onSaveCourses={handleSaveImportedPensum}
       />
 
@@ -1929,6 +2036,10 @@ function AuthenticatedWorkspace({
         isOpen={campusImportOpen}
         onClose={() => setCampusImportOpen(false)}
         existingCourses={courses}
+        defaultAccountNumber={profile?.studentAccountNumber}
+        defaultInstitutionalEmail={profile?.institutionalEmail}
+        getAuthHeaders={getAuthHeaders}
+        onSyncCompleted={handleSaveUnahSync}
         onSaveCampusGrades={handleSaveCampusGrades}
         onSaveInProgressGrades={handleSaveInProgressGrades}
         onOpenUnahLink={() => {

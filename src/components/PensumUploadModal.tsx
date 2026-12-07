@@ -12,7 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
-import { SAMPLE_PENSUMS, type SampleCourseSeed } from '../data/samplePensums';
+import {
+  resolveBuiltInFacultyPlan,
+  SAMPLE_PENSUMS,
+  type SampleCourseSeed,
+} from '../data/samplePensums';
 import { searchUnahFaculties } from '../services/unahFacultyService';
 import {
   getCourseTypeLabel,
@@ -73,6 +77,8 @@ export function PensumUploadModal({
   const [matchingFaculty, setMatchingFaculty] = useState(false);
   const [showFacultySearchInPreview, setShowFacultySearchInPreview] = useState(false);
   const [templateFacultyFilter, setTemplateFacultyFilter] = useState<string>('all');
+  const [templateSearch, setTemplateSearch] = useState<string>('');
+  const [selectedCareerPlanId, setSelectedCareerPlanId] = useState<string>('');
 
   useEffect(() => {
     if (isOpen) {
@@ -97,6 +103,15 @@ export function PensumUploadModal({
     const hint = (fallbackFacultyName || careerLabel || '').trim();
     if (!hint) return;
 
+    const visual = resolveCareerVisualIdentity(careerLabel, fallbackFacultyName);
+    if (visual.autoCareerLogoUrl) {
+      if (fallbackFacultyName || visual.facultyDefault) {
+        setSelectedFacultyName(fallbackFacultyName || visual.facultyDefault);
+      }
+      setSelectedFacultyImageUrl(visual.autoCareerLogoUrl);
+      return;
+    }
+
     setMatchingFaculty(true);
     try {
       const resp = await searchUnahFaculties({ career: hint });
@@ -108,7 +123,6 @@ export function PensumUploadModal({
         setSelectedFacultyImageUrl(rec.imageUrl);
       }
     } catch {
-      const visual = resolveCareerVisualIdentity(careerLabel, fallbackFacultyName);
       if (fallbackFacultyName && !selectedFacultyName) {
         setSelectedFacultyName(fallbackFacultyName);
       }
@@ -242,10 +256,11 @@ export function PensumUploadModal({
         selectedFacultyName,
         selectedFacultyImageUrl
       );
+      const finalLogo = selectedFacultyImageUrl.trim() || visual.autoCareerLogoUrl || visual.logoUrl;
       await onSaveCourses(previewCourses, detectedCareer, replaceExisting, {
-        facultyName: selectedFacultyName.trim() || visual.matchedLabel,
-        facultyImageUrl: selectedFacultyImageUrl.trim() || visual.logoUrl,
-        careerLogoUrl: visual.logoUrl,
+        facultyName: selectedFacultyName.trim() || visual.facultyDefault || visual.matchedLabel,
+        facultyImageUrl: finalLogo,
+        careerLogoUrl: finalLogo,
       });
       onClose();
     } catch (err) {
@@ -384,27 +399,63 @@ export function PensumUploadModal({
                   careerHint={careerHint || detectedCareer}
                   selectedFacultyName={selectedFacultyName}
                   selectedFacultyImageUrl={selectedFacultyImageUrl}
+                  selectedCareerName={careerHint}
                   onSelectFaculty={(facName, facImgUrl) => {
                     setSelectedFacultyName(facName);
                     setSelectedFacultyImageUrl(facImgUrl);
                     setManualFacultyPicked(true);
                   }}
-                  actionButtonLabel="Continuar al Pensum"
-                  onActionAfterSelect={() => setMode(lastPensumMode)}
+                  onSelectCareer={(career) => {
+                    setSelectedFacultyName(career.facultyName);
+                    setSelectedFacultyImageUrl(career.logoUrl);
+                    setCareerHint(career.name);
+                    setDetectedCareer(career.name);
+                    setManualFacultyPicked(true);
+                    const plan =
+                      (career.planId && SAMPLE_PENSUMS.find((p) => p.id === career.planId)) ||
+                      resolveBuiltInFacultyPlan(career.name, career.facultyName);
+                    setSelectedCareerPlanId(plan?.id || '');
+                  }}
+                  actionButtonLabel={(() => {
+                    const activePlan =
+                      (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
+                      resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
+                    return activePlan
+                      ? `Cargar ${activePlan.courses.length} Clases de esta Carrera`
+                      : 'Continuar al Pensum';
+                  })()}
+                  onActionAfterSelect={() => {
+                    const activePlan =
+                      (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
+                      resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
+                    if (activePlan) {
+                      setDetectedCareer(careerHint || activePlan.careerName);
+                      setPreviewCourses(activePlan.courses.map((c) => ({ ...c })));
+                    } else {
+                      setMode(lastPensumMode);
+                    }
+                  }}
                 />
               ) : mode === 'template' ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      Cada facultad incluye su plan de estudio incorporado para vincular tus clases automáticamente.
-                    </p>
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={templateSearch}
+                        onChange={(e) => setTemplateSearch(e.target.value)}
+                        placeholder="Buscar carrera (ej. Eléctrica, Arquitectura, Nutrición...)"
+                        className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                    </div>
                     <select
                       value={templateFacultyFilter}
                       onChange={(e) => setTemplateFacultyFilter(e.target.value)}
                       aria-label="Filtrar planes por facultad"
                       className="px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                     >
-                      <option value="all">Todas las facultades ({SAMPLE_PENSUMS.length} planes)</option>
+                      <option value="all">Todas las facultades ({SAMPLE_PENSUMS.length} carreras)</option>
                       {Array.from(
                         new Map(SAMPLE_PENSUMS.map((p) => [p.facultyId, p.faculty])).entries()
                       ).map(([fid, fname]) => (
@@ -416,9 +467,22 @@ export function PensumUploadModal({
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[48vh] overflow-y-auto pr-1">
-                    {SAMPLE_PENSUMS.filter(
-                      (tpl) => templateFacultyFilter === 'all' || tpl.facultyId === templateFacultyFilter
-                    ).map((tpl) => {
+                    {SAMPLE_PENSUMS.filter((tpl) => {
+                      if (templateFacultyFilter !== 'all' && tpl.facultyId !== templateFacultyFilter) {
+                        return false;
+                      }
+                      const q = templateSearch
+                        .trim()
+                        .toLowerCase()
+                        .normalize('NFD')
+                        .replace(/[\u0300-\u036f]/g, '');
+                      if (!q) return true;
+                      const hay = `${tpl.careerName} ${tpl.faculty} ${tpl.keywords.join(' ')}`
+                        .toLowerCase()
+                        .normalize('NFD')
+                        .replace(/[\u0300-\u036f]/g, '');
+                      return hay.includes(q);
+                    }).map((tpl) => {
                       const visual = resolveCareerVisualIdentity(tpl.careerName, tpl.faculty);
                       return (
                         <div
@@ -633,9 +697,16 @@ export function PensumUploadModal({
                       careerHint={detectedCareer}
                       selectedFacultyName={selectedFacultyName}
                       selectedFacultyImageUrl={selectedFacultyImageUrl}
+                      selectedCareerName={detectedCareer}
                       onSelectFaculty={(facName, facImgUrl) => {
                         setSelectedFacultyName(facName);
                         setSelectedFacultyImageUrl(facImgUrl);
+                        setManualFacultyPicked(true);
+                      }}
+                      onSelectCareer={(career) => {
+                        setSelectedFacultyName(career.facultyName);
+                        setSelectedFacultyImageUrl(career.logoUrl);
+                        setDetectedCareer(career.name);
                         setManualFacultyPicked(true);
                       }}
                     />

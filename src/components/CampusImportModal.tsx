@@ -5,7 +5,10 @@ import {
   CheckCircle2,
   ClipboardPaste,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
+  KeyRound,
   Link2,
   Loader2,
   RefreshCw,
@@ -15,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { DifficultyText } from './DifficultyText';
+import type { UnifiedSyncCompletedPayload } from './UnahLinkModal';
 import type { ImportGradesSummary } from '../services/internalStorageService';
 import type { CourseRecord, CourseType, DifficultyLevel } from '../types/academic';
 
@@ -72,6 +76,10 @@ interface CampusImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   existingCourses: CourseRecord[];
+  defaultAccountNumber?: string;
+  defaultInstitutionalEmail?: string;
+  getAuthHeaders?: () => Promise<Record<string, string>>;
+  onSyncCompleted?: (payload: UnifiedSyncCompletedPayload) => Promise<void>;
   onSaveCampusGrades: (
     items: GradeImportItem[],
     fallbackPeriodLabel: string,
@@ -138,6 +146,10 @@ export function CampusImportModal({
   isOpen,
   onClose,
   existingCourses,
+  defaultAccountNumber = '',
+  defaultInstitutionalEmail = '',
+  getAuthHeaders,
+  onSyncCompleted,
   onSaveCampusGrades,
   onSaveInProgressGrades,
   onOpenUnahLink,
@@ -151,6 +163,24 @@ export function CampusImportModal({
 
   const [statusLoading, setStatusLoading] = useState(false);
   const [portalStatus, setPortalStatus] = useState<UnahStatusResponse | null>(null);
+
+  // Direct Registro UNAH & Campus Virtual credential login state
+  const [portalPanelOpen, setPortalPanelOpen] = useState(true);
+  const [portalAccount, setPortalAccount] = useState(defaultAccountNumber);
+  const [portalRegPass, setPortalRegPass] = useState('');
+  const [portalSeparateCampus, setPortalSeparateCampus] = useState(false);
+  const [portalCampusUser, setPortalCampusUser] = useState(defaultInstitutionalEmail);
+  const [portalCampusPass, setPortalCampusPass] = useState('');
+  const [showPortalRegPass, setShowPortalRegPass] = useState(false);
+  const [showPortalCampusPass, setShowPortalCampusPass] = useState(false);
+  const [savePortalCreds, setSavePortalCreds] = useState(true);
+  const [portalExtracting, setPortalExtracting] = useState(false);
+  const [portalOutcome, setPortalOutcome] = useState<{
+    registroSync?: { status: string; message: string };
+    campusSync?: { status: string; message: string };
+    approvedCount: number;
+    inProgressCount: number;
+  } | null>(null);
 
   const [parsing, setParsing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -179,7 +209,14 @@ export function CampusImportModal({
   useEffect(() => {
     if (isOpen) {
       void checkUnahStatus();
+      if (defaultAccountNumber && !portalAccount) {
+        setPortalAccount(defaultAccountNumber);
+      }
+      if (defaultInstitutionalEmail && !portalCampusUser) {
+        setPortalCampusUser(defaultInstitutionalEmail);
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, checkUnahStatus]);
 
   const pastedLineCount = useMemo(() => {
@@ -196,10 +233,104 @@ export function CampusImportModal({
     setError(null);
     setParsedList(null);
     setAutoCompleted(null);
+    setPortalOutcome(null);
+    setPortalRegPass('');
+    setPortalCampusPass('');
     setDetectedCareer('');
     setRawText('');
     setSelectedFile(null);
     onClose();
+  };
+
+  const handleDirectPortalAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setPortalOutcome(null);
+
+    const cleanAcct = portalAccount.replace(/\D+/g, '').trim();
+    const cleanCampusUserInput = portalCampusUser.trim();
+    const effectiveCampusUser = portalSeparateCampus
+      ? cleanCampusUserInput || cleanAcct
+      : cleanCampusUserInput || cleanAcct;
+    const effectiveCampusPass = portalSeparateCampus
+      ? portalCampusPass || portalRegPass
+      : portalRegPass;
+
+    if (!cleanAcct && !effectiveCampusUser) {
+      setError('Ingresa tu número de cuenta UNAH (11 dígitos) o usuario de Campus Virtual.');
+      return;
+    }
+    if (portalRegPass.length < 4 && effectiveCampusPass.length < 4) {
+      setError('Ingresa tu contraseña para acceder a Registro UNAH y/o Campus Virtual.');
+      return;
+    }
+
+    setPortalExtracting(true);
+    try {
+      const authHeaders = getAuthHeaders ? await getAuthHeaders() : {};
+      const resp = await fetch('/api/unah/portal-extract', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          accountNumber: cleanAcct,
+          registroPassword: portalRegPass,
+          campusUser: effectiveCampusUser,
+          campusPassword: effectiveCampusPass,
+          saveCredentials: savePortalCreds,
+          existingCourses: existingCourses.map((c) => ({ code: c.code, name: c.name })),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'No se pudo acceder a Registro UNAH / Campus Virtual.');
+      }
+
+      const approvedCourses = Array.isArray(data.approvedCourses) ? data.approvedCourses : [];
+      const inProgressCourses = Array.isArray(data.inProgressCourses) ? data.inProgressCourses : [];
+
+      if (onSyncCompleted) {
+        await onSyncCompleted({
+          accountNumber: data.accountNumber || cleanAcct,
+          institutionalEmail: data.institutionalEmail,
+          studentName: data.studentName,
+          approvedCourses,
+          inProgressCourses,
+          detectedCareer: data.detectedCareer,
+          detectedFaculty: data.detectedFaculty,
+          carnetImageUrl: data.carnetImageUrl,
+          qrProfileUrl: data.qrProfileUrl,
+          art140Hours: data.art140Hours ?? null,
+          voaeActivities: data.voaeActivities,
+          voaeLinked: data.voaeLinked,
+          registroSync: data.registroSync,
+          campusSync: data.campusSync,
+          voaeSync: data.voaeSync,
+          qrSync: data.qrSync,
+          syncedAt: data.syncedAt || new Date().toISOString(),
+        });
+      }
+
+      setPortalOutcome({
+        registroSync: data.registroSync,
+        campusSync: data.campusSync,
+        approvedCount: approvedCourses.length,
+        inProgressCount: inProgressCourses.length,
+      });
+      setPortalRegPass('');
+      setPortalCampusPass('');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Error al ingresar a los portales de Registro y Campus Virtual.'
+      );
+    } finally {
+      setPortalExtracting(false);
+    }
   };
 
   const fileToBase64 = (file: File): Promise<string> =>
@@ -697,6 +828,167 @@ export function CampusImportModal({
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   </div>
+                </div>
+
+                {/* Direct Account Number & Password Access Form for Registro UNAH & Campus Virtual */}
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <KeyRound className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      Acceso directo con Número de Cuenta y Contraseña (Registro y Campus Virtual)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPortalPanelOpen((v) => !v)}
+                      className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline"
+                    >
+                      {portalPanelOpen ? 'Ocultar formulario' : 'Ingresar cuenta y contraseña'}
+                    </button>
+                  </div>
+
+                  {portalPanelOpen && (
+                    <form onSubmit={handleDirectPortalAccess} className="space-y-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Número de Cuenta UNAH (11 dígitos)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={portalAccount}
+                            onChange={(e) => setPortalAccount(e.target.value)}
+                            placeholder="Ej. 20211001234"
+                            className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Contraseña Registro UNAH / Campus
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showPortalRegPass ? 'text' : 'password'}
+                              value={portalRegPass}
+                              onChange={(e) => setPortalRegPass(e.target.value)}
+                              placeholder="Tu contraseña oficial UNAH"
+                              className="w-full pl-3 pr-8 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPortalRegPass((v) => !v)}
+                              aria-label={showPortalRegPass ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            >
+                              {showPortalRegPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={portalSeparateCampus}
+                            onChange={(e) => setPortalSeparateCampus(e.target.checked)}
+                            className="rounded border-slate-300 dark:border-slate-600 text-sky-600"
+                          />
+                          <span>Usar usuario o clave distinta en Campus Virtual UNAH</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={savePortalCreds}
+                            onChange={(e) => setSavePortalCreds(e.target.checked)}
+                            className="rounded border-slate-300 dark:border-slate-600 text-sky-600"
+                          />
+                          <span>Guardar credenciales cifradas para auto-sincronizar</span>
+                        </label>
+                      </div>
+
+                      {portalSeparateCampus && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Cuenta o Correo @unah.hn (Campus Virtual)
+                            </label>
+                            <input
+                              type="text"
+                              value={portalCampusUser}
+                              onChange={(e) => setPortalCampusUser(e.target.value)}
+                              placeholder="Ej. 20211001234 o nombre@unah.hn"
+                              className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Contraseña Campus Virtual
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showPortalCampusPass ? 'text' : 'password'}
+                                value={portalCampusPass}
+                                onChange={(e) => setPortalCampusPass(e.target.value)}
+                                placeholder="Solo si es distinta"
+                                className="w-full pl-3 pr-8 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPortalCampusPass((v) => !v)}
+                                aria-label={showPortalCampusPass ? 'Ocultar clave Campus' : 'Mostrar clave Campus'}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                              >
+                                {showPortalCampusPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {portalOutcome && (
+                        <div className="space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px]">
+                          {portalOutcome.registroSync && (
+                            <p className="text-slate-700 dark:text-slate-200">
+                              <strong className="text-slate-900 dark:text-white">Registro UNAH:</strong>{' '}
+                              {portalOutcome.registroSync.message}
+                            </p>
+                          )}
+                          {portalOutcome.campusSync && (
+                            <p className="text-slate-700 dark:text-slate-200">
+                              <strong className="text-slate-900 dark:text-white">Campus Virtual:</strong>{' '}
+                              {portalOutcome.campusSync.message}
+                            </p>
+                          )}
+                          {(portalOutcome.approvedCount > 0 || portalOutcome.inProgressCount > 0) && (
+                            <p className="font-semibold text-emerald-700 dark:text-emerald-400 pt-0.5 tabular-nums">
+                              Sincronizadas: {portalOutcome.approvedCount} aprobadas y {portalOutcome.inProgressCount} en curso.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={portalExtracting}
+                          className="inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
+                        >
+                          {portalExtracting ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              Ingresando a Portales UNAH...
+                            </>
+                          ) : (
+                            <>
+                              <KeyRound className="w-3.5 h-3.5" />
+                              Entrar a Registro y Campus Virtual
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               </div>
 

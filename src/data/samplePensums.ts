@@ -471,12 +471,16 @@ export const SAMPLE_PENSUMS: SamplePensum[] = [
     facultyId: 'espaciales',
     careerName: 'Ciencia y Tecnologías de la Información Geográfica',
     faculty: 'Facultad de Ciencias Espaciales',
-    keywords: ['ciencias espaciales', 'espaciales', 'astronomia', 'geografica', 'sig', 'faces', 'aeronautica'],
+    keywords: ['ciencias espaciales', 'espaciales', 'geografica', 'sig', 'faces', 'teledeteccion'],
     codePrefixes: ['CT', 'CE'],
     totalUv: CIENCIAS_ESPACIALES_COURSES.reduce((s, c) => s + c.uv, 0),
     courses: CIENCIAS_ESPACIALES_COURSES,
   },
 ];
+
+import { ADDITIONAL_UNAH_PENSUMS } from './additionalUnahPensums';
+
+SAMPLE_PENSUMS.push(...ADDITIONAL_UNAH_PENSUMS);
 
 function normalizePlanText(val: string): string {
   return val
@@ -490,11 +494,9 @@ export function getFacultyPlansForFaculty(facultyHint?: string): SamplePensum[] 
   const norm = normalizePlanText(facultyHint || '');
   if (!norm) return [];
 
-  // Exact or id match first
   const directById = SAMPLE_PENSUMS.filter((p) => p.facultyId === norm);
   if (directById.length > 0) return directById;
 
-  // Distinguish "Facultad de Ciencias" from "Ciencias Económicas/Médicas/Jurídicas/Sociales/Espaciales"
   if (norm === 'ciencias' || norm === 'facultad de ciencias') {
     return SAMPLE_PENSUMS.filter((p) => p.facultyId === 'ciencias');
   }
@@ -502,7 +504,6 @@ export function getFacultyPlansForFaculty(facultyHint?: string): SamplePensum[] 
   const byFacultyName = SAMPLE_PENSUMS.filter((p) => {
     const fNorm = normalizePlanText(p.faculty);
     if (fNorm === norm) return true;
-    // Do not let "Facultad de Ciencias" match "Ciencias Económicas/Médicas/Jurídicas/Sociales/Espaciales"
     if (p.facultyId === 'ciencias') return false;
     return norm.length >= 6 && (fNorm.includes(norm) || norm.includes(fNorm));
   });
@@ -524,13 +525,12 @@ export function resolveBuiltInFacultyPlan(
   const cNorm = normalizePlanText(careerHint || '');
   const fNorm = normalizePlanText(facultyHint || '');
 
-  // Extract course code prefixes from student's existing courses (e.g. IS-210 -> IS)
   const prefixCounts = new Map<string, number>();
   for (const c of existingCourses) {
     const m = String(c.code || '').toUpperCase().match(/^([A-Z]{2,5})/);
     if (!m) continue;
     const prefix = m[1];
-    if (['EG', 'FF', 'HH', 'SC', 'IN', 'BI'].includes(prefix)) continue;
+    if (['EG', 'FF', 'HH', 'SC', 'IN', 'BI', 'MM', 'FS', 'QQ'].includes(prefix)) continue;
     prefixCounts.set(prefix, (prefixCounts.get(prefix) || 0) + 1);
   }
 
@@ -543,17 +543,18 @@ export function resolveBuiltInFacultyPlan(
     const planFaculty = normalizePlanText(plan.faculty);
 
     if (cNorm) {
-      if (planCareer === cNorm) score += 120;
-      else if (planCareer.includes(cNorm) || cNorm.includes(planCareer)) score += 70;
+      if (planCareer === cNorm) score += 200;
+      else if (planCareer.includes(cNorm) || (cNorm.length >= 4 && cNorm.includes(planCareer))) score += 95;
       for (const kw of plan.keywords) {
         const kwNorm = normalizePlanText(kw);
-        if (cNorm.includes(kwNorm)) score += 45;
+        if (cNorm === kwNorm) score += 110;
+        else if (cNorm.includes(kwNorm)) score += 50;
       }
       if (plan.id === 'pedagogia-orientacion-unah' && /orientacion/.test(cNorm)) {
-        score += 60;
+        score += 70;
       }
       if (plan.id === 'pedagogia-admon-unah' && /admon|administracion|planeamiento/.test(cNorm)) {
-        score += 60;
+        score += 70;
       }
     }
 
@@ -561,6 +562,7 @@ export function resolveBuiltInFacultyPlan(
       if (plan.facultyId === fNorm || planFaculty === fNorm) {
         score += 55;
       } else if (
+        plan.facultyId !== 'ciencias' &&
         fNorm.length >= 6 &&
         (planFaculty.includes(fNorm) || fNorm.includes(planFaculty))
       ) {

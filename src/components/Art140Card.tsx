@@ -48,6 +48,7 @@ export interface SyncVoaeResponse {
 interface Art140CardProps {
   profile: UserProfile | null;
   voaeActivities?: VoaeActivitySummary[];
+  autoSyncFeedback?: { ok: boolean; text: string; openPortalForm?: boolean } | null;
   onSaveArt140: (
     hours: Art140Areas,
     options?: { voaeLinked?: boolean; art140LastSyncAt?: string }
@@ -108,6 +109,7 @@ const TARGET_TOTAL_HOURS = 60;
 export const Art140Card: React.FC<Art140CardProps> = ({
   profile,
   voaeActivities: externalActivities,
+  autoSyncFeedback,
   onSaveArt140,
   onSyncVoae,
 }) => {
@@ -118,7 +120,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
   const [savingArea, setSavingArea] = useState<keyof Art140Areas | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [portalLinkOpen, setPortalLinkOpen] = useState(false);
+  const [portalLinkOpen, setPortalLinkOpen] = useState(() => !profile?.voaeLinked);
   const [voaeAccount, setVoaeAccount] = useState(profile?.studentAccountNumber || '');
   const [voaePassword, setVoaePassword] = useState('');
   const [rawConstanciaText, setRawConstanciaText] = useState('');
@@ -140,6 +142,20 @@ export const Art140Card: React.FC<Art140CardProps> = ({
       setHours(profile.art140Hours);
     }
   }, [profile?.art140Hours]);
+
+  useEffect(() => {
+    if (profile?.voaeLinked) {
+      setPortalLinkOpen(false);
+    }
+  }, [profile?.voaeLinked]);
+
+  useEffect(() => {
+    if (!autoSyncFeedback) return;
+    setStatusMessage({ ok: autoSyncFeedback.ok, text: autoSyncFeedback.text });
+    if (autoSyncFeedback.openPortalForm) {
+      setPortalLinkOpen(true);
+    }
+  }, [autoSyncFeedback]);
 
   useEffect(() => {
     if (profile?.studentAccountNumber && !voaeAccount) {
@@ -220,10 +236,11 @@ export const Art140Card: React.FC<Art140CardProps> = ({
       if (Array.isArray(res.activities)) {
         persistActivitiesCache(res.activities);
       }
-      if (res.requiresVoaeCredentials) {
+      const isOk = Boolean(res.voaeLinked || res.found);
+      if (res.requiresVoaeCredentials || !isOk) {
         setPortalLinkOpen(true);
       }
-      setStatusMessage({ ok: res.found, text: res.message });
+      setStatusMessage({ ok: isOk, text: res.message });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo sincronizar VOAE automáticamente.';
       if (/vincula|articulo140|contrase/i.test(msg)) {
@@ -237,12 +254,26 @@ export const Art140Card: React.FC<Art140CardProps> = ({
 
   const handleConnectVoaePortal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!voaeAccount.trim() || voaePassword.length < 4) return;
+    const cleanDigits = voaeAccount.replace(/\D+/g, '');
+    if (!/^\d{8,15}$/.test(cleanDigits)) {
+      setStatusMessage({
+        ok: false,
+        text: 'Ingresa tu número de cuenta UNAH válido (11 dígitos, ej. 20211001234).',
+      });
+      return;
+    }
+    if (voaePassword.length < 4) {
+      setStatusMessage({
+        ok: false,
+        text: 'Ingresa tu contraseña del portal Artículo 140 / Registro DIPP (mínimo 4 caracteres).',
+      });
+      return;
+    }
     setSyncing(true);
     setStatusMessage(null);
     try {
       const res = await onSyncVoae({
-        accountNumber: voaeAccount.trim(),
+        accountNumber: cleanDigits,
         voaePassword,
       });
       if (res.art140Hours) {
@@ -251,8 +282,9 @@ export const Art140Card: React.FC<Art140CardProps> = ({
       if (Array.isArray(res.activities)) {
         persistActivitiesCache(res.activities);
       }
-      setStatusMessage({ ok: res.found, text: res.message });
-      if (res.found) {
+      const linkedOk = Boolean(res.voaeLinked || res.found);
+      setStatusMessage({ ok: linkedOk, text: res.message });
+      if (linkedOk) {
         setVoaePassword('');
         setPortalLinkOpen(false);
       }
@@ -406,6 +438,18 @@ export const Art140Card: React.FC<Art140CardProps> = ({
         </div>
       </div>
 
+      {statusMessage && (
+        <div
+          className={`rounded-lg px-3.5 py-2.5 text-xs border ${
+            statusMessage.ok
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
+              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300'
+          }`}
+        >
+          {statusMessage.text}
+        </div>
+      )}
+
       {portalLinkOpen && (
         <form
           onSubmit={(e) => void handleConnectVoaePortal(e)}
@@ -415,20 +459,30 @@ export const Art140Card: React.FC<Art140CardProps> = ({
             <div className="space-y-0.5">
               <p className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                Vincular Portal Oficial Artículo 140 VOAE
+                Vincular Horas VOAE Artículo 140 (Perfil Registro UNAH)
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Conecta directamente con{' '}
+                Extrae automáticamente las horas VOAE desde tu perfil de{' '}
+                <a
+                  href="https://serviciosestudiantiles.unah.edu.hn/Estudiantes/LoginEstudiantes.aspx"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sky-700 dark:text-sky-400 font-semibold hover:underline inline-flex items-center gap-0.5"
+                >
+                  Registro UNAH
+                  <ExternalLink className="w-3 h-3" />
+                </a>{' '}
+                y{' '}
                 <a
                   href="https://articulo140-voae.unah.edu.hn/st/activities"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-sky-700 dark:text-sky-400 font-semibold hover:underline inline-flex items-center gap-0.5"
                 >
-                  articulo140-voae.unah.edu.hn/st/activities
+                  articulo140-voae.unah.edu.hn
                   <ExternalLink className="w-3 h-3" />
                 </a>{' '}
-                para actualizar tus horas por área y actividades automáticamente.
+                usando tu número de cuenta y contraseña de Registro DIPP.
               </p>
             </div>
             <button
@@ -448,7 +502,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
               </label>
               <input
                 type="text"
-                required
+                inputMode="numeric"
                 value={voaeAccount}
                 onChange={(e) => setVoaeAccount(e.target.value)}
                 placeholder="Ej. 20211001234"
@@ -457,14 +511,13 @@ export const Art140Card: React.FC<Art140CardProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Contraseña de Artículo 140 VOAE
+                Contraseña de Artículo 140 / Registro DIPP
               </label>
               <input
                 type="password"
-                required
                 value={voaePassword}
                 onChange={(e) => setVoaePassword(e.target.value)}
-                placeholder="Contraseña del portal articulo140-voae"
+                placeholder="Contraseña de Registro DIPP o VOAE"
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
               />
             </div>
@@ -480,7 +533,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
             </button>
             <button
               type="submit"
-              disabled={syncing || !voaeAccount.trim() || voaePassword.length < 4}
+              disabled={syncing}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-lg cursor-pointer"
             >
               {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
@@ -533,17 +586,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
         </div>
       )}
 
-      {statusMessage && (
-        <div
-          className={`rounded-lg px-3.5 py-2.5 text-xs border ${
-            statusMessage.ok
-              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
-              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300'
-          }`}
-        >
-          {statusMessage.text}
-        </div>
-      )}
+      {/* Areas Grid below */}
 
       {/* 4 Areas Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">

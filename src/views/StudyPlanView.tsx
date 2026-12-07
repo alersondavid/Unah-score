@@ -286,6 +286,12 @@ export function StudyPlanView({
     });
   };
 
+  const approvedCount = useMemo(() => courses.filter((c) => c.approved).length, [courses]);
+  const inProgressCount = useMemo(
+    () => courses.filter(isCourseInProgress).length,
+    [courses]
+  );
+
   const pickerPeriod = plans.find((p) => p.id === pickerPlanId) ?? null;
 
   if (courses.length === 0) {
@@ -310,6 +316,22 @@ export function StudyPlanView({
 
   return (
     <div className="space-y-6">
+      {(approvedCount > 0 || inProgressCount > 0) && (
+        <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <p className="text-emerald-900 dark:text-emerald-200 leading-relaxed">
+            <strong>Plan Personal Auto-Ajustable:</strong> Se excluyeron automáticamente{' '}
+            <strong className="font-mono tabular-nums">{approvedCount}</strong> clases ya aprobadas
+            {inProgressCount > 0 ? (
+              <>
+                {' '}y <strong className="font-mono tabular-nums">{inProgressCount}</strong> en curso actual
+              </>
+            ) : null}
+            . Cada vez que curses o apruebes una asignatura en un período, tu plan se ajusta solo con las{' '}
+            <strong className="font-mono tabular-nums">{pendingCourses.length}</strong> clases que faltan por cursar.
+          </p>
+        </div>
+      )}
+
       {/* Period Generator & Plan Actions Controls */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -318,11 +340,11 @@ export function StudyPlanView({
               Configurador de Plan de Estudio por Período (PAC)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Las clases aprobadas o actualmente en curso nunca se repiten en el plan. Ajusta automáticamente respetando requisitos y prerrequisitos, incluyendo talleres y prácticas.
+              Las clases aprobadas o actualmente en curso se eliminan automáticamente del plan. Al cursar una clase dentro de un período, el plan se reajusta solo con las clases pendientes por cursar.
             </p>
           </div>
           <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-            <strong className="font-mono text-slate-900 dark:text-slate-100">{pendingCourses.length}</strong> unidades pendientes por planificar
+            <strong className="font-mono text-slate-900 dark:text-slate-100">{pendingCourses.length}</strong> unidades faltan por cursar
           </div>
         </div>
 
