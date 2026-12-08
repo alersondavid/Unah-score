@@ -48,18 +48,35 @@ export function getInternalStorageKey(uid: string): string {
   return `unah-internal-workspace-${uid}`;
 }
 
+const NON_STUDENT_NAME_TERMS =
+  /\b(?:ingresar|acceder|entrar|salir|cerrar|aceptar|enviar|cancelar|guardar|buscar|continuar|registrarse|recuperar|invitado|guest|perfil|inicio|men[uú]|ayuda|volver|actualizar|sincronizar|iniciar\s+sesi|cerrar\s+sesi|contrase[nñ]?a?|registro\s+unah|sistema\s+de\s+registro|campus\s+virtual|universidad\s+nacional|olvid[oó]|ver\s+perfil|p[aá]gina\s+principal|tablero|[aá]rea\s+personal|forma\s*0?3|historial\s+acad|art[ií]culo\s*140|voae|no\s+disponible|sin\s+nombre|no\s+encontrad[oa]|no\s+aplica|sin\s+datos|incorrect[oa]|inv[aá]lid[oa]|credencial(?:es)?|personal\s+unah|docente|catedr[aá]tico|moodle|login|logout|signin|signup|submit)\b/i;
+
 export function isPlaceholderStudentName(
   name?: string | null,
   email?: string | null
 ): boolean {
   const clean = String(name ?? '').trim();
-  if (clean.length < 3 || clean.length > 120) return true;
-  if (/^\d+$/.test(clean) || clean.includes('@')) return true;
+  if (clean.length < 5 || clean.length > 120) return true;
+  if (/\d/.test(clean) || clean.includes('@') || /https?:\/\/|www\./i.test(clean)) return true;
   if (
-    /^(?:estudiante\s+unah|sin\s+nombre|cuenta\s+\d+|alumno\s+unah|usuario\s+unah|unah)$/i.test(
+    /^(?:estudiante\s+unah|sin\s+nombre|cuenta\s+\d+|alumno\s+unah|usuario\s+unah|usuario|estudiante|alumno|nombre(?:\s+completo)?|nombres?|apellidos?|unah)$/i.test(
       clean
     )
   ) {
+    return true;
+  }
+  if (NON_STUDENT_NAME_TERMS.test(clean)) {
+    return true;
+  }
+  const meaningfulWords = clean
+    .replace(/[,.;:]+/g, ' ')
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        /^[A-Za-zÁÉÍÓÚÑáéíóúñ'-]{2,}$/.test(w) &&
+        !/^(?:de|la|el|y|o|en|al|del|los|las|un|una)$/i.test(w)
+    );
+  if (meaningfulWords.length < 2) {
     return true;
   }
   const emailPrefix = String(email ?? '')
@@ -85,7 +102,13 @@ export function resolveStudentDisplayName(
   }
   for (const cand of candidates) {
     const clean = String(cand ?? '').trim();
-    if (clean && !/^(?:estudiante\s+unah|sin\s+nombre)$/i.test(clean)) {
+    if (
+      clean &&
+      clean.length >= 5 &&
+      !/\d/.test(clean) &&
+      !NON_STUDENT_NAME_TERMS.test(clean) &&
+      !/^(?:estudiante\s+unah|sin\s+nombre|usuario|estudiante|alumno|unah)$/i.test(clean)
+    ) {
       return clean;
     }
   }

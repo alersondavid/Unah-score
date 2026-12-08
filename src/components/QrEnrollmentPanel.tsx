@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { isPlaceholderStudentName } from '../services/internalStorageService';
 import type { CourseRecord, CourseType } from '../types/academic';
 import {
   compressImageFileToDataUrl,
@@ -89,6 +90,10 @@ export function QrEnrollmentPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [accountConflict, setAccountConflict] = useState(false);
   const [qrImagePreview, setQrImagePreview] = useState<string | null>(null);
+  const [qrImagePayload, setQrImagePayload] = useState<{
+    base64: string;
+    mimeType: string;
+  } | null>(null);
   const [manualCarnetUrl, setManualCarnetUrl] = useState<string | null>(null);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [lastExtracted, setLastExtracted] = useState<{
@@ -113,7 +118,11 @@ export function QrEnrollmentPanel({
 
   const resolvedCarnetUrl =
     manualCarnetUrl ?? lastExtracted?.carnetImageUrl ?? currentCarnetImageUrl ?? '';
-  const resolvedStudentName = lastExtracted?.studentName || studentName || '';
+  const resolvedStudentName =
+    (lastExtracted?.studentName && !isPlaceholderStudentName(lastExtracted.studentName)
+      ? lastExtracted.studentName
+      : '') ||
+    (studentName && !isPlaceholderStudentName(studentName) ? studentName : '');
   const resolvedAccountNumber = lastExtracted?.studentAccountNumber || boundAccountNumber || '';
   const resolvedCareer = lastExtracted?.detectedCareer || careerName || '';
   const resolvedFaculty = lastExtracted?.detectedFaculty || facultyName || '';
@@ -163,10 +172,17 @@ export function QrEnrollmentPanel({
     }
   };
 
-  const inspectAndSyncUrl = async (targetValue: string) => {
+  const inspectAndSyncUrl = async (
+    targetValue: string,
+    overrideImagePayload?: { base64: string; mimeType: string } | null
+  ) => {
     const clean = targetValue.trim();
-    if (!clean) {
-      setErrorMessage('Pega una imagen QR, escanéalo con cámara o escribe el enlace del código QR de Registro UNAH.');
+    const activeImagePayload =
+      overrideImagePayload !== undefined ? overrideImagePayload : qrImagePayload;
+    if (!clean && !activeImagePayload?.base64) {
+      setErrorMessage(
+        'Pega una imagen QR, escanéalo con cámara o escribe el enlace del código QR de Registro UNAH.'
+      );
       return;
     }
 
@@ -187,6 +203,12 @@ export function QrEnrollmentPanel({
         },
         body: JSON.stringify({
           qrUrl: clean,
+          ...(activeImagePayload?.base64
+            ? {
+                qrImageBase64: activeImagePayload.base64,
+                qrImageMimeType: activeImagePayload.mimeType,
+              }
+            : {}),
           existingCourses: existingCourses.map((c) => ({ code: c.code, name: c.name })),
         }),
       });
@@ -305,14 +327,55 @@ export function QrEnrollmentPanel({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const { decodedText, previewDataUrl } = await decodeQrImageFile(blob);
-      setQrImagePreview(previewDataUrl || null);
-      if (!decodedText) {
+      let preparedPayload: { base64: string; mimeType: string } | null = null;
+      try {
+        const compressedSource = await compressImageSourceToDataUrl(
+          await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          }),
+          1280
+        );
+        const commaIdx = compressedSource.indexOf(',');
+        if (commaIdx > 0) {
+          const mimeMatch = compressedSource.slice(0, commaIdx).match(/^data:([^;]+);/);
+          preparedPayload = {
+            base64: compressedSource.slice(commaIdx + 1),
+            mimeType: mimeMatch?.[1] || 'image/jpeg',
+          };
+          setQrImagePayload(preparedPayload);
+        }
+      } catch {
+        setQrImagePayload(null);
+      }
+
+      let decodedText = '';
+      let previewDataUrl = '';
+      try {
+        const decodedRes = await decodeQrImageFile(blob);
+        decodedText = decodedRes.decodedText;
+        previewDataUrl = decodedRes.previewDataUrl;
+      } catch {
+        // Fallback to server image inspection even if QR pattern itself wasn't decodable
+      }
+      if (previewDataUrl) {
+        setQrImagePreview(previewDataUrl);
+      }
+
+      if (!decodedText && !preparedPayload?.base64) {
         throw new Error('No se detectó ningún código QR legible en la imagen.');
       }
-      setQrInput(decodedText);
-      setStatusMessage('Código QR leído desde la imagen. Verificando en Registro UNAH...');
-      await inspectAndSyncUrl(decodedText);
+      if (decodedText) {
+        setQrInput(decodedText);
+      }
+      setStatusMessage(
+        decodedText
+          ? 'Código QR leído desde la imagen. Extrayendo nombre y datos de Registro UNAH...'
+          : 'Analizando imagen del Carnet / Forma 03 para extraer nombre y datos...'
+      );
+      await inspectAndSyncUrl(decodedText, preparedPayload);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'No se pudo decodificar la imagen QR.'
@@ -568,7 +631,7 @@ export function QrEnrollmentPanel({
 
           <button
             type="button"
-            disabled={decoding || inspecting || !qrInput.trim()}
+            disabled={decoding || inspecting || (!qrInput.trim() && !qrImagePayload?.base64)}
             onClick={() => void inspectAndSyncUrl(qrInput)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors ml-auto"
           >

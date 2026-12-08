@@ -216,8 +216,7 @@ export function UnahLinkModal({
     (linkStatus?.accountNumber || profile?.studentAccountNumber || '').replace(/\D/g, '').length >= 8
   );
   const isLinked = Boolean((linkStatus?.linked ?? profile?.unahLinked) && hasSavedAccount);
-  const showCredentialsForm =
-    !isLinked || editingCredentials || (!profile?.registroLinked && !syncResult);
+  const showCredentialsForm = !isLinked || editingCredentials;
   const displayEmail = accountEmailLabel || profile?.institutionalEmail || '';
 
   const handleLinkSubmit = async (e: FormEvent) => {
@@ -677,14 +676,14 @@ export function UnahLinkModal({
                 <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 leading-relaxed flex gap-2.5">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    Completa tu vinculación directa con <strong>Registro UNAH</strong> y <strong>Campus Virtual</strong> ingresando tu número de cuenta (11 dígitos) y tu contraseña para extraer clases aprobadas, clases en curso y horas del Art. 140.
+                    Completa tu acceso directo con <strong>Registro UNAH</strong> y <strong>Artículo 140 VOAE</strong> usando tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro (DIPP) para extraer automáticamente tu nombre completo, fotografía de carnet, clases aprobadas y horas VOAE. Si tu clave de correo @unah.hn / Campus Virtual es distinta, márcala en la casilla inferior.
                   </span>
                 </div>
               ) : (
                 <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed flex gap-2.5">
                   <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                   <span>
-                    Conecta <strong>Registro UNAH</strong>, <strong>Campus Virtual</strong> y <strong>Artículo 140 VOAE</strong> usando únicamente tu número de cuenta (11 dígitos) y tu contraseña para mantener actualizadas tus clases aprobadas, en curso y horas realizadas.
+                    Conecta <strong>Registro UNAH</strong>, <strong>Campus Virtual</strong> y <strong>Artículo 140 VOAE</strong> usando tu número de cuenta (11 dígitos) y tu contraseña de Registro para extraer automáticamente tu nombre completo, clases aprobadas, en curso y horas realizadas.
                   </span>
                 </div>
               )}
@@ -854,7 +853,7 @@ export function UnahLinkModal({
                     className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
                   >
                     {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
-                    Vincular Portales y Sincronizar
+                    {isLinked ? 'Actualizar y Sincronizar' : 'Vincular Portales y Sincronizar'}
                   </button>
                 </div>
               </div>

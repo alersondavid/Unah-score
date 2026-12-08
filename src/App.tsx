@@ -122,7 +122,11 @@ function buildSyncSummaryText(payload: {
   qrSync?: { status: string; message: string };
 }): string {
   const parts: string[] = [];
-  if (payload.registroSync?.status === 'synced') parts.push('Registro OK');
+  if (payload.registroSync?.status === 'synced') {
+    parts.push('Registro OK');
+  } else if (payload.registroSync?.status === 'invalid_credentials') {
+    parts.push('Registro: clave incorrecta');
+  }
   if (payload.campusSync?.status === 'synced') parts.push('Campus OK');
   if (payload.voaeSync?.status === 'synced') parts.push('Art. 140 OK');
   if (payload.qrSync?.status === 'synced') parts.push('QR OK');
@@ -131,10 +135,7 @@ function buildSyncSummaryText(payload: {
 
 function isValidPortalStudentName(name?: string | null): boolean {
   const clean = (name || '').trim();
-  if (clean.length < 4 || clean.length > 120) return false;
-  if (/^\d+$/.test(clean) || clean.includes('@')) return false;
-  if (/^(?:estudiante\s+unah|sin\s+nombre|cuenta\s+\d+)$/i.test(clean)) return false;
-  return true;
+  return !isPlaceholderStudentName(clean);
 }
 
 function AuthenticatedWorkspace({
@@ -487,11 +488,18 @@ function AuthenticatedWorkspace({
         profile: {
           ...prev.profile,
           unahLinked: true,
-          registroLinked: Boolean(registroSynced || prev.profile.registroLinked),
+          registroLinked:
+            registroSynced
+              ? true
+              : payload.registroSync?.status === 'invalid_credentials'
+                ? false
+                : Boolean(prev.profile.registroLinked),
           campusLinked: Boolean(campusSynced || prev.profile.campusLinked),
           ...(shouldUpdateName && payload.studentName
             ? { displayName: payload.studentName.trim() }
-            : {}),
+            : isPlaceholderStudentName(prev.profile.displayName, session.email)
+              ? { displayName: 'Estudiante UNAH' }
+              : {}),
           studentAccountNumber:
             incomingAcct || prev.profile.studentAccountNumber || payload.accountNumber,
           institutionalEmail:
@@ -1652,7 +1660,7 @@ function AuthenticatedWorkspace({
       id: 'ayuda',
       label: 'Ayuda',
       icon: HelpCircle,
-      count: 4,
+      count: 7,
     },
   ];
 
@@ -2003,7 +2011,7 @@ function AuthenticatedWorkspace({
                   Conecta Registro UNAH y Campus Virtual
                 </p>
                 <p className="text-sky-800/90 dark:text-sky-300/80 text-[11px] mt-0.5">
-                  Vincula tu número de cuenta UNAH y contraseña para extraer automáticamente tus clases aprobadas, clases en curso y horas del Artículo 140 en el almacenamiento interno.
+                  Vincula tu número de cuenta UNAH y contraseña para extraer automáticamente tu nombre completo, clases aprobadas, clases en curso y horas del Artículo 140.
                 </p>
               </div>
               <button
@@ -2148,10 +2156,29 @@ function AuthenticatedWorkspace({
             />
           ) : (
             <AyudaView
+              unahLinked={Boolean(profile?.unahLinked)}
+              registroLinked={Boolean(profile?.registroLinked)}
+              hasStudentName={
+                Boolean(profile?.displayName) &&
+                !isPlaceholderStudentName(profile?.displayName, session.email)
+              }
+              hasCarnetPhoto={Boolean(profile?.carnetImageUrl)}
+              coursesCount={facultyCoverage.effectiveCourses.length}
+              approvedCount={stats.approvedCourses}
+              inProgressCount={inProgressCount}
+              plannedCount={plans.length}
+              art140Total={totalArt140Hours}
               onOpenUnahLink={() => setUnahLinkTab('credentials')}
+              onOpenUnahQrLink={() => setUnahLinkTab('qr')}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
+              onGoToOverview={() => setActiveTab('overview')}
+              onGoToGrades={() => setActiveTab('grades')}
               onGoToInProgress={() => setActiveTab('in_progress')}
+              onGoToPensum={() => setActiveTab('pensum')}
               onGoToTrayectoria={() => setActiveTab('trayectoria')}
+              onGoToPlan={() => setActiveTab('plan')}
+              onGoToArt140={() => setActiveTab('art140')}
+              onGoToDifficulty={() => setActiveTab('difficulty')}
             />
           )}
         </main>
