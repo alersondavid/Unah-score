@@ -58,12 +58,53 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff2}'],
+          runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'unah-pages-cache',
+                networkTimeoutSeconds: 6,
+                expiration: {
+                  maxEntries: 16,
+                  maxAgeSeconds: 7 * 24 * 60 * 60,
+                },
+              },
+            },
+            {
+              urlPattern: ({ url, request }) =>
+                url.origin === self.location.origin &&
+                (request.destination === 'script' ||
+                  request.destination === 'style' ||
+                  request.destination === 'image' ||
+                  request.destination === 'font'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'unah-assets-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 14 * 24 * 60 * 60,
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'unah-google-fonts-cache',
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 365 * 24 * 60 * 60,
+                },
+              },
+            },
+          ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

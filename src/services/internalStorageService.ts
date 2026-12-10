@@ -29,7 +29,36 @@ export interface InternalWorkspaceSnapshot {
 }
 
 export function normalizeUniversityAccountNumber(raw?: string): string {
-  return String(raw ?? '').replace(/\D/g, '').trim().slice(0, 32);
+  const digits = String(raw ?? '').replace(/\D/g, '').trim();
+  return /^\d{8,15}$/.test(digits) ? digits : '';
+}
+
+export function formatHonduranIdentityNumber(raw?: string | null): string {
+  const digits = String(raw ?? '').replace(/\D+/g, '').trim();
+  if (!/^(0[1-9]|1[0-8])\d{11}$/.test(digits)) {
+    return '';
+  }
+  const birthYear = Number(digits.slice(4, 8));
+  if (birthYear < 1935 || birthYear > 2020) {
+    return '';
+  }
+  return `${digits.slice(0, 4)}-${digits.slice(4, 8)}-${digits.slice(8, 13)}`;
+}
+
+const GENERIC_UNAH_SUPPORT_LOCAL_PARTS =
+  /^(?:consultas_?dipp|soportematricula(?:dipp)?|calificaciones(?:dipp)?|archivo(?:\.[^@]+)?|registro(?:dipp)?|dipp|soporte|info|contacto|webmaster|admin|noreply|no-reply|postmaster|atencion|mesa(?:de)?ayuda|voae|campusvirtual|admisiones)$/i;
+
+export function sanitizeInstitutionalEmail(raw?: string | null): string {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  if (!clean) return '';
+  if (!/^[a-z0-9._+-]+@(?:[a-z0-9-]+\.)*unah\.(?:edu\.)?hn$/.test(clean)) {
+    return '';
+  }
+  const localPart = clean.split('@')[0] || '';
+  if (!localPart || GENERIC_UNAH_SUPPORT_LOCAL_PARTS.test(localPart)) {
+    return '';
+  }
+  return clean;
 }
 
 export function sanitizeArt140Hours(raw: unknown): Art140Areas {
@@ -58,6 +87,10 @@ export function isPlaceholderStudentName(
   const clean = String(name ?? '').trim();
   if (clean.length < 5 || clean.length > 120) return true;
   if (/\d/.test(clean) || clean.includes('@') || /https?:\/\/|www\./i.test(clean)) return true;
+  if (clean.includes('_')) return true;
+  // Reject username/email-prefix handles like "jerson.munguia" or "j.perez"
+  if (!clean.includes(' ') && clean.includes('.')) return true;
+  if (/\b[a-z0-9_-]+\.[a-z0-9_-]+\b/i.test(clean)) return true;
   if (
     /^(?:estudiante\s+unah|sin\s+nombre|cuenta\s+\d+|alumno\s+unah|usuario\s+unah|usuario|estudiante|alumno|nombre(?:\s+completo)?|nombres?|apellidos?|unah)$/i.test(
       clean
@@ -69,11 +102,11 @@ export function isPlaceholderStudentName(
     return true;
   }
   const meaningfulWords = clean
-    .replace(/[,.;:]+/g, ' ')
+    .replace(/[,;:]+/g, ' ')
     .split(/\s+/)
     .filter(
       (w) =>
-        /^[A-Za-zÁÉÍÓÚÑáéíóúñ'-]{2,}$/.test(w) &&
+        /^[A-Za-zÁÉÍÓÚÑÜáéíóúñü'-]{2,}$/.test(w) &&
         !/^(?:de|la|el|y|o|en|al|del|los|las|un|una)$/i.test(w)
     );
   if (meaningfulWords.length < 2) {
@@ -100,18 +133,6 @@ export function resolveStudentDisplayName(
       return clean;
     }
   }
-  for (const cand of candidates) {
-    const clean = String(cand ?? '').trim();
-    if (
-      clean &&
-      clean.length >= 5 &&
-      !/\d/.test(clean) &&
-      !NON_STUDENT_NAME_TERMS.test(clean) &&
-      !/^(?:estudiante\s+unah|sin\s+nombre|usuario|estudiante|alumno|unah)$/i.test(clean)
-    ) {
-      return clean;
-    }
-  }
   return fallback;
 }
 
@@ -120,18 +141,21 @@ export function createDefaultProfile(
   fallbackEmail: string,
   fallbackName: string,
   fallbackAccount = '',
-  fallbackQr = ''
+  fallbackQr = '',
+  fallbackIdentityNumber = ''
 ): UserProfile {
+  const safeInstEmail = sanitizeInstitutionalEmail(fallbackEmail);
   return {
     uid,
-    displayName: resolveStudentDisplayName([fallbackName], fallbackEmail, 'Estudiante UNAH'),
+    displayName: resolveStudentDisplayName([fallbackName], safeInstEmail || fallbackEmail, 'Estudiante UNAH'),
     careerName: 'Carrera UNAH',
     facultyName: '',
     facultyImageUrl: '',
     careerLogoUrl: '',
     carnetImageUrl: '',
     studentAccountNumber: fallbackAccount,
-    institutionalEmail: fallbackEmail,
+    identityNumber: formatHonduranIdentityNumber(fallbackIdentityNumber),
+    institutionalEmail: safeInstEmail,
     unahLinked: false,
     registroLinked: false,
     campusLinked: false,
@@ -155,19 +179,30 @@ export function normalizeWorkspaceSnapshot(
   fallbackEmail: string,
   fallbackName: string,
   fallbackAccount = '',
-  fallbackQr = ''
+  fallbackQr = '',
+  fallbackIdentityNumber = ''
 ): InternalWorkspaceSnapshot {
-  const defaults = createDefaultProfile(uid, fallbackEmail, fallbackName, fallbackAccount, fallbackQr);
+  const defaults = createDefaultProfile(
+    uid,
+    fallbackEmail,
+    fallbackName,
+    fallbackAccount,
+    fallbackQr,
+    fallbackIdentityNumber
+  );
   const rawProfile = raw?.profile;
   const rawMode = rawProfile?.trayectoriaAvatarMode;
   const avatarMode: TrayectoriaAvatarMode =
     rawMode === 'custom' || rawMode === 'faculty' ? rawMode : 'carnet';
-  const effectiveEmail = String(rawProfile?.institutionalEmail || fallbackEmail || '')
-    .trim()
-    .toLowerCase();
+  const effectiveEmail =
+    sanitizeInstitutionalEmail(rawProfile?.institutionalEmail) ||
+    sanitizeInstitutionalEmail(fallbackEmail);
+  const resolvedIdentity =
+    formatHonduranIdentityNumber(rawProfile?.identityNumber) ||
+    formatHonduranIdentityNumber(fallbackIdentityNumber);
   const resolvedDisplayName = resolveStudentDisplayName(
     [rawProfile?.displayName, fallbackName],
-    effectiveEmail,
+    effectiveEmail || fallbackEmail,
     'Estudiante UNAH'
   );
 
@@ -178,9 +213,10 @@ export function normalizeWorkspaceSnapshot(
         uid,
         displayName: resolvedDisplayName,
         careerName: String(rawProfile.careerName || 'Carrera UNAH').trim(),
-        studentAccountNumber: String(
-          rawProfile.studentAccountNumber || fallbackAccount || ''
-        ).replace(/\D/g, ''),
+        studentAccountNumber:
+          normalizeUniversityAccountNumber(rawProfile.studentAccountNumber) ||
+          normalizeUniversityAccountNumber(fallbackAccount),
+        identityNumber: resolvedIdentity,
         institutionalEmail: effectiveEmail,
         trayectoriaAvatarMode: avatarMode,
         art140Hours: sanitizeArt140Hours(rawProfile.art140Hours),
@@ -257,7 +293,8 @@ export function loadLocalWorkspaceSnapshot(
   fallbackEmail: string,
   fallbackName: string,
   fallbackAccount = '',
-  fallbackQr = ''
+  fallbackQr = '',
+  fallbackIdentityNumber = ''
 ): InternalWorkspaceSnapshot {
   const keys = [getInternalStorageKey(uid), `unah-inst-workspace-${uid}`];
   for (const key of keys) {
@@ -272,7 +309,8 @@ export function loadLocalWorkspaceSnapshot(
             fallbackEmail,
             fallbackName,
             fallbackAccount,
-            fallbackQr
+            fallbackQr,
+            fallbackIdentityNumber
           );
         }
       }
@@ -286,7 +324,8 @@ export function loadLocalWorkspaceSnapshot(
     fallbackEmail,
     fallbackName,
     fallbackAccount,
-    fallbackQr
+    fallbackQr,
+    fallbackIdentityNumber
   );
 }
 

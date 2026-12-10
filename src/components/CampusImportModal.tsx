@@ -299,6 +299,7 @@ export function CampusImportModal({
       if (onSyncCompleted) {
         await onSyncCompleted({
           accountNumber: data.accountNumber || cleanAcct,
+          identityNumber: data.identityNumber,
           institutionalEmail: data.institutionalEmail,
           studentName: data.studentName,
           approvedCourses,
@@ -958,13 +959,29 @@ export function CampusImportModal({
                       {portalOutcome && (
                         <div className="space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px]">
                           {portalOutcome.registroSync && (
-                            <p className="text-slate-700 dark:text-slate-200">
+                            <p
+                              className={
+                                portalOutcome.registroSync.status === 'synced'
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : portalOutcome.registroSync.status === 'invalid_credentials'
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : 'text-amber-700 dark:text-amber-300'
+                              }
+                            >
                               <strong className="text-slate-900 dark:text-white">Registro UNAH:</strong>{' '}
                               {portalOutcome.registroSync.message}
                             </p>
                           )}
                           {portalOutcome.campusSync && (
-                            <p className="text-slate-700 dark:text-slate-200">
+                            <p
+                              className={
+                                portalOutcome.campusSync.status === 'synced'
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : portalOutcome.campusSync.status === 'invalid_credentials'
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : 'text-amber-700 dark:text-amber-300'
+                              }
+                            >
                               <strong className="text-slate-900 dark:text-white">Campus Virtual:</strong>{' '}
                               {portalOutcome.campusSync.message}
                             </p>

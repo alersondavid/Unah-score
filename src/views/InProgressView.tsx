@@ -317,6 +317,8 @@ export function InProgressView({
         boundAccountNumber={profile?.studentAccountNumber}
         currentCarnetImageUrl={profile?.carnetImageUrl}
         studentName={profile?.displayName}
+        identityNumber={profile?.identityNumber}
+        institutionalEmail={profile?.institutionalEmail}
         careerName={profile?.careerName}
         facultyName={profile?.facultyName}
         existingCourses={courses}

@@ -58,12 +58,130 @@
           <div class="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden shadow-inner">
             <div class="h-full w-1/2 rounded-full bg-gradient-to-r from-[#0F2744] via-amber-400 to-[#0F2744] pre-unah-bar"></div>
           </div>
-          <p class="mt-3 text-center text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
+          <p id="unah-boot-status" class="mt-3 text-center text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
             Cargando UNAH Score...
           </p>
+          <div id="unah-boot-recovery" class="hidden mt-4 text-center space-y-2">
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+              Si la aplicación tardó en responder tras inactividad, limpia la caché y vuelve a abrir.
+            </p>
+            <button
+              id="unah-boot-retry-btn"
+              type="button"
+              class="inline-flex items-center justify-center rounded-xl bg-[#0F2744] hover:bg-slate-800 text-white text-xs font-bold px-4 py-2 shadow-sm cursor-pointer"
+            >
+              Recargar UNAH Score
+            </button>
+          </div>
         </div>
       </div>
     </div>
+    <script>
+      (function () {
+        var RECOVERY_FLAG = 'unah_sw_boot_recovery_v1';
+        function clearCachesAndReload(forceReload) {
+          var tasks = [];
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(
+                    regs.map(function (reg) {
+                      return reg.unregister().catch(function () { return false; });
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          try {
+            if ('caches' in window && caches.keys) {
+              tasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(
+                    keys.map(function (k) {
+                      return caches.delete(k).catch(function () { return false; });
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          Promise.all(tasks).finally(function () {
+            if (forceReload) {
+              try {
+                var url = new URL(window.location.href);
+                url.searchParams.set('_r', String(Date.now()));
+                window.location.replace(url.toString());
+                return;
+              } catch (e) {}
+              window.location.reload();
+            }
+          });
+        }
+
+        function showRecoveryPrompt(reason) {
+          var statusEl = document.getElementById('unah-boot-status');
+          var boxEl = document.getElementById('unah-boot-recovery');
+          var btnEl = document.getElementById('unah-boot-retry-btn');
+          if (statusEl && reason) {
+            statusEl.textContent = reason;
+          }
+          if (boxEl) {
+            boxEl.classList.remove('hidden');
+          }
+          if (btnEl && !btnEl.dataset.bound) {
+            btnEl.dataset.bound = '1';
+            btnEl.addEventListener('click', function () {
+              btnEl.disabled = true;
+              btnEl.textContent = 'Actualizando aplicación...';
+              clearCachesAndReload(true);
+            });
+          }
+        }
+
+        function attemptAutoRecovery(reason) {
+          if (window.__UNAH_APP_MOUNTED) return;
+          try {
+            if (!sessionStorage.getItem(RECOVERY_FLAG)) {
+              sessionStorage.setItem(RECOVERY_FLAG, '1');
+              clearCachesAndReload(true);
+              return;
+            }
+          } catch (e) {}
+          showRecoveryPrompt(reason || 'No se pudo iniciar automáticamente.');
+        }
+
+        window.addEventListener('vite:preloadError', function (event) {
+          if (event && typeof event.preventDefault === 'function') {
+            event.preventDefault();
+          }
+          attemptAutoRecovery('Actualizando versión de UNAH Score...');
+        });
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (window.__UNAH_APP_MOUNTED) return;
+            var target = event && event.target;
+            if (target && target.tagName === 'SCRIPT') {
+              attemptAutoRecovery('Actualizando recursos de UNAH Score...');
+            }
+          },
+          true
+        );
+
+        window.setTimeout(function () {
+          if (!window.__UNAH_APP_MOUNTED) {
+            attemptAutoRecovery('La aplicación está despertando del modo reposo.');
+          } else {
+            try {
+              sessionStorage.removeItem(RECOVERY_FLAG);
+            } catch (e) {}
+          }
+        }, 9000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

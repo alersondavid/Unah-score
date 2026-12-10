@@ -35,6 +35,7 @@ export interface UserProfile {
   careerLogoUrl?: string;
   carnetImageUrl?: string;
   studentAccountNumber?: string;
+  identityNumber?: string;
   institutionalEmail?: string;
   unahLinked?: boolean;
   registroLinked?: boolean;

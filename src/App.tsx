@@ -63,6 +63,7 @@ import {
   computeFacultyCoursesCoverage,
   createDefaultProfile,
   fetchServerInternalWorkspace,
+  formatHonduranIdentityNumber,
   isPlaceholderStudentName,
   loadLocalWorkspaceSnapshot,
   mergeFacultyPlanIntoCourses,
@@ -70,6 +71,7 @@ import {
   normalizeUniversityAccountNumber,
   normalizeWorkspaceSnapshot,
   resolveStudentDisplayName,
+  sanitizeInstitutionalEmail,
   saveLocalWorkspaceSnapshot,
   saveServerInternalWorkspace,
   type ImportGradesSummary,
@@ -111,6 +113,7 @@ interface InternalSession {
   uid: string;
   email: string;
   accountNumber?: string;
+  identityNumber?: string;
   displayName: string;
   authToken?: string;
 }
@@ -126,16 +129,22 @@ function buildSyncSummaryText(payload: {
     parts.push('Registro OK');
   } else if (payload.registroSync?.status === 'invalid_credentials') {
     parts.push('Registro: clave incorrecta');
+  } else if (payload.registroSync?.status === 'portal_challenge') {
+    parts.push('Registro: verificación requerida');
   }
   if (payload.campusSync?.status === 'synced') parts.push('Campus OK');
-  if (payload.voaeSync?.status === 'synced') parts.push('Art. 140 OK');
+  if (payload.voaeSync?.status === 'synced') {
+    parts.push('Art. 140 OK');
+  } else if (payload.voaeSync?.status === 'invalid_credentials') {
+    parts.push('Art. 140: clave incorrecta');
+  }
   if (payload.qrSync?.status === 'synced') parts.push('QR OK');
-  return parts.join(' · ') || 'Sincronización completada';
+  return parts.join(' · ') || 'Pendiente de verificar en Registro UNAH';
 }
 
-function isValidPortalStudentName(name?: string | null): boolean {
+function isValidPortalStudentName(name?: string | null, email?: string | null): boolean {
   const clean = (name || '').trim();
-  return !isPlaceholderStudentName(clean);
+  return !isPlaceholderStudentName(clean, email);
 }
 
 function AuthenticatedWorkspace({
@@ -208,7 +217,9 @@ function AuthenticatedWorkspace({
             uid,
             session.email,
             session.displayName,
-            session.accountNumber || ''
+            session.accountNumber || '',
+            '',
+            session.identityNumber || ''
           ),
         courses: coursesRef.current,
         plans: plansRef.current,
@@ -263,7 +274,9 @@ function AuthenticatedWorkspace({
       uid,
       session.email,
       session.displayName,
-      session.accountNumber || ''
+      session.accountNumber || '',
+      '',
+      session.identityNumber || ''
     );
     const localSnap: InternalWorkspaceSnapshot = {
       ...localRaw,
@@ -294,7 +307,9 @@ function AuthenticatedWorkspace({
             serverRaw,
             session.email,
             session.displayName,
-            session.accountNumber || ''
+            session.accountNumber || '',
+            '',
+            session.identityNumber || ''
           );
           const serverSnap: InternalWorkspaceSnapshot = {
             ...normalizedServer,
@@ -336,10 +351,7 @@ function AuthenticatedWorkspace({
             setPlans(healedServerSnap.plans);
             setVoaeActivities(healedServerSnap.voaeActivities);
             saveLocalWorkspaceSnapshot(uid, healedServerSnap);
-          } else if (
-            !isPlaceholderStudentName(bestDisplayName, session.email) &&
-            bestDisplayName !== localSnap.profile.displayName
-          ) {
+          } else if (bestDisplayName !== localSnap.profile.displayName) {
             const healedLocalSnap: InternalWorkspaceSnapshot = {
               ...localSnap,
               profile: { ...localSnap.profile, displayName: bestDisplayName },
@@ -349,7 +361,10 @@ function AuthenticatedWorkspace({
             saveLocalWorkspaceSnapshot(uid, healedLocalSnap);
           }
 
-          if (!isPlaceholderStudentName(bestDisplayName, session.email)) {
+          if (
+            !isPlaceholderStudentName(bestDisplayName, session.email) ||
+            isPlaceholderStudentName(session.displayName, session.email)
+          ) {
             onSyncSessionDisplayName(bestDisplayName);
           }
         }
@@ -369,7 +384,15 @@ function AuthenticatedWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [uid, session.email, session.displayName, session.accountNumber, getAuthHeaders, onSyncSessionDisplayName]);
+  }, [
+    uid,
+    session.email,
+    session.displayName,
+    session.accountNumber,
+    session.identityNumber,
+    getAuthHeaders,
+    onSyncSessionDisplayName,
+  ]);
 
   // Auto-heal placeholder displayName whenever session.displayName resolves to a real portal name
   useEffect(() => {
@@ -424,10 +447,20 @@ function AuthenticatedWorkspace({
         ? await compressImageSourceToDataUrl(payload.carnetImageUrl, 380)
         : '';
 
-      const incomingPortalName = (payload.studentName || '').trim();
-      const shouldUpdateName = isValidPortalStudentName(incomingPortalName);
-      if (shouldUpdateName) {
-        onSyncSessionDisplayName(incomingPortalName);
+      const incomingDni = formatHonduranIdentityNumber(payload.identityNumber);
+      const incomingInstEmail = sanitizeInstitutionalEmail(payload.institutionalEmail);
+      const emailContextForName =
+        incomingInstEmail ||
+        sanitizeInstitutionalEmail(currentProfile?.institutionalEmail) ||
+        session.email;
+
+      const resolvedBestDisplayName = resolveStudentDisplayName(
+        [payload.studentName, currentProfile?.displayName, session.displayName],
+        emailContextForName,
+        'Estudiante UNAH'
+      );
+      if (isValidPortalStudentName(resolvedBestDisplayName, emailContextForName)) {
+        onSyncSessionDisplayName(resolvedBestDisplayName);
       }
 
       const registroSynced =
@@ -481,29 +514,48 @@ function AuthenticatedWorkspace({
             }))
           : voaeActivitiesRef.current;
 
-      commitWorkspace((prev) => ({
-        ...prev,
-        courses: mergedCourses,
-        voaeActivities: nextVoaeList,
-        profile: {
-          ...prev.profile,
-          unahLinked: true,
-          registroLinked:
-            registroSynced
-              ? true
-              : payload.registroSync?.status === 'invalid_credentials'
-                ? false
-                : Boolean(prev.profile.registroLinked),
-          campusLinked: Boolean(campusSynced || prev.profile.campusLinked),
-          ...(shouldUpdateName && payload.studentName
-            ? { displayName: payload.studentName.trim() }
-            : isPlaceholderStudentName(prev.profile.displayName, session.email)
-              ? { displayName: 'Estudiante UNAH' }
-              : {}),
+      commitWorkspace((prev) => {
+        const nextBestName = resolveStudentDisplayName(
+          [payload.studentName, prev.profile.displayName, session.displayName],
+          incomingInstEmail || sanitizeInstitutionalEmail(prev.profile.institutionalEmail) || session.email,
+          'Estudiante UNAH'
+        );
+        const nextRegistroLinked = registroSynced
+          ? true
+          : payload.registroSync?.status === 'invalid_credentials'
+            ? false
+            : Boolean(prev.profile.registroLinked);
+        const nextCampusLinked = Boolean(campusSynced || prev.profile.campusLinked);
+        const nextVoaeLinked = Boolean(voaeSyncedNow || prev.profile.voaeLinked);
+        const anyPortalVerified = Boolean(
+          nextRegistroLinked ||
+            nextCampusLinked ||
+            nextVoaeLinked ||
+            payload.qrSync?.status === 'synced' ||
+            payload.qrProfileUrl ||
+            prev.profile.qrProfileUrl
+        );
+        return {
+          ...prev,
+          courses: mergedCourses,
+          voaeActivities: nextVoaeList,
+          profile: {
+            ...prev.profile,
+            unahLinked: anyPortalVerified,
+            registroLinked: nextRegistroLinked,
+            campusLinked: nextCampusLinked,
+            displayName: nextBestName,
           studentAccountNumber:
-            incomingAcct || prev.profile.studentAccountNumber || payload.accountNumber,
+            incomingAcct || normalizeUniversityAccountNumber(prev.profile.studentAccountNumber),
+          identityNumber:
+            incomingDni ||
+            formatHonduranIdentityNumber(prev.profile.identityNumber) ||
+            formatHonduranIdentityNumber(session.identityNumber) ||
+            '',
           institutionalEmail:
-            payload.institutionalEmail || prev.profile.institutionalEmail || session.email,
+            incomingInstEmail ||
+            sanitizeInstitutionalEmail(prev.profile.institutionalEmail) ||
+            sanitizeInstitutionalEmail(session.email),
           ...(compressedCarnet
             ? {
                 carnetImageUrl: compressedCarnet,
@@ -533,11 +585,14 @@ function AuthenticatedWorkspace({
               }
             : {}),
           lastSyncSummary: syncSummary,
-        },
-      }));
-      lastSyncTimestampRef.current = Date.now();
+          },
+        };
+      });
+      lastSyncTimestampRef.current = isValidPortalStudentName(resolvedBestDisplayName, emailContextForName)
+        ? Date.now()
+        : 0;
     },
-    [session.email, uid, commitWorkspace, onSyncSessionDisplayName]
+    [session.email, session.displayName, session.identityNumber, uid, commitWorkspace, onSyncSessionDisplayName]
   );
 
   // Apply initial UNAH portal extraction right after institutional login
@@ -549,6 +604,7 @@ function AuthenticatedWorkspace({
       try {
         await handleSaveUnahSync({
           accountNumber: pendingExtraction.accountNumber || '',
+          identityNumber: pendingExtraction.identityNumber,
           institutionalEmail: pendingExtraction.institutionalEmail,
           studentName: pendingExtraction.studentName,
           approvedCourses: pendingExtraction.approvedCourses || [],
@@ -612,6 +668,7 @@ function AuthenticatedWorkspace({
         if (data.ok) {
           await handleSaveUnahSync({
             accountNumber: data.accountNumber || currentProfile.studentAccountNumber || '',
+            identityNumber: data.identityNumber,
             institutionalEmail: data.institutionalEmail,
             studentName: data.studentName,
             approvedCourses: data.approvedCourses || [],
@@ -643,7 +700,11 @@ function AuthenticatedWorkspace({
     if (autoSyncAttemptedUidRef.current !== uid) {
       autoSyncAttemptedUidRef.current = uid;
       if (pendingExtraction) {
-        lastSyncTimestampRef.current = Date.now();
+        const hasPendingPortalName = isValidPortalStudentName(
+          pendingExtraction.studentName,
+          pendingExtraction.institutionalEmail || session.email
+        );
+        lastSyncTimestampRef.current = hasPendingPortalName ? Date.now() : 0;
       } else {
         const needsAutoPortalName =
           Boolean(
@@ -1085,6 +1146,9 @@ function AuthenticatedWorkspace({
       onSyncSessionDisplayName(incomingQrName);
     }
 
+    const incomingDni = formatHonduranIdentityNumber(info.identityNumber);
+    const incomingInstEmail = sanitizeInstitutionalEmail(info.institutionalEmail);
+
     const qrFacultyPlan = resolveBuiltInFacultyPlan(
       nextCareer === 'Carrera UNAH' ? '' : nextCareer,
       nextFaculty,
@@ -1094,6 +1158,8 @@ function AuthenticatedWorkspace({
     const hasUpdates =
       Boolean(compressedCarnet) ||
       Boolean(incomingAcct) ||
+      Boolean(incomingDni) ||
+      Boolean(incomingInstEmail) ||
       Boolean(info.detectedCareer?.trim()) ||
       Boolean(info.detectedFaculty?.trim()) ||
       Boolean(info.qrUrl?.trim()) ||
@@ -1115,6 +1181,8 @@ function AuthenticatedWorkspace({
           ? { displayName: info.studentName.trim() }
           : {}),
         ...(incomingAcct ? { studentAccountNumber: incomingAcct } : {}),
+        ...(incomingDni ? { identityNumber: incomingDni } : {}),
+        ...(incomingInstEmail ? { institutionalEmail: incomingInstEmail } : {}),
         ...(compressedCarnet
           ? {
               carnetImageUrl: compressedCarnet,
@@ -1365,6 +1433,93 @@ function AuthenticatedWorkspace({
     commitWorkspace((prev) => ({ ...prev, plans: [] }));
   };
 
+  const extractDataFromCarnetImage = useCallback(
+    async (
+      carnetDataUrl: string
+    ): Promise<{
+      studentName?: string;
+      identityNumber?: string;
+      institutionalEmail?: string;
+    }> => {
+      if (!carnetDataUrl || !carnetDataUrl.startsWith('data:image/')) {
+        return {};
+      }
+      try {
+        const headers = await getAuthHeaders();
+        const resp = await fetch('/api/unah/carnet-extract', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+          },
+          body: JSON.stringify({ imageBase64: carnetDataUrl }),
+        });
+        if (!resp.ok) return {};
+        const data = (await resp.json()) as {
+          found?: boolean;
+          studentName?: string;
+          identityNumber?: string;
+          institutionalEmail?: string;
+          studentAccountNumber?: string;
+          detectedCareer?: string;
+          detectedFaculty?: string;
+        };
+        if (!data.found) return {};
+
+        const cleanName = (data.studentName || '').trim();
+        const validName = isValidPortalStudentName(cleanName) ? cleanName : '';
+        if (validName) {
+          onSyncSessionDisplayName(validName);
+        }
+        const cleanDni = formatHonduranIdentityNumber(data.identityNumber);
+        const cleanEmail = sanitizeInstitutionalEmail(data.institutionalEmail);
+        const boundAcct = normalizeUniversityAccountNumber(
+          profileRef.current?.studentAccountNumber
+        );
+        const incomingAcct = normalizeUniversityAccountNumber(data.studentAccountNumber);
+        const safeAcct =
+          incomingAcct && (!boundAcct || incomingAcct === boundAcct) ? incomingAcct : '';
+
+        if (
+          validName ||
+          cleanDni ||
+          cleanEmail ||
+          safeAcct ||
+          data.detectedCareer ||
+          data.detectedFaculty
+        ) {
+          commitWorkspace((prev) => ({
+            ...prev,
+            profile: {
+              ...prev.profile,
+              ...(validName ? { displayName: validName } : {}),
+              ...(cleanDni ? { identityNumber: cleanDni } : {}),
+              ...(cleanEmail ? { institutionalEmail: cleanEmail } : {}),
+              ...(safeAcct ? { studentAccountNumber: safeAcct } : {}),
+              ...(data.detectedCareer &&
+              (!prev.profile.careerName || prev.profile.careerName === 'Carrera UNAH')
+                ? { careerName: data.detectedCareer }
+                : {}),
+              ...(data.detectedFaculty && !prev.profile.facultyName
+                ? { facultyName: data.detectedFaculty }
+                : {}),
+            },
+          }));
+        }
+
+        return {
+          studentName: validName || undefined,
+          identityNumber: cleanDni || undefined,
+          institutionalEmail: cleanEmail || undefined,
+        };
+      } catch {
+        return {};
+      }
+    },
+    [commitWorkspace, getAuthHeaders, onSyncSessionDisplayName]
+  );
+
   const handleSaveFacultyProfile = async (input: {
     careerName: string;
     facultyName: string;
@@ -1374,6 +1529,7 @@ function AuthenticatedWorkspace({
     selectedPlanId?: string;
     autoLinkPlan?: boolean;
   }) => {
+    const previousCarnetUrl = profileRef.current?.carnetImageUrl || '';
     commitWorkspace((prev) => {
       const targetPlan =
         (input.selectedPlanId && SAMPLE_PENSUMS.find((p) => p.id === input.selectedPlanId)) ||
@@ -1410,6 +1566,14 @@ function AuthenticatedWorkspace({
         },
       };
     });
+
+    if (
+      input.carnetImageUrl &&
+      input.carnetImageUrl.startsWith('data:image/') &&
+      input.carnetImageUrl !== previousCarnetUrl
+    ) {
+      void extractDataFromCarnetImage(input.carnetImageUrl);
+    }
   };
 
   const handleSaveTrayectoriaAvatar = async (input: {
@@ -1435,6 +1599,7 @@ function AuthenticatedWorkspace({
       trayectoriaAvatarMode: profile?.trayectoriaAvatarMode || 'carnet',
       carnetImageUrl: carnetDataUrl,
     });
+    return extractDataFromCarnetImage(carnetDataUrl);
   };
 
   const handleSaveArt140 = async (
@@ -1744,19 +1909,25 @@ function AuthenticatedWorkspace({
             type="button"
             onClick={() => setUnahLinkTab('credentials')}
             className={`group w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-              profile?.unahLinked
+              profile?.registroLinked
                 ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
-                : 'bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800/60 text-sky-800 dark:text-sky-300'
+                : profile?.unahLinked
+                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300'
+                  : 'bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800/60 text-sky-800 dark:text-sky-300'
             }`}
           >
             <span className="inline-flex items-center gap-1.5 truncate">
-              {profile?.unahLinked ? (
+              {profile?.registroLinked ? (
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0 transition-transform duration-200 group-hover:scale-110" />
               ) : (
                 <Link2 className="w-3.5 h-3.5 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-12" />
               )}
               <span className="truncate">
-                {profile?.unahLinked ? 'UNAH Vinculada' : 'Vincular Cuenta UNAH'}
+                {profile?.registroLinked
+                  ? 'UNAH Vinculada'
+                  : profile?.unahLinked
+                    ? 'Verificar Registro UNAH'
+                    : 'Vincular Cuenta UNAH'}
               </span>
             </span>
             <RefreshCw className="w-3 h-3 shrink-0 transition-transform duration-300 group-hover:rotate-180" />
@@ -1797,6 +1968,19 @@ function AuthenticatedWorkspace({
                   Cuenta: {session.email}
                 </p>
               ) : null}
+              {formatHonduranIdentityNumber(profile?.identityNumber) && (
+                <p className="text-[10px] font-mono text-slate-600 dark:text-slate-400 truncate">
+                  DNI: {formatHonduranIdentityNumber(profile?.identityNumber)}
+                </p>
+              )}
+              {sanitizeInstitutionalEmail(profile?.institutionalEmail) && (
+                <p
+                  className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate"
+                  title={sanitizeInstitutionalEmail(profile?.institutionalEmail)}
+                >
+                  {sanitizeInstitutionalEmail(profile?.institutionalEmail)}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1881,7 +2065,17 @@ function AuthenticatedWorkspace({
                     <strong className="font-mono text-slate-700 dark:text-slate-300">
                       {profile?.studentAccountNumber || session.email || 'UNAH'}
                     </strong>
+                    {formatHonduranIdentityNumber(profile?.identityNumber) && (
+                      <span className="ml-1.5 font-mono">
+                        · DNI {formatHonduranIdentityNumber(profile?.identityNumber)}
+                      </span>
+                    )}
                   </p>
+                  {sanitizeInstitutionalEmail(profile?.institutionalEmail) && (
+                    <p className="truncate font-mono text-sky-700 dark:text-sky-400">
+                      {sanitizeInstitutionalEmail(profile?.institutionalEmail)}
+                    </p>
+                  )}
                 </div>
               )}
               <button
@@ -2004,26 +2198,69 @@ function AuthenticatedWorkspace({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto">
-          {profileReady && !profile?.unahLinked && (
-            <div className="mb-5 rounded-xl border border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="min-w-0">
-                <p className="font-semibold text-sky-900 dark:text-sky-200">
-                  Conecta Registro UNAH y Campus Virtual
-                </p>
-                <p className="text-sky-800/90 dark:text-sky-300/80 text-[11px] mt-0.5">
-                  Vincula tu número de cuenta UNAH y contraseña para extraer automáticamente tu nombre completo, clases aprobadas, clases en curso y horas del Artículo 140.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setUnahLinkTab('credentials')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors shrink-0"
+          {profileReady &&
+            (!profile?.unahLinked ||
+              !profile?.registroLinked ||
+              isPlaceholderStudentName(profile?.displayName, session.email)) && (
+              <div
+                className={`mb-5 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                  profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                    ? 'border-amber-200 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30'
+                    : 'border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30'
+                }`}
               >
-                <Link2 className="w-3.5 h-3.5" />
-                Vincular Portales UNAH
-              </button>
-            </div>
-          )}
+                <div className="min-w-0">
+                  <p
+                    className={`font-semibold ${
+                      profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                        ? 'text-amber-900 dark:text-amber-200'
+                        : 'text-sky-900 dark:text-sky-200'
+                    }`}
+                  >
+                    {profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                      ? 'Registro UNAH requiere actualizar tu contraseña oficial'
+                      : !profile?.studentAccountNumber
+                        ? 'Ingresa tu número de cuenta (11 dígitos) y clave de Registro UNAH'
+                        : 'Conecta Registro UNAH para obtener tu nombre completo e historial'}
+                  </p>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                        ? 'text-amber-800/90 dark:text-amber-300/85'
+                        : 'text-sky-800/90 dark:text-sky-300/80'
+                    }`}
+                  >
+                    {profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                      ? 'Registro UNAH indicó contraseña incorrecta para extraer tu nombre completo e historial. Ingresa tu clave vigente de serviciosestudiantiles.unah.edu.hn o vincula tu Código QR.'
+                      : 'Vincula tu número de cuenta UNAH de 11 dígitos y contraseña oficial de Registro para extraer automáticamente tu nombre completo, carnet, clases aprobadas y horas del Artículo 140.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setUnahLinkTab('qr')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    Código QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUnahLinkTab('credentials')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white rounded-lg transition-colors ${
+                      profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                        ? 'bg-amber-600 hover:bg-amber-500'
+                        : 'bg-sky-600 hover:bg-sky-500'
+                    }`}
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    {profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
+                      ? 'Actualizar clave de Registro'
+                      : 'Vincular Portales UNAH'}
+                  </button>
+                </div>
+              </div>
+            )}
 
           {initError && (
             <div className="mb-4 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-4 py-3">
@@ -2313,20 +2550,24 @@ function UnahScoreApp() {
           instId?: string;
           authToken?: string;
           email?: string;
+          institutionalEmail?: string;
+          identityNumber?: string;
           displayName?: string;
           accountNumber?: string;
         }) => {
           if (data.authenticated && data.instId) {
+            const instEmail = data.institutionalEmail || data.email || '';
             setSession({
               uid: data.instId,
-              email: data.email || '',
+              email: instEmail,
               accountNumber: data.accountNumber || '',
+              identityNumber: data.identityNumber || '',
               authToken: data.authToken || '',
-              displayName:
-                data.displayName ||
-                (data.email ? data.email.split('@')[0] : '') ||
-                (data.accountNumber ? `Cuenta ${data.accountNumber}` : '') ||
-                'Estudiante UNAH',
+              displayName: resolveStudentDisplayName(
+                [data.displayName],
+                instEmail,
+                'Estudiante UNAH'
+              ),
             });
           }
         }
@@ -2345,15 +2586,17 @@ function UnahScoreApp() {
 
   const handleInstitutionalLoginSuccess = (result: InstitutionalLoginResult) => {
     setPendingExtraction(result.extraction);
+    const resolvedEmail = result.extraction.institutionalEmail || result.email || '';
     setSession({
       uid: result.instId,
-      email: result.email,
+      email: resolvedEmail,
       accountNumber: result.accountNumber,
-      displayName:
-        result.extraction.studentName ||
-        (result.email ? result.email.split('@')[0] : '') ||
-        (result.accountNumber ? `Cuenta ${result.accountNumber}` : '') ||
-        'Estudiante UNAH',
+      identityNumber: result.identityNumber || result.extraction.identityNumber || '',
+      displayName: resolveStudentDisplayName(
+        [result.extraction.studentName],
+        resolvedEmail,
+        'Estudiante UNAH'
+      ),
       authToken: result.institutionalToken,
     });
   };

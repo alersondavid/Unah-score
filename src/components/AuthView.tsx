@@ -33,6 +33,7 @@ export interface UnifiedUnahExtractionPayload {
   ok: boolean;
   syncedAt: string;
   accountNumber: string;
+  identityNumber?: string;
   institutionalEmail?: string;
   studentName?: string;
   detectedCareer?: string;
@@ -61,6 +62,7 @@ export interface InstitutionalLoginResult {
   institutionalToken: string;
   email: string;
   accountNumber: string;
+  identityNumber?: string;
   extraction: UnifiedUnahExtractionPayload;
 }
 
@@ -207,6 +209,7 @@ export function AuthView({
         institutionalToken: data.institutionalToken,
         email: data.institutionalEmail || (cleanLogin.includes('@') ? cleanLogin : ''),
         accountNumber: data.accountNumber || effectiveAcct,
+        identityNumber: data.identityNumber || '',
         extraction: data,
       });
     } catch (err) {
@@ -299,6 +302,9 @@ export function AuthView({
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Usa tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro UNAH. También puedes adjuntar el QR de tu carnet o Forma 03.
+            </p>
           </div>
 
           {/* Optional QR image upload */}

@@ -26,6 +26,8 @@ import { decodeQrImageFile } from '../utils/qrImageDecoder';
 export interface QrProfileExtractedInfo {
   qrUrl?: string;
   studentName?: string;
+  identityNumber?: string;
+  institutionalEmail?: string;
   studentAccountNumber?: string;
   detectedCareer?: string;
   detectedFaculty?: string;
@@ -37,6 +39,8 @@ interface QrEnrollmentPanelProps {
   boundAccountNumber?: string;
   currentCarnetImageUrl?: string;
   studentName?: string;
+  identityNumber?: string;
+  institutionalEmail?: string;
   careerName?: string;
   facultyName?: string;
   existingCourses: CourseRecord[];
@@ -67,6 +71,8 @@ export function QrEnrollmentPanel({
   boundAccountNumber = '',
   currentCarnetImageUrl = '',
   studentName = '',
+  identityNumber = '',
+  institutionalEmail = '',
   careerName = '',
   facultyName = '',
   existingCourses,
@@ -98,6 +104,8 @@ export function QrEnrollmentPanel({
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [lastExtracted, setLastExtracted] = useState<{
     studentName?: string;
+    identityNumber?: string;
+    institutionalEmail?: string;
     studentAccountNumber?: string;
     detectedCareer?: string;
     detectedFaculty?: string;
@@ -123,6 +131,8 @@ export function QrEnrollmentPanel({
       ? lastExtracted.studentName
       : '') ||
     (studentName && !isPlaceholderStudentName(studentName) ? studentName : '');
+  const resolvedIdentityNumber = lastExtracted?.identityNumber || identityNumber || '';
+  const resolvedInstitutionalEmail = lastExtracted?.institutionalEmail || institutionalEmail || '';
   const resolvedAccountNumber = lastExtracted?.studentAccountNumber || boundAccountNumber || '';
   const resolvedCareer = lastExtracted?.detectedCareer || careerName || '';
   const resolvedFaculty = lastExtracted?.detectedFaculty || facultyName || '';
@@ -139,10 +149,90 @@ export function QrEnrollmentPanel({
   const handleCarnetFileSelected = async (file: File) => {
     setAttachingCarnet(true);
     setErrorMessage(null);
+    setAccountConflict(false);
     try {
-      const compressed = await compressImageFileToDataUrl(file, 480);
-      await persistCarnetUrl(compressed);
-      setStatusMessage('Credencial / Carnet estudiantil adjuntado y guardado junto al QR.');
+      const compressed = await compressImageFileToDataUrl(file, 640);
+      let extracted: {
+        studentName?: string;
+        identityNumber?: string;
+        institutionalEmail?: string;
+        studentAccountNumber?: string;
+        detectedCareer?: string;
+        detectedFaculty?: string;
+      } | null = null;
+
+      if (getAuthHeaders) {
+        try {
+          const customHeaders = await getAuthHeaders();
+          const resp = await fetch('/api/unah/carnet-extract', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              ...customHeaders,
+            },
+            body: JSON.stringify({ imageBase64: compressed }),
+          });
+          if (resp.ok) {
+            extracted = (await resp.json()) as {
+              studentName?: string;
+              identityNumber?: string;
+              institutionalEmail?: string;
+              studentAccountNumber?: string;
+              detectedCareer?: string;
+              detectedFaculty?: string;
+            };
+          }
+        } catch {
+          // Non-fatal: still save the carnet photo below
+        }
+      }
+
+      const normBound = boundAccountNumber.replace(/\D/g, '').trim();
+      const normIncoming = String(extracted?.studentAccountNumber || '').replace(/\D/g, '').trim();
+      const safeIncomingAcct =
+        normBound && normIncoming && normBound !== normIncoming
+          ? ''
+          : extracted?.studentAccountNumber || '';
+
+      if (onQrProfileDataDetected) {
+        await onQrProfileDataDetected({
+          carnetImageUrl: compressed,
+          studentName: extracted?.studentName,
+          identityNumber: extracted?.identityNumber,
+          institutionalEmail: extracted?.institutionalEmail,
+          studentAccountNumber: safeIncomingAcct || undefined,
+          detectedCareer: extracted?.detectedCareer,
+          detectedFaculty: extracted?.detectedFaculty,
+        });
+        setManualCarnetUrl(compressed);
+      } else {
+        await persistCarnetUrl(compressed);
+      }
+
+      const detectedSummary: string[] = [];
+      if (extracted?.studentName) detectedSummary.push(`nombre (${extracted.studentName})`);
+      if (extracted?.identityNumber) detectedSummary.push(`identidad ${extracted.identityNumber}`);
+      if (extracted?.institutionalEmail) detectedSummary.push(extracted.institutionalEmail);
+      if (safeIncomingAcct) detectedSummary.push(`cuenta ${safeIncomingAcct}`);
+
+      if (detectedSummary.length > 0) {
+        setLastExtracted((prev) => ({
+          ...(prev || { courseCount: 0 }),
+          carnetImageUrl: compressed,
+          studentName: extracted?.studentName || prev?.studentName,
+          identityNumber: extracted?.identityNumber || prev?.identityNumber,
+          institutionalEmail: extracted?.institutionalEmail || prev?.institutionalEmail,
+          studentAccountNumber: safeIncomingAcct || prev?.studentAccountNumber,
+          detectedCareer: extracted?.detectedCareer || prev?.detectedCareer,
+          detectedFaculty: extracted?.detectedFaculty || prev?.detectedFaculty,
+        }));
+        setStatusMessage(
+          `Carnet guardado y datos extraídos automáticamente: ${detectedSummary.join(', ')}.`
+        );
+      } else {
+        setStatusMessage('Credencial / Carnet estudiantil adjuntado y guardado junto al QR.');
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'No se pudo procesar la imagen del carnet.'
@@ -222,6 +312,8 @@ export function QrEnrollmentPanel({
           courseType?: CourseType;
         }>;
         studentName?: string;
+        identityNumber?: string;
+        institutionalEmail?: string;
         studentAccountNumber?: string;
         detectedCareer?: string;
         detectedFaculty?: string;
@@ -257,6 +349,8 @@ export function QrEnrollmentPanel({
         await onQrProfileDataDetected({
           qrUrl: data.url || (/^https?:\/\/.+/i.test(clean) ? clean : undefined),
           studentName: data.studentName,
+          identityNumber: data.identityNumber,
+          institutionalEmail: data.institutionalEmail,
           studentAccountNumber: data.studentAccountNumber,
           detectedCareer: data.detectedCareer,
           detectedFaculty: data.detectedFaculty,
@@ -288,12 +382,16 @@ export function QrEnrollmentPanel({
       const filledItems: string[] = [];
       if (effectiveCarnetUrl) filledItems.push('foto de credencial');
       if (data.studentName) filledItems.push(`nombre (${data.studentName})`);
+      if (data.identityNumber) filledItems.push(`identidad ${data.identityNumber}`);
+      if (data.institutionalEmail) filledItems.push(data.institutionalEmail);
       if (data.studentAccountNumber) filledItems.push(`cuenta ${data.studentAccountNumber}`);
       if (data.detectedCareer) filledItems.push(`carrera`);
       if (foundCourses.length > 0) filledItems.push(`${foundCourses.length} clases en curso`);
 
       setLastExtracted({
         studentName: data.studentName,
+        identityNumber: data.identityNumber,
+        institutionalEmail: data.institutionalEmail,
         studentAccountNumber: data.studentAccountNumber,
         detectedCareer: data.detectedCareer,
         detectedFaculty: data.detectedFaculty,
@@ -459,6 +557,8 @@ export function QrEnrollmentPanel({
     lastExtracted &&
       (lastExtracted.carnetImageUrl ||
         lastExtracted.studentName ||
+        lastExtracted.identityNumber ||
+        lastExtracted.institutionalEmail ||
         lastExtracted.studentAccountNumber ||
         lastExtracted.detectedCareer ||
         lastExtracted.courseCount > 0)
@@ -716,6 +816,13 @@ export function QrEnrollmentPanel({
             ) : (
               <p>
                 Coloca o verifica la foto de tu carnet universitario al vincular tu código QR para mantener tu credencial siempre disponible.
+              </p>
+            )}
+            {(resolvedIdentityNumber || resolvedInstitutionalEmail) && (
+              <p className="truncate font-mono text-slate-700 dark:text-slate-300">
+                {resolvedIdentityNumber ? `Identidad: ${resolvedIdentityNumber}` : ''}
+                {resolvedIdentityNumber && resolvedInstitutionalEmail ? ' · ' : ''}
+                {resolvedInstitutionalEmail || ''}
               </p>
             )}
             {(resolvedCareer || resolvedFaculty) && (

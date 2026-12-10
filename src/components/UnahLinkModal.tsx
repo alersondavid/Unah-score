@@ -34,6 +34,7 @@ export interface SyncCoursePayload {
 
 export interface UnifiedSyncCompletedPayload {
   accountNumber: string;
+  identityNumber?: string;
   institutionalEmail?: string;
   studentName?: string;
   approvedCourses: SyncCoursePayload[];
@@ -88,6 +89,7 @@ interface LinkStatusResponse {
   campusUser?: string;
   campusUserMasked?: string;
   accountNumber?: string;
+  identityNumber?: string;
   institutionalEmail?: string;
   qrProfileUrl?: string;
   linkedAt?: string;
@@ -99,6 +101,7 @@ interface SyncApiResponse {
   linked: boolean;
   unahUserMasked?: string;
   accountNumber: string;
+  identityNumber?: string;
   institutionalEmail?: string;
   studentName?: string;
   syncedAt: string;
@@ -134,7 +137,10 @@ export function UnahLinkModal({
   onSwitchAccount,
 }: UnahLinkModalProps) {
   const [activeAccessTab, setActiveAccessTab] = useState<'qr' | 'credentials'>(initialTab);
-  const [accountNumber, setAccountNumber] = useState(profile?.studentAccountNumber || '');
+  const [accountNumber, setAccountNumber] = useState(() => {
+    const d = (profile?.studentAccountNumber || '').replace(/\D/g, '').trim();
+    return d.length >= 8 ? d : '';
+  });
   const [registroPassword, setRegistroPassword] = useState('');
   const [unahUser, setUnahUser] = useState(profile?.institutionalEmail || '');
   const [separateCampusPass, setSeparateCampusPass] = useState(false);
@@ -167,9 +173,11 @@ export function UnahLinkModal({
     if (!isOpen) return;
     setError(null);
     setSyncResult(null);
-    setEditingCredentials(false);
-    if (profile?.studentAccountNumber && !accountNumber) {
-      setAccountNumber(profile.studentAccountNumber);
+    const needsRegistroVerification = !profile?.registroLinked;
+    setEditingCredentials(needsRegistroVerification);
+    const validProfileAcct = (profile?.studentAccountNumber || '').replace(/\D/g, '').trim();
+    if (validProfileAcct.length >= 8 && !accountNumber) {
+      setAccountNumber(validProfileAcct);
     }
     if (profile?.institutionalEmail && !unahUser) {
       setUnahUser(profile.institutionalEmail);
@@ -186,16 +194,17 @@ export function UnahLinkModal({
         if (resp.ok) {
           const data = (await resp.json()) as LinkStatusResponse;
           setLinkStatus(data);
-          if (data.accountNumber) {
-            setAccountNumber((prev) => prev || data.accountNumber || '');
+          const validDataAcct = (data.accountNumber || '').replace(/\D/g, '').trim();
+          if (validDataAcct.length >= 8) {
+            setAccountNumber((prev) => (prev.replace(/\D/g, '').length >= 8 ? prev : validDataAcct));
           }
           if (data.campusUser || data.institutionalEmail) {
             setUnahUser((prev) => prev || data.campusUser || data.institutionalEmail || '');
           }
-          if (data.campusUser && data.accountNumber && data.campusUser !== data.accountNumber) {
+          if (data.campusUser && validDataAcct.length >= 8 && data.campusUser !== validDataAcct) {
             setSeparateCampusPass(true);
           }
-          if (!data.linked || !data.hasAccountNumber) {
+          if (!data.linked || !data.hasAccountNumber || !profile?.registroLinked) {
             setEditingCredentials(true);
           }
         }
@@ -212,8 +221,17 @@ export function UnahLinkModal({
 
   if (!isOpen) return null;
 
-  const hasSavedAccount = Boolean(
-    (linkStatus?.accountNumber || profile?.studentAccountNumber || '').replace(/\D/g, '').length >= 8
+  const statusAcctDigits = (linkStatus?.accountNumber || '').replace(/\D/g, '').trim();
+  const profileAcctDigits = (profile?.studentAccountNumber || '').replace(/\D/g, '').trim();
+  const savedValidAccount =
+    statusAcctDigits.length >= 8
+      ? statusAcctDigits
+      : profileAcctDigits.length >= 8
+        ? profileAcctDigits
+        : '';
+  const hasSavedAccount = Boolean(savedValidAccount);
+  const isRegistroVerified = Boolean(
+    profile?.registroLinked || syncResult?.registroSync?.status === 'synced'
   );
   const isLinked = Boolean((linkStatus?.linked ?? profile?.unahLinked) && hasSavedAccount);
   const showCredentialsForm = !isLinked || editingCredentials;
@@ -236,9 +254,11 @@ export function UnahLinkModal({
       return;
     }
 
-    const boundAcct = (profile?.studentAccountNumber || '').replace(/\D/g, '').trim();
+    const rawBoundAcct = (profile?.studentAccountNumber || '').replace(/\D/g, '').trim();
+    const boundAcct = rawBoundAcct.length >= 8 ? rawBoundAcct : '';
     const hasVerifiedBinding = Boolean(
-      boundAcct && (linkStatus?.linked || profile?.registroLinked || profile?.campusLinked)
+      boundAcct &&
+        (profile?.registroLinked || profile?.campusLinked || (linkStatus?.linked && linkStatus?.hasAccountNumber))
     );
     if (hasVerifiedBinding && boundAcct !== effectiveRegAcct) {
       setAccountConflict(true);
@@ -306,6 +326,7 @@ export function UnahLinkModal({
 
       await onSyncCompleted({
         accountNumber: data.accountNumber,
+        identityNumber: data.identityNumber,
         institutionalEmail: data.institutionalEmail,
         studentName: data.studentName,
         approvedCourses: data.approvedCourses || [],
@@ -334,6 +355,7 @@ export function UnahLinkModal({
         campusUser: effectiveCampusUserToSend,
         campusUserMasked: data.campusUserMasked || data.unahUserMasked,
         accountNumber: data.accountNumber,
+        identityNumber: data.identityNumber,
         institutionalEmail: data.institutionalEmail,
         qrProfileUrl: data.qrProfileUrl,
         lastSyncAt: data.syncedAt,
@@ -385,6 +407,7 @@ export function UnahLinkModal({
       setSyncResult(data);
       await onSyncCompleted({
         accountNumber: data.accountNumber,
+        identityNumber: data.identityNumber,
         institutionalEmail: data.institutionalEmail,
         studentName: data.studentName,
         approvedCourses: data.approvedCourses || [],
@@ -534,6 +557,8 @@ export function UnahLinkModal({
                   boundAccountNumber={profile?.studentAccountNumber}
                   currentCarnetImageUrl={profile?.carnetImageUrl}
                   studentName={profile?.displayName}
+                  identityNumber={profile?.identityNumber}
+                  institutionalEmail={profile?.institutionalEmail}
                   careerName={profile?.careerName}
                   facultyName={profile?.facultyName}
                   existingCourses={courses}
@@ -577,30 +602,53 @@ export function UnahLinkModal({
             </div>
           ) : !showCredentialsForm ? (
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                    <ShieldCheck className="w-4 h-4" />
-                    Cuenta UNAH Vinculada y Auto-Sincronizable
-                  </span>
-                  <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
-                    {linkStatus?.accountNumber || profile?.studentAccountNumber
-                      ? `Cuenta ${linkStatus?.accountNumber || profile?.studentAccountNumber}`
-                      : 'UNAH'}
-                  </span>
-                </div>
-                <p className="text-xs text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
-                  Registro UNAH, Campus Virtual y Código QR se sincronizan automáticamente.{' '}
-                  {profile?.voaeLinked
-                    ? 'El portal Artículo 140 (VOAE) también está vinculado.'
-                    : 'Si Artículo 140 (VOAE) usa una clave distinta o aún no muestra horas, usa "Editar claves" o el menú Artículo 140.'}
-                </p>
-                {(linkStatus?.unahUserMasked || linkStatus?.campusUserMasked) && (
-                  <p className="text-[11px] font-mono text-emerald-700/80 dark:text-emerald-400/80">
-                    Credenciales cifradas: Registro ({linkStatus.accountNumber || linkStatus.unahUserMasked}) · Campus ({linkStatus.campusUserMasked || linkStatus.unahUserMasked})
+              {isRegistroVerified ? (
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                      <ShieldCheck className="w-4 h-4" />
+                      Registro UNAH Verificado y Auto-Sincronizable
+                    </span>
+                    <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {savedValidAccount ? `Cuenta ${savedValidAccount}` : 'UNAH'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
+                    Registro UNAH, Campus Virtual y Código QR se sincronizan automáticamente.{' '}
+                    {profile?.voaeLinked
+                      ? 'El portal Artículo 140 (VOAE) también está vinculado.'
+                      : 'Si Artículo 140 (VOAE) usa una clave distinta o aún no muestra horas, usa "Editar claves" o el menú Artículo 140.'}
                   </p>
-                )}
-              </div>
+                  {(linkStatus?.unahUserMasked || linkStatus?.campusUserMasked) && (
+                    <p className="text-[11px] font-mono text-emerald-700/80 dark:text-emerald-400/80">
+                      Credenciales cifradas: Registro ({savedValidAccount || linkStatus.unahUserMasked}) · Campus ({linkStatus.campusUserMasked || linkStatus.unahUserMasked})
+                    </p>
+                  )}
+                  {(linkStatus?.institutionalEmail || profile?.institutionalEmail) && (
+                    <p className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90 font-mono">
+                      {linkStatus?.institutionalEmail || profile?.institutionalEmail || ''}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                      <ShieldAlert className="w-4 h-4" />
+                      Registro UNAH pendiente de verificar contraseña
+                    </span>
+                    <span className="font-mono text-xs text-amber-700 dark:text-amber-400 tabular-nums">
+                      {savedValidAccount ? `Cuenta ${savedValidAccount}` : 'Sin cuenta 11 dígitos'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                    {profile?.lastSyncSummary && profile.lastSyncSummary !== 'Sincronización completada'
+                      ? `Estado actual: ${profile.lastSyncSummary}. `
+                      : ''}
+                    Para extraer tu nombre completo, clases aprobadas y carnet desde Registro UNAH, actualiza tu contraseña oficial de DIPP en «Editar claves».
+                  </p>
+                </div>
+              )}
 
               {syncResult && (
                 <div className="space-y-2 text-xs border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 bg-slate-50 dark:bg-slate-800/50">
@@ -672,11 +720,20 @@ export function UnahLinkModal({
             </div>
           ) : (
             <form onSubmit={handleLinkSubmit} className="space-y-4">
-              {isLinked && !profile?.registroLinked ? (
+              {!isRegistroVerified ? (
                 <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 leading-relaxed flex gap-2.5">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    Completa tu acceso directo con <strong>Registro UNAH</strong> y <strong>Artículo 140 VOAE</strong> usando tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro (DIPP) para extraer automáticamente tu nombre completo, fotografía de carnet, clases aprobadas y horas VOAE. Si tu clave de correo @unah.hn / Campus Virtual es distinta, márcala en la casilla inferior.
+                    {profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta') ? (
+                      <>
+                        <strong>Registro UNAH indicó contraseña incorrecta.</strong> Ingresa tu número de cuenta (11 dígitos) y tu contraseña oficial vigente de{' '}
+                        <strong>serviciosestudiantiles.unah.edu.hn</strong> para extraer tu nombre completo, carnet y calificaciones automáticamente.
+                      </>
+                    ) : (
+                      <>
+                        Completa tu acceso directo con <strong>Registro UNAH</strong> y <strong>Artículo 140 VOAE</strong> usando tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro (DIPP) para extraer automáticamente tu nombre completo, fotografía de carnet, clases aprobadas y horas VOAE. Si tu clave de correo @unah.hn / Campus Virtual es distinta, márcala abajo.
+                      </>
+                    )}
                   </span>
                 </div>
               ) : (

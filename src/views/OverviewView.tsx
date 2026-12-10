@@ -34,8 +34,10 @@ import { PeriodProjectionCard } from '../components/PeriodProjectionCard';
 import { UvCircularProgress } from '../components/UvCircularProgress';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
 import {
+  formatHonduranIdentityNumber,
   isPlaceholderStudentName,
   resolveStudentDisplayName,
+  sanitizeInstitutionalEmail,
 } from '../services/internalStorageService';
 import {
   getCourseTypeLabel,
@@ -77,7 +79,13 @@ interface OverviewViewProps {
   onOpenGradeModal: (course: CourseRecord) => void;
   onPromoteInProgress: (inProgressCourses: CourseRecord[]) => Promise<void>;
   onAutoSyncCarnet?: () => Promise<{ found: boolean; message: string }>;
-  onUploadCarnetImage?: (carnetDataUrl: string) => Promise<void>;
+  onUploadCarnetImage?: (
+    carnetDataUrl: string
+  ) => Promise<{
+    studentName?: string;
+    identityNumber?: string;
+    institutionalEmail?: string;
+  } | void>;
   onSaveArt140: (
     hours: Art140Areas,
     options?: { voaeLinked?: boolean; art140LastSyncAt?: string }
@@ -120,6 +128,9 @@ export function OverviewView({
     profile?.institutionalEmail
   );
 
+  const resolvedIdentityNumber = formatHonduranIdentityNumber(profile?.identityNumber);
+  const resolvedInstitutionalEmail = sanitizeInstitutionalEmail(profile?.institutionalEmail);
+
   const openCarnetConfig = () => {
     if (onOpenCarnetModal) {
       onOpenCarnetModal();
@@ -153,10 +164,17 @@ export function OverviewView({
     try {
       const compressed = await compressImageFileToDataUrl(file, 640);
       if (onUploadCarnetImage) {
-        await onUploadCarnetImage(compressed);
+        const extracted = await onUploadCarnetImage(compressed);
+        const bits: string[] = [];
+        if (extracted?.studentName) bits.push(extracted.studentName);
+        if (extracted?.identityNumber) bits.push(`DNI ${extracted.identityNumber}`);
+        if (extracted?.institutionalEmail) bits.push(extracted.institutionalEmail);
         setCarnetNote({
           found: true,
-          text: 'Imagen de credencial guardada manualmente en tu cuenta.',
+          text:
+            bits.length > 0
+              ? `Credencial guardada y datos extraídos: ${bits.join(' · ')}.`
+              : 'Imagen de credencial guardada en tu cuenta.',
         });
       } else {
         openCarnetConfig();
@@ -220,7 +238,9 @@ export function OverviewView({
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {resolvedStudentName}
+                {resolvedIdentityNumber ? ` · Identidad ${resolvedIdentityNumber}` : ''}
                 {profile.studentAccountNumber ? ` · Cuenta ${profile.studentAccountNumber}` : ''}
+                {resolvedInstitutionalEmail ? ` · ${resolvedInstitutionalEmail}` : ''}
               </p>
             </div>
             <button
@@ -471,16 +491,42 @@ export function OverviewView({
                 <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
                   {profile?.careerName || 'Carrera UNAH'}
                 </h1>
-                {profile?.unahLinked && (
+                {profile?.registroLinked ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     Cuenta UNAH vinculada
                   </span>
+                ) : profile?.unahLinked ? (
+                  <button
+                    type="button"
+                    onClick={onOpenUnahLink}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    Registro pendiente de verificar
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  {resolvedStudentName}
+                </p>
+                {!hasRealStudentName && (
+                  <button
+                    type="button"
+                    onClick={onOpenUnahLink}
+                    className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    Extraer nombre desde Registro UNAH →
+                  </button>
                 )}
               </div>
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
-                {resolvedStudentName}
-              </p>
+              {(resolvedIdentityNumber || resolvedInstitutionalEmail) && (
+                <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                  {resolvedIdentityNumber ? `Identidad: ${resolvedIdentityNumber}` : ''}
+                  {resolvedIdentityNumber && resolvedInstitutionalEmail ? ' · ' : ''}
+                  {resolvedInstitutionalEmail || ''}
+                </p>
+              )}
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {profile?.facultyName || visual.matchedLabel || 'Agrega el nombre e imagen de tu facultad UNAH'}
               </p>
@@ -607,7 +653,13 @@ export function OverviewView({
                 {profile?.studentAccountNumber
                   ? `Cuenta: ${profile.studentAccountNumber}`
                   : 'Sin cuenta vinculada'}
+                {resolvedIdentityNumber ? ` · DNI: ${resolvedIdentityNumber}` : ''}
               </p>
+              {resolvedInstitutionalEmail && (
+                <p className="text-[11px] font-mono text-sky-700 dark:text-sky-400 truncate">
+                  {resolvedInstitutionalEmail}
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">

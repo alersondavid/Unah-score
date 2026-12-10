@@ -105,7 +105,7 @@ Function DetectBrowser
   Return
 
   FoundChromium:
-    StrCpy $BrowserArgs '--app=${APP_URL} --user-data-dir="$INSTDIR\UserData" --no-first-run'
+    StrCpy $BrowserArgs '--app=${APP_URL} --new-window --no-first-run --no-default-browser-check --disable-session-crashed-bubble --user-data-dir="$INSTDIR\UserData"'
 FunctionEnd
 
 Function LaunchUnahScore

@@ -41,34 +41,54 @@ export function usePWAInstall() {
     window.addEventListener('appinstalled', handleAppInstalled);
 
     let intervalId: number | null = null;
-    try {
-      const updateSW = registerSW({
-        immediate: true,
-        onNeedRefresh() {
-          setNeedRefresh(true);
-        },
-        onOfflineReady() {
-          setOfflineReady(true);
-        },
-        onRegisteredSW(_swUrl, r) {
-          if (!r) return;
-          registrationRef.current = r;
-          // Automatic periodic update check every 30 minutes
-          intervalId = window.setInterval(() => {
-            if (navigator.onLine) {
-              r.update().catch(() => {});
-            }
-          }, 30 * 60 * 1000);
-        },
-      });
-      updateSWRef.current = updateSW;
-    } catch {
-      // SW registration may be skipped in restricted sandboxed contexts
+    if (import.meta.env.DEV) {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+          .catch(() => {});
+      }
+    } else {
+      try {
+        const updateSW = registerSW({
+          immediate: true,
+          onNeedRefresh() {
+            setNeedRefresh(true);
+          },
+          onOfflineReady() {
+            setOfflineReady(true);
+          },
+          onRegisteredSW(_swUrl, r) {
+            if (!r) return;
+            registrationRef.current = r;
+            // Automatic periodic update check every 30 minutes
+            intervalId = window.setInterval(() => {
+              if (navigator.onLine) {
+                r.update().catch(() => {});
+              }
+            }, 30 * 60 * 1000);
+          },
+        });
+        updateSWRef.current = updateSW;
+      } catch {
+        // SW registration may be skipped in restricted sandboxed contexts
+      }
     }
+
+    const handlePreloadError = (event: Event) => {
+      event.preventDefault();
+      if (updateSWRef.current) {
+        updateSWRef.current(true).catch(() => window.location.reload());
+      } else {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('vite:preloadError', handlePreloadError);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('vite:preloadError', handlePreloadError);
       if (intervalId !== null) {
         window.clearInterval(intervalId);
       }
