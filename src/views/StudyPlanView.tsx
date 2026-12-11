@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BookOpenCheck,
   CalendarPlus,
   Loader2,
   Plus,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DifficultyText } from '../components/DifficultyText';
 import {
+  formatInstructorAsLic,
   getCourseTypeLabel,
   isCourseInProgress,
   type CourseRecord,
@@ -20,11 +22,17 @@ import {
   type StudyPlanPeriod,
 } from '../types/academic';
 import {
+  DEFAULT_UNAH_MAX_UV_PER_PERIOD,
   formatPacLabel,
   generateStudyPlan,
   getCompletedCodesBeforePeriod,
   getCourseUnmetPrerequisites,
+  getCoveredPendingNormCodes,
+  getDefaultNextPeriodFromCourses,
+  getInProgressPlanImpacts,
+  getPendingCoursesForPlan,
   nextPac,
+  normalizeCodeKey,
   refreshStudyPlanKeepingStructure,
   selectCoursesForPeriod,
   type GeneratedPeriodDraft,
@@ -41,8 +49,21 @@ interface StudyPlanViewProps {
   onOpenUploadPensum: () => void;
 }
 
-function normalizeCodeKey(code: string): string {
-  return code.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+const UV_LIMIT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 18, label: '18 UV (Carga moderada)' },
+  { value: 20, label: '20 UV (Carga estándar)' },
+  { value: 22, label: '22 UV (Máx. estándar UNAH)' },
+  { value: 24, label: '24 UV (Excelencia académica)' },
+];
+
+function parsePeriodLabel(label: string): { year: number; pac: 1 | 2 | 3 } | null {
+  const yMatch = label.match(/(20\d{2})/);
+  if (!yMatch) return null;
+  const year = Number(yMatch[1]);
+  let pac: 1 | 2 | 3 = 1;
+  if (/III/i.test(label)) pac = 3;
+  else if (/II/i.test(label)) pac = 2;
+  return { year, pac };
 }
 
 export function StudyPlanView({
@@ -55,8 +76,15 @@ export function StudyPlanView({
   onDeleteAllPlans,
   onOpenUploadPensum,
 }: StudyPlanViewProps) {
-  const [startYear, setStartYear] = useState(2027);
-  const [startPac, setStartPac] = useState<1 | 2 | 3>(1);
+  const defaultNextPeriod = useMemo(
+    () => getDefaultNextPeriodFromCourses(courses),
+    [courses]
+  );
+  const userEditedStartRef = useRef(false);
+
+  const [startYear, setStartYear] = useState(defaultNextPeriod.year);
+  const [startPac, setStartPac] = useState<1 | 2 | 3>(defaultNextPeriod.pac);
+  const [maxUvPerPeriod, setMaxUvPerPeriod] = useState<number>(DEFAULT_UNAH_MAX_UV_PER_PERIOD);
   const [targetEasy, setTargetEasy] = useState(2);
   const [targetMedium, setTargetMedium] = useState(1);
   const [targetHard, setTargetHard] = useState(1);
@@ -69,28 +97,32 @@ export function StudyPlanView({
   const [pickerPlanId, setPickerPlanId] = useState<string | null>(null);
   const [pickerDiffFilter, setPickerDiffFilter] = useState<'all' | DifficultyLevel>('all');
 
+  useEffect(() => {
+    if (!userEditedStartRef.current) {
+      setStartYear(defaultNextPeriod.year);
+      setStartPac(defaultNextPeriod.pac);
+    }
+  }, [defaultNextPeriod.year, defaultNextPeriod.pac]);
+
   const defaultTotal = Math.max(1, targetEasy + targetMedium + targetHard);
 
-  // Strictly pending: never repeat approved OR in-progress ("cursadas o aprobadas") courses
-  const pendingCourses = useMemo(() => {
-    const blockedNorm = new Set(
-      courses
-        .filter((c) => c.approved || isCourseInProgress(c))
-        .map((c) => normalizeCodeKey(c.code))
-    );
-    const seen = new Set<string>();
-    return courses.filter((c) => {
-      if (c.approved || isCourseInProgress(c)) return false;
-      const norm = normalizeCodeKey(c.code);
-      if (blockedNorm.has(norm) || seen.has(norm)) return false;
-      seen.add(norm);
-      return true;
-    });
-  }, [courses]);
+  const pendingCourses = useMemo(() => getPendingCoursesForPlan(courses), [courses]);
+  const inProgressImpacts = useMemo(() => getInProgressPlanImpacts(courses), [courses]);
+  const coveredPendingMap = useMemo(() => getCoveredPendingNormCodes(courses), [courses]);
+
+  const knownNormCodes = useMemo(
+    () => new Set(courses.map((c) => normalizeCodeKey(c.code))),
+    [courses]
+  );
 
   const courseById = useMemo(
     () => new Map(courses.map((c) => [c.id, c])),
     [courses]
+  );
+
+  const pendingNormSet = useMemo(
+    () => new Set(pendingCourses.map((c) => normalizeCodeKey(c.code))),
+    [pendingCourses]
   );
 
   const scheduledCourseIds = useMemo(() => {
@@ -118,6 +150,22 @@ export function StudyPlanView({
     [pendingCourses, scheduledCourseIds, scheduledNormCodes]
   );
 
+  const approvedCount = useMemo(() => courses.filter((c) => c.approved).length, [courses]);
+  const inProgressCount = inProgressImpacts.length;
+  const coveredEquivalentsCount = coveredPendingMap.size;
+
+  const inProgressPeriodLabel = useMemo(() => {
+    const withPeriod = inProgressImpacts.find(
+      (item) => item.course.approvedPeriod && item.course.approvedPeriod.trim().length > 0
+    );
+    return withPeriod?.course.approvedPeriod || 'Período Actual';
+  }, [inProgressImpacts]);
+
+  const inProgressTotalUv = useMemo(
+    () => inProgressImpacts.reduce((sum, item) => sum + item.course.uv, 0),
+    [inProgressImpacts]
+  );
+
   const handleGenerateFullPlan = async () => {
     if (pendingCourses.length === 0) return;
     setGenerating(true);
@@ -130,6 +178,7 @@ export function StudyPlanView({
         defaultMedium: targetMedium,
         defaultHard: targetHard,
         respectPrerequisites,
+        maxUvPerPeriod,
       });
       await onSaveGeneratedPlan(drafts);
       setConfirmDeleteAll(false);
@@ -142,7 +191,12 @@ export function StudyPlanView({
     if (pendingCourses.length === 0) return;
     setUpdatingPlan(true);
     try {
-      const drafts = refreshStudyPlanKeepingStructure(courses, plans, true);
+      const drafts = refreshStudyPlanKeepingStructure(
+        courses,
+        plans,
+        respectPrerequisites,
+        maxUvPerPeriod
+      );
       await onSaveGeneratedPlan(drafts);
       setConfirmDeleteAll(false);
     } finally {
@@ -163,26 +217,40 @@ export function StudyPlanView({
   const handleAddManualPeriod = async () => {
     let year = startYear;
     let pac = startPac;
-    for (let i = 0; i < plans.length; i++) {
-      const nxt = nextPac(year, pac);
-      year = nxt.year;
-      pac = nxt.pac;
+    if (plans.length > 0) {
+      const sorted = [...plans].sort((a, b) => a.orderIndex - b.orderIndex);
+      const lastParsed = parsePeriodLabel(sorted[sorted.length - 1].label);
+      if (lastParsed) {
+        const nxt = nextPac(lastParsed.year, lastParsed.pac);
+        year = nxt.year;
+        pac = nxt.pac;
+      } else {
+        for (let i = 0; i < plans.length; i++) {
+          const nxt = nextPac(year, pac);
+          year = nxt.year;
+          pac = nxt.pac;
+        }
+      }
     }
-    const orderIndex = plans.length;
+    const orderIndex = plans.length > 0 ? Math.max(...plans.map((p) => p.orderIndex)) + 1 : 0;
     const label = formatPacLabel(year, pac);
     const id = `${year}-${pac}PAC-${Date.now().toString(36)}`;
 
     const completedBefore = getCompletedCodesBeforePeriod(courses, plans, orderIndex);
     const eligible = respectPrerequisites
-      ? unscheduledPending.filter((c) => getCourseUnmetPrerequisites(c, completedBefore).length === 0)
+      ? unscheduledPending.filter(
+          (c) => getCourseUnmetPrerequisites(c, completedBefore, knownNormCodes).length === 0
+        )
       : unscheduledPending;
 
     const autoSelected = selectCoursesForPeriod(
-      eligible.length > 0 ? eligible : unscheduledPending,
+      eligible,
       defaultTotal,
       targetEasy,
       targetMedium,
-      targetHard
+      targetHard,
+      undefined,
+      maxUvPerPeriod
     );
 
     await onCreatePeriod({
@@ -231,15 +299,19 @@ export function StudyPlanView({
 
     const pool = pendingCourses.filter((c) => !otherScheduledNorm.has(normalizeCodeKey(c.code)));
     const eligible = respectPrerequisites
-      ? pool.filter((c) => getCourseUnmetPrerequisites(c, completedBefore).length === 0)
+      ? pool.filter(
+          (c) => getCourseUnmetPrerequisites(c, completedBefore, knownNormCodes).length === 0
+        )
       : pool;
 
     const chosen = selectCoursesForPeriod(
-      eligible.length > 0 ? eligible : pool,
+      eligible,
       period.targetTotal,
       period.targetEasy,
       period.targetMedium,
-      period.targetHard
+      period.targetHard,
+      undefined,
+      maxUvPerPeriod
     );
 
     await onUpdatePeriod({
@@ -259,8 +331,25 @@ export function StudyPlanView({
     const targetCourse = courseById.get(courseId);
     if (!targetCourse) return;
     if (targetCourse.approved || isCourseInProgress(targetCourse)) return;
+    if (!pendingNormSet.has(normalizeCodeKey(targetCourse.code))) return;
     if (scheduledNormCodes.has(normalizeCodeKey(targetCourse.code))) return;
     if (period.courseIds.includes(courseId) || period.courseIds.length >= 10) return;
+
+    const currentPeriodCourses = period.courseIds
+      .map((id) => courseById.get(id))
+      .filter((c): c is CourseRecord => Boolean(c));
+    const currentUv = currentPeriodCourses.reduce((sum, c) => sum + c.uv, 0);
+    if (currentPeriodCourses.length > 0 && currentUv + targetCourse.uv > maxUvPerPeriod) {
+      return;
+    }
+
+    if (respectPrerequisites) {
+      const completedBefore = getCompletedCodesBeforePeriod(courses, plans, period.orderIndex);
+      if (getCourseUnmetPrerequisites(targetCourse, completedBefore, knownNormCodes).length > 0) {
+        return;
+      }
+    }
+
     await onUpdatePeriod({
       ...period,
       courseIds: [...period.courseIds, courseId],
@@ -276,6 +365,30 @@ export function StudyPlanView({
     const targetPeriod = plans[idx + direction];
     if (!targetPeriod || targetPeriod.courseIds.length >= 10) return;
 
+    const movingCourse = courseById.get(courseId);
+    if (!movingCourse) return;
+
+    const targetCourses = targetPeriod.courseIds
+      .map((id) => courseById.get(id))
+      .filter((c): c is CourseRecord => Boolean(c));
+    const targetUv = targetCourses.reduce((sum, c) => sum + c.uv, 0);
+    if (targetCourses.length > 0 && targetUv + movingCourse.uv > maxUvPerPeriod) {
+      return;
+    }
+
+    if (respectPrerequisites && direction === -1) {
+      const targetCompletedBefore = getCompletedCodesBeforePeriod(
+        courses,
+        plans,
+        targetPeriod.orderIndex
+      );
+      if (
+        getCourseUnmetPrerequisites(movingCourse, targetCompletedBefore, knownNormCodes).length > 0
+      ) {
+        return;
+      }
+    }
+
     await onUpdatePeriod({
       ...fromPeriod,
       courseIds: fromPeriod.courseIds.filter((id) => id !== courseId),
@@ -285,12 +398,6 @@ export function StudyPlanView({
       courseIds: [...targetPeriod.courseIds, courseId],
     });
   };
-
-  const approvedCount = useMemo(() => courses.filter((c) => c.approved).length, [courses]);
-  const inProgressCount = useMemo(
-    () => courses.filter(isCourseInProgress).length,
-    [courses]
-  );
 
   const pickerPeriod = plans.find((p) => p.id === pickerPlanId) ?? null;
 
@@ -319,53 +426,162 @@ export function StudyPlanView({
       {(approvedCount > 0 || inProgressCount > 0) && (
         <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <p className="text-emerald-900 dark:text-emerald-200 leading-relaxed">
-            <strong>Plan Personal Auto-Ajustable:</strong> Se excluyeron automáticamente{' '}
-            <strong className="font-mono tabular-nums">{approvedCount}</strong> clases ya aprobadas
+            <strong>Plan Personal Según Pensum UNAH:</strong> Se excluyeron{' '}
+            <strong className="font-mono tabular-nums">{approvedCount}</strong> aprobadas
             {inProgressCount > 0 ? (
               <>
-                {' '}y <strong className="font-mono tabular-nums">{inProgressCount}</strong> en curso actual
+                , <strong className="font-mono tabular-nums">{inProgressCount}</strong> en curso (base activa que desbloquea requisitos al aprobar con &ge; 65%)
               </>
             ) : null}
-            . Cada vez que curses o apruebes una asignatura en un período, tu plan se ajusta solo con las{' '}
-            <strong className="font-mono tabular-nums">{pendingCourses.length}</strong> clases que faltan por cursar.
+            {coveredEquivalentsCount > 0 ? (
+              <>
+                {' '}y <strong className="font-mono tabular-nums">{coveredEquivalentsCount}</strong> equivalencias/electivas ya cubiertas
+              </>
+            ) : null}
+            . Tu plan se ordena por bloques, requisitos y límite máximo de{' '}
+            <strong className="font-mono tabular-nums">{maxUvPerPeriod} UV</strong> con las{' '}
+            <strong className="font-mono tabular-nums">{pendingCourses.length}</strong> unidades pendientes.
           </p>
         </div>
       )}
 
+      {/* Active In-Progress Period Foundation Card */}
+      {inProgressImpacts.length > 0 && (
+        <section className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/70 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-sky-100 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/30 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <BookOpenCheck className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Período Actual En Curso ({inProgressPeriodLabel}) — Base del Plan
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Estas clases están cursándose ahora en Campus Virtual. Al proyectar &ge; 65% desbloquean sus requisitos para{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {formatPacLabel(startYear, startPac)}
+                  </strong>{' '}
+                  y cubren automáticamente sus equivalencias en el pensum.
+                </p>
+              </div>
+            </div>
+            <div className="text-xs font-mono tabular-nums text-sky-900 dark:text-sky-300 font-semibold">
+              {inProgressCount} clases · {inProgressTotalUv} UV
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:gap-px bg-slate-100 dark:bg-slate-800">
+            {inProgressImpacts.map((impact) => {
+              const { course, unlocksPendingCodes, coversEquivalentLabels, passingProjected } =
+                impact;
+              const hasPoints = course.grade > 0;
+              return (
+                <div
+                  key={course.id}
+                  className="bg-white dark:bg-slate-900 px-5 py-3.5 space-y-1"
+                >
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {course.name}
+                    </p>
+                    <div className="flex items-baseline gap-2 shrink-0">
+                      <span className="text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {hasPoints ? `${course.grade}% (${course.grade} pts)` : '0 pts'}
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium whitespace-nowrap ${
+                          !hasPoints
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : passingProjected
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {!hasPoints
+                          ? 'Desbloquea base'
+                          : passingProjected
+                            ? '≥ 65% Desbloquea'
+                            : '< 65% En riesgo'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs flex-wrap">
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                      {course.code}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {course.uv} UV
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <DifficultyText difficulty={course.difficulty} showIcon={false} />
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[230px]">
+                      <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                        {course.instructorName?.trim()
+                          ? formatInstructorAsLic(course.instructorName)
+                          : 'Docente: Por sincronizar'}
+                      </strong>
+                    </span>
+                  </div>
+                  {coversEquivalentLabels.length > 0 && (
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      Cubre equivalencia pensum: {coversEquivalentLabels.join(', ')}
+                    </p>
+                  )}
+                  {unlocksPendingCodes.length > 0 && (
+                    <p className="text-[11px] text-sky-700 dark:text-sky-400">
+                      {passingProjected
+                        ? `Desbloquea en próximo PAC: ${unlocksPendingCodes.join(', ')}`
+                        : `Requiere llegar a 65% para desbloquear: ${unlocksPendingCodes.join(', ')}`}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Period Generator & Plan Actions Controls */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Configurador de Plan de Estudio por Período (PAC)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Las clases aprobadas o actualmente en curso se eliminan automáticamente del plan. Al cursar una clase dentro de un período, el plan se reajusta solo con las clases pendientes por cursar.
+              Respeta estrictamente prerrequisitos del pensum, orden por bloques, equivalencias y tope de Unidades Valorativas (UV) por período.
             </p>
           </div>
-          <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-            <strong className="font-mono text-slate-900 dark:text-slate-100">{pendingCourses.length}</strong> unidades faltan por cursar
+          <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+            <strong className="font-mono text-slate-900 dark:text-slate-100">{pendingCourses.length}</strong> unidades por cursar
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-nowrap lg:items-end gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+          <div className="col-span-2 sm:col-span-1 lg:w-44 lg:shrink-0">
+            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
               Período inicial
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <input
                 type="number"
                 min={2025}
                 max={2035}
                 value={startYear}
-                onChange={(e) => setStartYear(Number(e.target.value) || 2027)}
-                className="w-20 px-2.5 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                onChange={(e) => {
+                  userEditedStartRef.current = true;
+                  setStartYear(Number(e.target.value) || defaultNextPeriod.year);
+                }}
+                className="w-[66px] px-2 py-1.5 text-[11px] font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
               />
               <select
                 value={startPac}
-                onChange={(e) => setStartPac(Number(e.target.value) as 1 | 2 | 3)}
-                className="flex-1 px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                onChange={(e) => {
+                  userEditedStartRef.current = true;
+                  setStartPac(Number(e.target.value) as 1 | 2 | 3);
+                }}
+                className="flex-1 min-w-[74px] px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
               >
                 <option value={1}>I PAC</option>
                 <option value={2}>II PAC</option>
@@ -374,145 +590,162 @@ export function StudyPlanView({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
-              Clases Fáciles / período
+          <div className="col-span-2 sm:col-span-2 lg:flex-1 lg:min-w-[165px]">
+            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
+              Límite UV / período
+            </label>
+            <select
+              value={maxUvPerPeriod}
+              onChange={(e) => setMaxUvPerPeriod(Number(e.target.value) || DEFAULT_UNAH_MAX_UV_PER_PERIOD)}
+              className="w-full px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+            >
+              {UV_LIMIT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:w-[104px] lg:shrink-0">
+            <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1 whitespace-nowrap">
+              Fáciles
             </label>
             <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => setTargetEasy(Math.max(0, targetEasy - 1))}
-                className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 -
               </button>
-              <span className="flex-1 text-center text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
                 {targetEasy}
               </span>
               <button
                 type="button"
                 onClick={() => setTargetEasy(Math.min(6, targetEasy + 1))}
-                className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 +
               </button>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-amber-700 dark:text-amber-400 mb-1.5">
-              Clases Medias / período
+          <div className="lg:w-[104px] lg:shrink-0">
+            <label className="block text-[11px] font-semibold text-amber-700 dark:text-amber-400 mb-1 whitespace-nowrap">
+              Medias
             </label>
             <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => setTargetMedium(Math.max(0, targetMedium - 1))}
-                className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 -
               </button>
-              <span className="flex-1 text-center text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
                 {targetMedium}
               </span>
               <button
                 type="button"
                 onClick={() => setTargetMedium(Math.min(6, targetMedium + 1))}
-                className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 +
               </button>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-rose-700 dark:text-rose-400 mb-1.5">
-              Clases Difíciles / período
+          <div className="lg:w-[104px] lg:shrink-0">
+            <label className="block text-[11px] font-semibold text-rose-700 dark:text-rose-400 mb-1 whitespace-nowrap">
+              Difíciles
             </label>
             <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => setTargetHard(Math.max(0, targetHard - 1))}
-                className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 -
               </button>
-              <span className="flex-1 text-center text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
                 {targetHard}
               </span>
               <button
                 type="button"
                 onClick={() => setTargetHard(Math.min(6, targetHard + 1))}
-                className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 +
               </button>
             </div>
           </div>
 
-          <div className="flex flex-col justify-end">
-            <div className="text-xs text-slate-600 dark:text-slate-300 mb-1.5 tabular-nums">
-              Total por período:{' '}
+          <div className="col-span-2 sm:col-span-3 lg:w-auto lg:shrink-0 flex flex-col justify-end">
+            <div className="text-[11px] text-slate-600 dark:text-slate-300 mb-1 tabular-nums whitespace-nowrap">
+              Meta:{' '}
               <strong className="font-mono text-slate-900 dark:text-slate-100">{defaultTotal} clases</strong>
             </div>
             <button
               type="button"
               disabled={generating || pendingCourses.length === 0}
               onClick={handleGenerateFullPlan}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+              className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
             >
               {generating ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Wand2 className="w-4 h-4" />
+                <Wand2 className="w-3.5 h-3.5" />
               )}
-              Generar Plan Automático
+              Generar Plan
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer min-w-0">
             <input
               type="checkbox"
               checked={respectPrerequisites}
               onChange={(e) => setRespectPrerequisites(e.target.checked)}
-              className="rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900"
+              className="rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900 shrink-0"
             />
-            Respetar estrictamente requisitos y prerrequisitos previos al asignar períodos
+            <span>Respetar requisitos, bloques del pensum y práctica final</span>
           </label>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0">
             {plans.length > 0 && (
               <>
                 <button
                   type="button"
                   disabled={updatingPlan || pendingCourses.length === 0}
                   onClick={handleRefreshExistingPlan}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   {updatingPlan ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
-                    <RefreshCw className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-3 h-3" />
                   )}
-                  Actualizar Plan de Estudio
+                  Actualizar Plan
                 </button>
 
                 {confirmDeleteAll ? (
-                  <div className="inline-flex items-center gap-1.5">
+                  <div className="inline-flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       disabled={deletingAll}
                       onClick={handleDeleteAllConfirm}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
                     >
                       {deletingAll && <Loader2 className="w-3 h-3 animate-spin" />}
-                      Confirmar Eliminar Plan
+                      Confirmar
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteAll(false)}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+                      className="px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
                     >
                       Cancelar
                     </button>
@@ -521,9 +754,9 @@ export function StudyPlanView({
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteAll(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-3 h-3" />
                     Eliminar Plan
                   </button>
                 )}
@@ -533,10 +766,10 @@ export function StudyPlanView({
             <button
               type="button"
               onClick={handleAddManualPeriod}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              <CalendarPlus className="w-3.5 h-3.5" />
-              Agregar Período Manual
+              <CalendarPlus className="w-3 h-3" />
+              Agregar Período
             </button>
           </div>
         </div>
@@ -574,7 +807,8 @@ export function StudyPlanView({
             Tu plan de estudio está listo para generarse
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Ajusta arriba cuántas clases fáciles, medias y difíciles quieres llevar por período y presiona &ldquo;Generar Plan Automático&rdquo;. Las clases aprobadas y en curso quedarán excluidas automáticamente.
+            Ajusta cuántas clases fáciles, medias y difíciles quieres cursar desde{' '}
+            <strong>{formatPacLabel(startYear, startPac)}</strong> y presiona &ldquo;Generar Plan Automático&rdquo;. Las clases aprobadas, en curso y sus equivalencias quedarán excluidas automáticamente.
           </p>
         </div>
       ) : (
@@ -583,18 +817,29 @@ export function StudyPlanView({
             const assignedCourses = period.courseIds
               .map((cid) => courseById.get(cid))
               .filter((c): c is CourseRecord => Boolean(c))
-              .filter((c) => !c.approved && !isCourseInProgress(c));
+              .filter(
+                (c) =>
+                  !c.approved &&
+                  !isCourseInProgress(c) &&
+                  pendingNormSet.has(normalizeCodeKey(c.code))
+              );
 
             const totalUv = assignedCourses.reduce((s, c) => s + c.uv, 0);
             const easyCount = assignedCourses.filter((c) => c.difficulty === 'facil').length;
             const medCount = assignedCourses.filter((c) => c.difficulty === 'media').length;
             const hardCount = assignedCourses.filter((c) => c.difficulty === 'dificil').length;
+            const exceedsUv = totalUv > maxUvPerPeriod;
 
             const completedBefore = getCompletedCodesBeforePeriod(
               courses,
               plans,
               period.orderIndex
             );
+
+            const prevPeriod = pIdx > 0 ? plans[pIdx - 1] : null;
+            const prevCompletedBefore = prevPeriod
+              ? getCompletedCodesBeforePeriod(courses, plans, prevPeriod.orderIndex)
+              : null;
 
             return (
               <section
@@ -605,15 +850,22 @@ export function StudyPlanView({
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{period.label}</h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                        {assignedCourses.length} de {period.targetTotal} unidades · {totalUv} UV totales
+                      <p
+                        className={`text-xs tabular-nums mt-0.5 ${
+                          exceedsUv
+                            ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {assignedCourses.length} de {period.targetTotal} unidades · {totalUv}/{maxUvPerPeriod} UV
+                        {exceedsUv ? ' (excede límite)' : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleRebalanceSinglePeriod(period)}
-                        title="Auto-llenar este período según su meta y requisitos"
+                        title="Auto-llenar este período según su meta, requisitos y límite de UV"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg"
                       >
                         <RefreshCw className="w-3 h-3" />
@@ -698,11 +950,24 @@ export function StudyPlanView({
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
                   {assignedCourses.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                      Período sin asignaturas. Usa &ldquo;Agregar clase&rdquo; o &ldquo;Auto-llenar&rdquo;.
+                      Período sin asignaturas. Usa &ldquo;Agregar unidad&rdquo; o &ldquo;Auto-llenar&rdquo;.
                     </div>
                   ) : (
                     assignedCourses.map((course) => {
-                      const unmet = getCourseUnmetPrerequisites(course, completedBefore);
+                      const unmet = getCourseUnmetPrerequisites(
+                        course,
+                        completedBefore,
+                        knownNormCodes
+                      );
+                      const blockedMoveUp =
+                        respectPrerequisites &&
+                        prevCompletedBefore !== null &&
+                        getCourseUnmetPrerequisites(
+                          course,
+                          prevCompletedBefore,
+                          knownNormCodes
+                        ).length > 0;
+
                       return (
                         <div
                           key={course.id}
@@ -739,9 +1004,14 @@ export function StudyPlanView({
                             {pIdx > 0 && (
                               <button
                                 type="button"
+                                disabled={blockedMoveUp}
                                 onClick={() => handleMoveCourse(period, course.id, -1)}
-                                title="Mover al período anterior"
-                                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 rounded"
+                                title={
+                                  blockedMoveUp
+                                    ? 'No se puede adelantar: faltan requisitos previos en el período anterior'
+                                    : 'Mover al período anterior'
+                                }
+                                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30 disabled:cursor-not-allowed rounded"
                               >
                                 <ArrowUp className="w-3.5 h-3.5" />
                               </button>
@@ -790,114 +1060,136 @@ export function StudyPlanView({
         </div>
       )}
 
-      {/* Course Picker Modal (Excludes approved, in_progress, and already scheduled courses) */}
-      {pickerPeriod && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-xl max-h-[80vh] flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Agregar Unidad Pendiente a {pickerPeriod.label}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Solo se muestran clases, talleres y prácticas sin cursar que no están repetidas en otros períodos.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPickerPlanId(null)}
-                className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* Course Picker Modal (Excludes approved, in_progress, covered equivalents, and already scheduled courses) */}
+      {pickerPeriod && (() => {
+        const pickerAssigned = pickerPeriod.courseIds
+          .map((cid) => courseById.get(cid))
+          .filter((c): c is CourseRecord => Boolean(c));
+        const pickerCurrentUv = pickerAssigned.reduce((sum, c) => sum + c.uv, 0);
+        const pickerCompletedBefore = getCompletedCodesBeforePeriod(
+          courses,
+          plans,
+          pickerPeriod.orderIndex
+        );
 
-            <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-                {(['all', 'facil', 'media', 'dificil'] as const).map((lvl) => {
-                  const availableForLevel = pendingCourses
-                    .filter((c) => !scheduledNormCodes.has(normalizeCodeKey(c.code)))
-                    .filter((c) => lvl === 'all' || c.difficulty === lvl).length;
-                  return (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => setPickerDiffFilter(lvl)}
-                      className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
-                        pickerDiffFilter === lvl
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      {lvl === 'all' ? 'Todas' : lvl === 'facil' ? 'Fáciles' : lvl === 'dificil' ? 'Difíciles' : 'Medias'} ({availableForLevel})
-                    </button>
-                  );
-                })}
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-xl max-h-[80vh] flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Agregar Unidad Pendiente a {pickerPeriod.label}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Carga actual: {pickerCurrentUv}/{maxUvPerPeriod} UV · Solo muestra asignaturas pendientes sin duplicar.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerPlanId(null)}
+                  className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            </div>
 
-            <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 flex-1">
-              {pendingCourses
-                .filter((c) => !scheduledNormCodes.has(normalizeCodeKey(c.code)))
-                .filter((c) => pickerDiffFilter === 'all' || c.difficulty === pickerDiffFilter)
-                .map((c) => {
-                  const completedBefore = getCompletedCodesBeforePeriod(
-                    courses,
-                    plans,
-                    pickerPeriod.orderIndex
-                  );
-                  const unmet = getCourseUnmetPrerequisites(c, completedBefore);
-                  return (
-                    <div
-                      key={c.id}
-                      className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs flex-wrap">
-                          <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                            {c.code}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                          <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                            {c.uv} UV
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            {getCourseTypeLabel(c.courseType)}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                          <DifficultyText difficulty={c.difficulty} />
-                        </div>
-                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                          {c.name}
-                        </p>
-                        {unmet.length > 0 && (
-                          <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
-                            Requisito pendiente: {unmet.join(', ')}
-                          </p>
-                        )}
-                      </div>
+              <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                  {(['all', 'facil', 'media', 'dificil'] as const).map((lvl) => {
+                    const availableForLevel = pendingCourses
+                      .filter((c) => !scheduledNormCodes.has(normalizeCodeKey(c.code)))
+                      .filter((c) => lvl === 'all' || c.difficulty === lvl).length;
+                    return (
                       <button
+                        key={lvl}
                         type="button"
-                        onClick={async () => {
-                          await handleAddCourseToPeriod(pickerPeriod, c.id);
-                          setPickerPlanId(null);
-                        }}
-                        className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg shrink-0"
+                        onClick={() => setPickerDiffFilter(lvl)}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                          pickerDiffFilter === lvl
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
                       >
-                        Agregar
+                        {lvl === 'all' ? 'Todas' : lvl === 'facil' ? 'Fáciles' : lvl === 'dificil' ? 'Difíciles' : 'Medias'} ({availableForLevel})
                       </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 flex-1">
+                {pendingCourses
+                  .filter((c) => !scheduledNormCodes.has(normalizeCodeKey(c.code)))
+                  .filter((c) => pickerDiffFilter === 'all' || c.difficulty === pickerDiffFilter)
+                  .map((c) => {
+                    const unmet = getCourseUnmetPrerequisites(
+                      c,
+                      pickerCompletedBefore,
+                      knownNormCodes
+                    );
+                    const exceedsUv =
+                      pickerAssigned.length > 0 && pickerCurrentUv + c.uv > maxUvPerPeriod;
+                    const blockedByPrereq = respectPrerequisites && unmet.length > 0;
+                    const disabled = blockedByPrereq || exceedsUv;
+
+                    return (
+                      <div
+                        key={c.id}
+                        className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs flex-wrap">
+                            <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                              {c.code}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {c.uv} UV
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {getCourseTypeLabel(c.courseType)}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <DifficultyText difficulty={c.difficulty} />
+                          </div>
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                            {c.name}
+                          </p>
+                          {unmet.length > 0 && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                              Requisito pendiente: {unmet.join(', ')}
+                            </p>
+                          )}
+                          {exceedsUv && (
+                            <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
+                              Excedería el límite de {maxUvPerPeriod} UV ({pickerCurrentUv + c.uv} UV)
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={async () => {
+                            await handleAddCourseToPeriod(pickerPeriod, c.id);
+                            setPickerPlanId(null);
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg shrink-0"
+                        >
+                          {blockedByPrereq ? 'Bloqueada' : exceedsUv ? 'Sin UV' : 'Agregar'}
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

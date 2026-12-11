@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  User,
 } from 'lucide-react';
 import { DifficultyText } from '../components/DifficultyText';
 import { QrEnrollmentPanel, type QrProfileExtractedInfo } from '../components/QrEnrollmentPanel';
@@ -25,6 +26,7 @@ import {
 import type { SampleCourseSeed } from '../data/samplePensums';
 import {
   computeProjectedPeriodStats,
+  formatInstructorAsLic,
   getCourseTypeLabel,
   isCourseInProgress,
   type CourseRecord,
@@ -52,6 +54,7 @@ interface InProgressViewProps {
   onOpenCourseForm: (course: CourseRecord | null) => void;
   onOpenCampusImport: () => void;
   onOpenUnahLink: () => void;
+  onSyncUnahNow?: () => Promise<void>;
   onLookupCampusCourse: (course: CourseRecord) => void;
   onSaveQrProfileUrl: (url: string) => Promise<void>;
   onSyncQrCourses: (
@@ -96,6 +99,7 @@ export function InProgressView({
   onOpenCourseForm,
   onOpenCampusImport,
   onOpenUnahLink,
+  onSyncUnahNow,
   onLookupCampusCourse,
   onSaveQrProfileUrl,
   onSyncQrCourses,
@@ -114,6 +118,7 @@ export function InProgressView({
   );
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Enrollment catalog tabs
@@ -263,7 +268,7 @@ export function InProgressView({
             </h1>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Muestra únicamente las clases que estás cursando actualmente y refleja los puntajes oficiales proporcionados por Campus Virtual UNAH (sin edición manual de notas).
+            Aquí se muestran las clases que estás cursando en el Campus Virtual con sus puntos acumulados. Permanecen siempre visibles en este apartado esperando la aprobación a partir del 65% hasta pasar oficialmente al portal de Registro UNAH.
           </p>
         </div>
 
@@ -286,11 +291,32 @@ export function InProgressView({
           </div>
           <button
             type="button"
-            onClick={onOpenUnahLink}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap"
+            disabled={syncingNow}
+            onClick={() => {
+              if (profile?.unahLinked && onSyncUnahNow) {
+                setSyncingNow(true);
+                setError(null);
+                void onSyncUnahNow()
+                  .catch((err) => {
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : 'No se pudo actualizar tus clases desde Campus Virtual.'
+                    );
+                  })
+                  .finally(() => setSyncingNow(false));
+              } else {
+                onOpenUnahLink();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
           >
-            <Link2 className="w-3.5 h-3.5" />
-            {profile?.unahLinked ? 'Sincronizar Campus UNAH' : 'Vincular Cuenta UNAH'}
+            {syncingNow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+            {syncingNow
+              ? 'Sincronizando Campus...'
+              : profile?.unahLinked
+                ? 'Sincronizar Campus UNAH'
+                : 'Vincular Cuenta UNAH'}
           </button>
           <button
             type="button"
@@ -334,7 +360,7 @@ export function InProgressView({
       {/* 3-Card Live Summary */}
       <section aria-label="Resumen del período en curso" className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Clases Matriculadas en Curso</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Clases en Campus Virtual</p>
           <p className="mt-1.5 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {projected.inProgressCourses.length}
             <span className="text-sm font-sans font-normal text-slate-500 dark:text-slate-400 ml-2">
@@ -342,21 +368,21 @@ export function InProgressView({
             </span>
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {projected.gradedCount} con puntaje Campus · {projected.ungradedCount} pendientes de puntaje
+            {projected.passingCount} con ≥65% esperando Registro · {projected.atRiskCount} acumulando (&lt;65%) · {projected.ungradedCount} sin puntaje
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Índice del Período en Curso · {projected.activePeriodLabel}
+            Promedio Acumulado Campus · {projected.activePeriodLabel}
           </p>
           <p className="mt-1.5 text-3xl font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400">
             {projected.inProgressUv > 0 ? `${projected.currentPeriodIndex.toFixed(2)}%` : '—'}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {projected.inProgressUv > 0
-              ? `Calculado automáticamente sobre ${projected.inProgressUv} UV con puntaje en Campus`
-              : 'Sincroniza tu cuenta o importa tu reporte de Campus Virtual'}
+              ? `Promedio sobre ${projected.inProgressUv} UV con puntos acumulados en Campus`
+              : 'Sincroniza tu cuenta o importa tus puntos acumulados de Campus Virtual'}
           </p>
         </div>
 
@@ -407,11 +433,11 @@ export function InProgressView({
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Listado de Clases en Curso ({projected.inProgressCourses.length})
+              Clases Activas en Campus Virtual ({projected.inProgressCourses.length})
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
               <Lock className="w-3 h-3 shrink-0" />
-              Los puntajes son de solo lectura y provienen de Campus Virtual UNAH. Cuando Registro UNAH cierre el período, pasarán a Clases Aprobadas.
+              Siempre visibles aquí con sus puntos acumulados esperando la aprobación a partir del 65%. Al aprobarse en el portal de Registro UNAH pasarán a Clases Aprobadas.
             </p>
           </div>
 
@@ -420,14 +446,15 @@ export function InProgressView({
               type="button"
               disabled={promoting || projected.passingCount === 0}
               onClick={() => void handlePromoteAll()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+              title="Usar únicamente cuando Registro UNAH ya haya cerrado y aprobado estas clases"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap"
             >
               {promoting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               )}
-              Cerrar Período (Pasar ≥65% a Aprobadas)
+              Pasar a Registro (≥65% ya aprobadas)
             </button>
           )}
         </div>
@@ -436,10 +463,10 @@ export function InProgressView({
           <div className="p-10 text-center space-y-3">
             <BookOpen className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" aria-hidden="true" />
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              No tienes clases marcadas en curso en este momento
+              No tienes clases activas en Campus Virtual en este momento
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Usa tu código QR arriba, sincroniza tu cuenta vinculada UNAH, importa tus puntajes desde Campus Virtual o selecciona clases pendientes de tu pensum abajo.
+              Usa tu código QR arriba, sincroniza tu cuenta vinculada UNAH, importa tus puntos acumulados desde Campus Virtual o selecciona clases pendientes de tu pensum abajo.
             </p>
           </div>
         ) : (
@@ -449,11 +476,11 @@ export function InProgressView({
                 <tr>
                   <th className="py-3 px-4">Código</th>
                   <th className="py-3 px-4">Asignatura / Unidad</th>
+                  <th className="py-3 px-4">Nota / Puntos (Meta 65%)</th>
                   <th className="py-3 px-4 text-right">UV</th>
                   <th className="py-3 px-4">Dificultad</th>
                   <th className="py-3 px-4">Período</th>
-                  <th className="py-3 px-4 text-right">Puntaje Campus (%)</th>
-                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4">Estado de Aprobación</th>
                   <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
@@ -471,17 +498,109 @@ export function InProgressView({
                         {course.code}
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900 dark:text-slate-100">{course.name}</div>
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            {course.name}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <User className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
+                            {course.instructorName?.trim() ? (
+                              <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                                {formatInstructorAsLic(course.instructorName)}
+                              </strong>
+                            ) : (
+                              <>
+                                <span>
+                                  Docente:{' '}
+                                  <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                                    Por sincronizar
+                                  </strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenCourseForm(course)}
+                                  className="ml-0.5 text-[10px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                                >
+                                  (Ingresar)
+                                </button>
+                              </>
+                            )}
+                          </span>
+                        </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           {getCourseTypeLabel(course.courseType)}
                           {course.prerequisites.length > 0 && (
                             <span className="font-mono"> · Req: {course.prerequisites.join(', ')}</span>
                           )}
                         </div>
-                        {course.campusSummary && (
-                          <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-1 line-clamp-2">
-                            {course.campusSummary}
-                          </p>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap min-w-[175px]">
+                        {hasGrade ? (
+                          <div className="space-y-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span
+                                className={`font-mono font-bold tabular-nums ${
+                                  isPassing
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-indigo-700 dark:text-indigo-300'
+                                }`}
+                              >
+                                {course.grade} / 100 pts
+                              </span>
+                              <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {course.grade}%
+                              </span>
+                            </div>
+                            <svg
+                              viewBox="0 0 100 10"
+                              className="w-full h-2.5 overflow-visible"
+                              role="img"
+                              aria-label={`${course.grade} puntos acumulados de 100, meta de aprobación 65%`}
+                            >
+                              <rect
+                                x="0"
+                                y="2"
+                                width="100"
+                                height="6"
+                                rx="3"
+                                className="fill-slate-200 dark:fill-slate-700"
+                              />
+                              <rect
+                                x="0"
+                                y="2"
+                                width={Math.min(100, Math.max(0, course.grade))}
+                                height="6"
+                                rx="3"
+                                className={
+                                  isPassing
+                                    ? 'fill-emerald-500 dark:fill-emerald-400'
+                                    : 'fill-indigo-500 dark:fill-indigo-400'
+                                }
+                              />
+                              <line
+                                x1="65"
+                                y1="0"
+                                x2="65"
+                                y2="10"
+                                strokeWidth="1.8"
+                                className="stroke-amber-600 dark:stroke-amber-400"
+                              />
+                            </svg>
+                            <p className="text-[10px] font-medium tabular-nums text-slate-500 dark:text-slate-400">
+                              {isPassing
+                                ? 'Meta ≥65% alcanzada'
+                                : `Faltan ${65 - course.grade} pts para 65%`}
+                            </p>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onLookupCampusCourse(course)}
+                            className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline cursor-pointer"
+                          >
+                            0 / 100 pts · Consultar Campus
+                          </button>
                         )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
@@ -493,34 +612,19 @@ export function InProgressView({
                       <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                         {course.approvedPeriod || currentPeriod}
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {hasGrade ? (
-                          <span
-                            className={`font-mono font-bold tabular-nums ${
-                              isPassing
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-rose-700 dark:text-rose-400'
-                            }`}
-                          >
-                            {course.grade}%
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onLookupCampusCourse(course)}
-                            className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline cursor-pointer"
-                          >
-                            Pendiente Campus
-                          </button>
-                        )}
-                      </td>
                       <td className="py-3 px-4 whitespace-nowrap font-semibold">
                         {!hasGrade ? (
-                          <span className="text-slate-500 dark:text-slate-400">Sin puntaje aún</span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            En Campus · Esperando puntos (≥65%)
+                          </span>
                         ) : isPassing ? (
-                          <span className="text-emerald-700 dark:text-emerald-400">Aprobando (≥65%)</span>
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            ≥65% logrado · Esperando Registro
+                          </span>
                         ) : (
-                          <span className="text-rose-700 dark:text-rose-400">En riesgo (&lt;65%)</span>
+                          <span className="text-amber-700 dark:text-amber-400">
+                            Acumulando hacia 65% ({course.grade}%)
+                          </span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -538,9 +642,10 @@ export function InProgressView({
                               type="button"
                               disabled={busyKey === course.id}
                               onClick={() => void handleApproveSingle(course)}
+                              title="Marcar aprobada solo si ya aparece en el portal de Registro UNAH"
                               className="px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-md transition-colors"
                             >
-                              Pasar a Aprobada
+                              Ya en Registro
                             </button>
                           )}
                           <button

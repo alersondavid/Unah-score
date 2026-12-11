@@ -792,13 +792,15 @@ function sanitizeExtractedStudentName(raw: string): string {
   if (
     cleaned.length < 5 ||
     cleaned.length > 120 ||
+    /^[a-záéíóúñü]/.test(cleaned) ||
+    /^(?:a|al|del?|el|la|los|las|en|por|para|con)\s+/i.test(cleaned) ||
     /\d/.test(cleaned) ||
     cleaned.includes('@') ||
     cleaned.includes('_') ||
     (!cleaned.includes(' ') && cleaned.includes('.')) ||
     /\b[a-z0-9_-]+\.[a-z0-9_-]+\b/i.test(cleaned) ||
     /https?:\/\/|www\./i.test(cleaned) ||
-    /\b(?:ingresar|acceder|entrar|salir|cerrar|aceptar|enviar|cancelar|guardar|buscar|continuar|registrarse|recuperar|invitado|guest|perfil|inicio|men[uú]|ayuda|volver|actualizar|sincronizar|iniciar\s+sesi|cerrar\s+sesi|contrase[nñ]?a?|registro\s+unah|sistema\s+de\s+registro|campus\s+virtual|universidad\s+nacional|olvid[oó]|ver\s+perfil|p[aá]gina\s+principal|tablero|[aá]rea\s+personal|forma\s*0?3|historial\s+acad|art[ií]culo\s*140|voae|no\s+disponible|sin\s+nombre|no\s+encontrad[oa]|no\s+aplica|sin\s+datos|ingenier[ií]a|licenciatura|facultad|carrera|departamento|plan\s+de\s+estudio|ciudad\s+universitaria|centro\s+regional|valle\s+de\s+sula|incorrect[oa]|inv[aá]lid[oa]|credencial(?:es)?|personal\s+unah|docente|catedr[aá]tico|moodle|login|logout|signin|signup|submit|correo\s+institucional|dipp)\b/i.test(
+    /\b(?:ingresar|acceder|entrar|salir|cerrar|aceptar|enviar|cancelar|guardar|buscar|continuar|registrarse|recuperar|invitado|guest|perfil|inicio|men[uú]|ayuda|volver|actualizar|sincronizar|iniciar\s+sesi|cerrar\s+sesi|contrase[nñ]?a?|registro\s+unah|sistema\s+de\s+registro|campus\s+virtual|universidad\s+nacional|olvid[oó]|ver\s+perfil|p[aá]gina\s+principal|tablero|[aá]rea\s+personal|forma\s*0?3|historial\s+acad|art[ií]culo\s*140|voae|no\s+disponible|sin\s+nombre|no\s+encontrad[oa]|no\s+aplica|sin\s+datos|ingenier[ií]a|licenciatura|facultad|carrera|departamento|plan\s+de\s+estudio|ciudad\s+universitaria|centro\s+regional|valle\s+de\s+sula|incorrect[oa]|inv[aá]lid[oa]|credencial(?:es)?|personal\s+unah|docente|catedr[aá]tico|moodle|login|logout|signin|signup|submit|correo\s+institucional|dipp|asignatura|estad[ií]stica|sociolog[ií]a|psicolog[ií]a|espa[nñ]ol|ingl[eé]s|matem[aá]tica|filosof[ií]a|historia|pedagog[ií]a|introducci[oó]n|bienvenid|unidad\s+\d|tema\s+\d|curso\s+de|programa\s+de|objetivo|silabo)\b/i.test(
       cleaned
     ) ||
     /^(?:estudiante\s+unah|usuario|estudiante|alumno|nombre(?:\s+completo)?|nombres?|apellidos?|unah)$/i.test(
@@ -821,6 +823,170 @@ function sanitizeExtractedStudentName(raw: string): string {
   }
 
   return cleaned;
+}
+
+function sanitizeExtractedInstructorName(raw: string): string {
+  const withoutAvatarMarkup = String(raw ?? '')
+    .replace(/<span[^>]*class=["'][^"']*userinitials[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, ' ')
+    .replace(/<img\b[^>]*>/gi, ' ');
+
+  const cleaned = decodeBasicHtmlEntities(withoutAvatarMarkup)
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[!¡?¿]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(
+      /^(?:docente|catedr[aá]tic[oa]|profesor(?:a)?(?:\s+con\s+permiso\s+de\s+edici[oó]n)?|tutor(?:a)?|facilitador(?:a)?|instructor(?:a)?|maestr[oa])\s*(?:[:|,-]+|\s+(?=[A-ZÁÉÍÓÚÑÜ]))\s*/i,
+      ''
+    )
+    .replace(/^(?:(?:M\.?Sc\.?|Ph\.?D\.?|Dr\.?a?\.?|Ing\.?|Lic\.?|Arq\.?|Mtr\.?|Abg\.?|Prof\.?)\s+)+/i, (m) => m.trim() + ' ')
+    .replace(/\s*(?:[|•·—–]+|\s+-\s+)\s*(?:ver\s+perfil|enviar\s+mensaje|mensaje|campus\s+virtual|moodle|profesor|docente|catedr[aá]tico)\b[\s\S]*$/i, '')
+    .replace(/^[-|:•·—–,\s]+|[-|:•·—–,\s]+$/g, '')
+    .trim();
+
+  if (
+    cleaned.length < 5 ||
+    cleaned.length > 110 ||
+    /\d/.test(cleaned) ||
+    cleaned.includes('@') ||
+    cleaned.includes('_') ||
+    /https?:\/\/|www\./i.test(cleaned) ||
+    /\b(?:participantes|todos\s+los|seleccionar|ninguno|calificaciones|campus\s+virtual|sin\s+docente|por\s+asignar|no\s+disponible|no\s+aplica|moodle|estudiante|student|invitado|guest|iniciar\s+sesi|cerrar\s+sesi|ver\s+perfil|actualizar|tabla\s+de\s+participantes|mostrar\s+todos)\b/i.test(
+      cleaned
+    ) ||
+    /^(?:docente|catedr[aá]tic[oa]|profesor(?:a)?|tutor(?:a)?|instructor(?:a)?)$/i.test(cleaned)
+  ) {
+    return '';
+  }
+
+  const words = cleaned
+    .replace(/[,;:]+/g, ' ')
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        /^[A-Za-zÁÉÍÓÚÑÜáéíóúñü'.-]{2,}$/.test(w) &&
+        !/^(?:de|la|el|y|o|en|al|del|los|las|un|una)$/i.test(w)
+    );
+  if (words.length < 2) {
+    return '';
+  }
+
+  const normalizedSegments = cleaned
+    .split(/\s*[\/;|]\s*/)
+    .map((seg) => {
+      let s = seg
+        .replace(/^(?:docente|catedr[aá]tic[oa]|tutor(?:a)?|instructor(?:a)?)\s*[:\-]?\s*/i, '')
+        .replace(/^(?:lic(?:enciado|enciada|da)?|prof(?:esor|esora|a)?)\.?\s+/i, '')
+        .replace(/^(?:dr|dra|ing|msc|mgtr|arq|abg)\.?\s+/i, '')
+        .trim();
+      if (!s) return '';
+      const letters = s.replace(/[^A-Za-zÁÉÍÓÚÑÜáéíóúñü]/g, '');
+      if (letters.length >= 2 && !/[a-záéíóúñü]/.test(letters)) {
+        const particles = new Set(['de', 'del', 'la', 'las', 'los', 'y', 'san']);
+        s = s
+          .split(/\s+/)
+          .map((w, idx) => {
+            const lw = w.toLocaleLowerCase('es-HN');
+            if (idx > 0 && particles.has(lw)) return lw;
+            return lw.charAt(0).toLocaleUpperCase('es-HN') + lw.slice(1);
+          })
+          .join(' ');
+      }
+      return `Lic. ${s}`;
+    })
+    .filter(Boolean);
+
+  return normalizedSegments.join(' / ').slice(0, 120);
+}
+
+function extractInstructorFromMoodleParticipantsHtml(html: string): string {
+  if (!html || !/<tr\b/i.test(html)) return '';
+  const trMatches = Array.from(html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi));
+  const teachers: string[] = [];
+
+  for (const tr of trMatches) {
+    const rowHtml = tr[1];
+    const isTeacherRole =
+      /\b(?:profesor(?:a)?|docente|editingteacher|teacher|tutor(?:a)?|catedr[aá]tic[oa]|facilitador(?:a)?|instructor(?:a)?)\b/i.test(
+        rowHtml
+      );
+    const isStudentRole = /\b(?:estudiante|student)\b/i.test(rowHtml) && !isTeacherRole;
+    if (!isTeacherRole || isStudentRole) continue;
+
+    // Extract anchor link inside the row pointing to user profile / view.php
+    const userAnchors = Array.from(
+      rowHtml.matchAll(/<a\b[^>]*href=["'][^"']*\/user\/(?:view|profile)\.php[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi)
+    );
+    for (const ua of userAnchors) {
+      const candidate = sanitizeExtractedInstructorName(ua[1]);
+      if (candidate && !teachers.includes(candidate)) {
+        teachers.push(candidate);
+        break;
+      }
+    }
+
+    if (teachers.length === 0) {
+      const cellMatches = Array.from(rowHtml.matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi));
+      for (const cm of cellMatches) {
+        if (/id=["']user-index|colroles|roles/i.test(cm[0])) continue;
+        const candidate = sanitizeExtractedInstructorName(cm[1]);
+        if (candidate && !teachers.includes(candidate)) {
+          teachers.push(candidate);
+          break;
+        }
+      }
+    }
+  }
+
+  if (teachers.length === 0) return '';
+  return teachers.slice(0, 2).join(' / ').slice(0, 120);
+}
+
+function extractInstructorFromMoodleCourseHtml(htmlOrText: string): string {
+  if (!htmlOrText) return '';
+  const teachers: string[] = [];
+
+  // Moodle <ul class="teachers"> or .course-contacts block
+  const teachersListRe = /<ul\b[^>]*class=["'][^"']*(?:teachers|course-contacts)[^"']*["'][^>]*>([\s\S]*?)<\/ul>/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = teachersListRe.exec(htmlOrText)) !== null) {
+    const anchorRe = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
+    let am: RegExpExecArray | null;
+    while ((am = anchorRe.exec(tm[1])) !== null) {
+      const candidate = sanitizeExtractedInstructorName(am[1]);
+      if (candidate && !teachers.includes(candidate)) {
+        teachers.push(candidate);
+      }
+    }
+    if (teachers.length === 0) {
+      const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+      let lm: RegExpExecArray | null;
+      while ((lm = liRe.exec(tm[1])) !== null) {
+        const candidate = sanitizeExtractedInstructorName(lm[1]);
+        if (candidate && !teachers.includes(candidate)) {
+          teachers.push(candidate);
+        }
+      }
+    }
+  }
+
+  if (teachers.length > 0) {
+    return teachers.slice(0, 2).join(' / ').slice(0, 120);
+  }
+
+  // Fallback plain-text teacher labels ("Docente: ...", "Catedrático: ...", "Profesor: ...")
+  const plain = /<[a-z][\s\S]*>/i.test(htmlOrText)
+    ? htmlToStructuredText(htmlOrText)
+    : htmlOrText;
+  const labelRe =
+    /\b(?:Docente|Catedr[aá]tic[oa]|Profesor(?:a)?|Tutor(?:a)?)\s*[:\-]\s*([A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'.\s]{4,75})(?:\r?\n|$|\s{2,})/gi;
+  let lm2: RegExpExecArray | null;
+  while ((lm2 = labelRe.exec(plain)) !== null) {
+    const candidate = sanitizeExtractedInstructorName(lm2[1]);
+    if (candidate) return candidate;
+  }
+
+  return '';
 }
 
 const GENERIC_UNAH_SUPPORT_EMAIL_RE =
@@ -1100,7 +1266,7 @@ function extractStudentNameFromHtml(rawHtml: string, plainText = ''): string {
     }
 
     const htmlGreetingRe =
-      /(?:Bienvenid[oa@x](?:\s*\(a\))?|Hola)\s*[,:]?\s*(?:<[^>]{1,120}>\s*){0,4}([A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'. -]{4,95})/gi;
+      /(?:[Bb]ienvenid[oa@x](?:\/[oa])?(?:\s*\(a\))?|[Hh]ola)\s*[,:]?\s*(?:<[^>]{1,120}>\s*){0,4}([A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'. -]{4,95})/g;
     while ((m = htmlGreetingRe.exec(cleanHtmlNoScripts)) !== null) {
       candidates.push(m[1]);
     }
@@ -1431,13 +1597,196 @@ interface DeterministicRegistroRow {
   courseType: CourseType;
 }
 
+function extractRegistroHtmlTableRows(
+  rawHtml: string,
+  existingByNorm: Map<string, { code: string; name: string }>
+): { rows: DeterministicRegistroRow[]; detectedCareer: string } {
+  if (!rawHtml || !/<tr\b/i.test(rawHtml)) {
+    return { rows: [], detectedCareer: '' };
+  }
+
+  const detectedCareer = extractCareerFromRegistroText(htmlToStructuredText(rawHtml));
+  const rows: DeterministicRegistroRow[] = [];
+  const seenKey = new Set<string>();
+
+  const tableMatches = Array.from(rawHtml.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi));
+  const candidates = tableMatches.length > 0 ? tableMatches.map((m) => m[1]) : [rawHtml];
+
+  const cleanCell = (raw: string) =>
+    htmlToStructuredText(raw).replace(/\s+/g, ' ').trim();
+
+  for (const tableHtml of candidates) {
+    const trList = Array.from(tableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)).map((tr) =>
+      Array.from(tr[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)).map((c) => cleanCell(c[1]))
+    );
+    if (trList.length < 2) continue;
+
+    let colCode = -1;
+    let colName = -1;
+    let colUv = -1;
+    let colYear = -1;
+    let colPeriod = -1;
+    let colGrade = -1;
+    let colObs = -1;
+    let headerRowIdx = -1;
+
+    for (let r = 0; r < Math.min(4, trList.length); r++) {
+      const hdr = trList[r].map((h) =>
+        h
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .trim()
+      );
+      const findCol = (re: RegExp) => hdr.findIndex((h) => re.test(h));
+      const cCode = findCol(/\b(?:cod(?:igo)?|clave)\b/);
+      const cName = findCol(/\b(?:asignatura|materia|curso|clase|nombre)\b/);
+      const cYear = findCol(/\b(?:ano|anio|year)\b/);
+      const cPeriod = findCol(/\b(?:periodo|pac|semestre|trimestre)\b/);
+      const cGrade = findCol(/\b(?:calificaci[oó]n(?:es)?|nota|puntaje|promedio)\b/);
+      const cObs = findCol(/\b(?:obs(?:ervaci[oó]n)?|estado|resultado)\b/);
+      const cUv = findCol(/\b(?:u\.?\s*v\.?|uv|unidades|creditos)\b/);
+
+      if (cCode !== -1 && (cGrade !== -1 || cObs !== -1 || cPeriod !== -1)) {
+        colCode = cCode;
+        colName = cName;
+        colUv = cUv;
+        colYear = cYear;
+        colPeriod = cPeriod;
+        colGrade = cGrade;
+        colObs = cObs;
+        headerRowIdx = r;
+        break;
+      }
+    }
+
+    if (headerRowIdx === -1) continue;
+
+    for (let r = headerRowIdx + 1; r < trList.length; r++) {
+      const cells = trList[r];
+      if (cells.length < 4) continue;
+      const rawCodeCell = (cells[colCode] || '').trim().toUpperCase();
+      const codeMatch = rawCodeCell.match(/\b([A-Z]{2,6}-?\d{2,4}[A-Z]?)\b/);
+      if (!codeMatch?.[1]) continue;
+
+      const normCode = normalizeCourseCode(codeMatch[1]);
+      const matched = existingByNorm.get(normCode);
+      const code = matched ? matched.code : formatStandardUnahCode(codeMatch[1]);
+
+      const rawName = colName !== -1 ? cells[colName] || '' : '';
+      const name = (matched ? matched.name : rawName).replace(/\s+/g, ' ').trim().slice(0, 160);
+      if (name.length < 2) continue;
+
+      const rawUvNum =
+        colUv !== -1
+          ? Number((cells[colUv] || '').replace(',', '.').replace(/[^\d.]/g, ''))
+          : 4;
+      const uv = Math.min(12, Math.max(1, Math.round(Number.isNaN(rawUvNum) || rawUvNum <= 0 ? 4 : rawUvNum)));
+
+      let yearToken = colYear !== -1 ? (cells[colYear] || '').match(/\b(19\d{2}|20\d{2})\b/)?.[1] || '' : '';
+      let periodToken = colPeriod !== -1 ? (cells[colPeriod] || '').trim() : '';
+
+      if (!yearToken && periodToken) {
+        const inlineYear = periodToken.match(/\b(19\d{2}|20\d{2})\b/);
+        if (inlineYear?.[1]) {
+          yearToken = inlineYear[1];
+          periodToken = periodToken.replace(inlineYear[1], '').replace(/[-/\s]+/g, ' ').trim();
+        }
+      }
+      if (!yearToken) {
+        const rowYearCell = cells.find((c) => /^\s*(?:19\d{2}|20\d{2})\s*$/.test(c));
+        if (rowYearCell) yearToken = rowYearCell.trim();
+      }
+
+      const period = yearToken && periodToken
+        ? normalizePacLabel(yearToken, periodToken).slice(0, 48)
+        : yearToken
+          ? yearToken
+          : periodToken.slice(0, 48);
+
+      const rawGradeStr = colGrade !== -1 ? (cells[colGrade] || '').replace(',', '.').trim() : '';
+      const numericGrade = Number(rawGradeStr.replace(/[^\d.-]/g, ''));
+      const grade =
+        rawGradeStr &&
+        !Number.isNaN(numericGrade) &&
+        rawGradeStr !== '-' &&
+        !rawGradeStr.includes('--') &&
+        numericGrade >= 0 &&
+        numericGrade <= 100
+          ? Math.round(numericGrade)
+          : null;
+
+      let observation = (colObs !== -1 ? cells[colObs] || '' : '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z]/g, '');
+      if (observation === 'APROBADA' || observation === 'APROBADO') observation = 'APR';
+      if (observation === 'REPROBADA' || observation === 'REPROBADO') observation = 'RPB';
+      if (!observation && grade !== null && grade >= 65) observation = 'APR';
+      if (!observation) continue;
+
+      const dedupKey = `${normCode}|${period}|${observation}`;
+      if (seenKey.has(dedupKey)) continue;
+      seenKey.add(dedupKey);
+
+      rows.push({
+        code,
+        name,
+        grade,
+        uv,
+        period,
+        observation: observation.slice(0, 24),
+        matchedExistingCode: matched ? matched.code : '',
+        courseType: inferCourseTypeServer(name),
+      });
+    }
+  }
+
+  return { rows, detectedCareer };
+}
+
+function formatCoursePeriodWithYear(periodRaw: string, yearRaw?: string): string {
+  const periodClean = String(periodRaw ?? '').trim();
+  const explicitYear =
+    String(yearRaw ?? '').match(/\b(19\d{2}|20\d{2})\b/)?.[1] ||
+    periodClean.match(/\b(19\d{2}|20\d{2})\b/)?.[1] ||
+    '';
+
+  if (!explicitYear) {
+    return periodClean.slice(0, 48);
+  }
+  if (periodClean.includes(explicitYear) && /PAC/i.test(periodClean)) {
+    return periodClean.slice(0, 48);
+  }
+  const pacToken = periodClean
+    .replace(explicitYear, '')
+    .replace(/\bPAC\b/gi, '')
+    .replace(/[-/\s]+/g, ' ')
+    .trim();
+  if (/^(?:0?[123]|I{1,3})$/i.test(pacToken)) {
+    return normalizePacLabel(explicitYear, pacToken).slice(0, 48);
+  }
+  if (pacToken) {
+    return `${explicitYear} - ${pacToken}`.slice(0, 48);
+  }
+  return explicitYear;
+}
+
 function extractRegistroUnahDeterministic(
   rawInput: string,
-  existingCourses: Array<{ code: string; name: string }>
+  existingCourses: Array<{ code: string; name: string }>,
+  rawHtml = ''
 ): { rows: DeterministicRegistroRow[]; detectedCareer: string } {
   const existingByNorm = new Map<string, { code: string; name: string }>();
   for (const c of existingCourses) {
     existingByNorm.set(normalizeCourseCode(c.code), c);
+  }
+
+  if (rawHtml) {
+    const htmlParsed = extractRegistroHtmlTableRows(rawHtml, existingByNorm);
+    if (htmlParsed.rows.length > 0) {
+      return htmlParsed;
+    }
   }
 
   const detectedCareer = extractCareerFromRegistroText(rawInput);
@@ -1445,9 +1794,11 @@ function extractRegistroUnahDeterministic(
   const rows: DeterministicRegistroRow[] = [];
 
   const patternA =
-    /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+\d{3,5})?\s+(20\d{2}|19\d{2})\s+(0?[123]|I{1,3})\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
+    /^(?:\d{1,3}\s+)?([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+[A-Z0-9-]{2,8})?\s+(20\d{2}|19\d{2})\s+(0?[123]|I{1,3})\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
   const patternB =
-    /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+\d{3,5})?\s+(20\d{2}|19\d{2})\s*[-/]\s*(0?[123]|I{1,3})(?:\s*PAC)?\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
+    /^(?:\d{1,3}\s+)?([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(\d{1,2})(?:\s+[A-Z0-9-]{2,8})?\s+(20\d{2}|19\d{2})\s*[-/]\s*(0?[123]|I{1,3})(?:\s*PAC)?\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
+  const patternC =
+    /^(?:\d{1,3}\s+)?([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+(.+?)\s+(20\d{2}|19\d{2})\s+(0?[123]|I{1,3})\s+(\d{1,2})\s+(\d{1,3}(?:[.,]\d+)?|-+|S\/N)\s+(APR|RPB|NSP|ABD|EQV|SUF|REP|APROBADA|REPROBADA)\b/i;
 
   for (const rawLine of lines) {
     const cleanedLine = rawLine
@@ -1457,27 +1808,35 @@ function extractRegistroUnahDeterministic(
     if (cleanedLine.length < 12) continue;
 
     const m = cleanedLine.match(patternA) || cleanedLine.match(patternB);
-    if (!m) continue;
+    const mc = !m ? cleanedLine.match(patternC) : null;
+    if (!m && !mc) continue;
 
-    const rawCode = m[1];
+    const rawCode = (m ? m[1] : mc![1]);
+    const rawTitle = (m ? m[2] : mc![2]);
+    const rawUv = (m ? m[3] : mc![5]);
+    const rawYear = (m ? m[4] : mc![3]);
+    const rawPeriod = (m ? m[5] : mc![4]);
+    const rawGrade = (m ? m[6] : mc![6]);
+    const rawObs = (m ? m[7] : mc![7]);
+
     const normCode = normalizeCourseCode(rawCode);
     const matched = existingByNorm.get(normCode);
     const code = matched ? matched.code : formatStandardUnahCode(rawCode);
 
-    const name = (matched ? matched.name : m[2]).replace(/\s+/g, ' ').trim().slice(0, 160);
+    const name = (matched ? matched.name : rawTitle).replace(/\s+/g, ' ').trim().slice(0, 160);
     if (name.length < 2) continue;
 
-    const uv = Math.min(12, Math.max(1, Math.round(Number(m[3]) || 4)));
-    const period = normalizePacLabel(m[4], m[5]).slice(0, 48);
+    const uv = Math.min(12, Math.max(1, Math.round(Number(rawUv) || 4)));
+    const period = normalizePacLabel(rawYear, rawPeriod).slice(0, 48);
 
-    const gradeToken = m[6].replace(',', '.');
+    const gradeToken = rawGrade.replace(',', '.');
     const numericGrade = Number(gradeToken);
     const grade =
       !Number.isNaN(numericGrade) && gradeToken !== '-' && !gradeToken.includes('--')
         ? Math.min(100, Math.max(0, Math.round(numericGrade)))
         : null;
 
-    let observation = m[7].trim().toUpperCase();
+    let observation = rawObs.trim().toUpperCase();
     if (observation === 'APROBADA') observation = 'APR';
     if (observation === 'REPROBADA') observation = 'RPB';
 
@@ -1683,7 +2042,7 @@ function discoverRegistroPostBackTargets(html: string): RegistroPostBackTarget[]
   const targets: RegistroPostBackTarget[] = [];
   const seen = new Set<string>();
   const priorityRe =
-    /perfil|carnet|credencial|foto|voae|art[íi]culo\s*140|art\.?\s*140|horas\s*(?:voae|140)|correo|datos|identidad|informaci/i;
+    /forma\s*0?3|matr[ií]cula|asignaturas\s+matric|calificaciones\s+del\s+per[ií]odo|perfil|carnet|credencial|foto|voae|art[íi]culo\s*140|art\.?\s*140|horas\s*(?:voae|140)|correo|datos|identidad|informaci/i;
   const excludeRe = /logout|salir|cerrar|cancelar|eliminar|recuperar/i;
 
   const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
@@ -1742,7 +2101,7 @@ function discoverRegistroPostBackTargets(html: string): RegistroPostBackTarget[]
     }
   }
 
-  return targets.slice(0, 4);
+  return targets.slice(0, 8);
 }
 
 async function executeAspNetPostBack(
@@ -2178,6 +2537,7 @@ interface UnahSyncCourse {
   difficultyReason: string;
   matchedExistingCode: string;
   campusSummary?: string;
+  instructorName?: string;
 }
 
 interface VoaeActivitySummary {
@@ -2194,6 +2554,7 @@ interface PortalSyncOutcome {
   message: string;
   courses: UnahSyncCourse[];
   enrolledCourses?: UnahSyncCourse[];
+  campusHandoffOutcome?: PortalSyncOutcome | null;
   art140Hours?: Art140HoursServer;
   voaeActivities?: VoaeActivitySummary[];
   detectedCareer?: string;
@@ -2205,27 +2566,165 @@ interface PortalSyncOutcome {
   carnetImageUrl?: string;
 }
 
+function parseUnahCourseShortnamePeriod(rawShortname: string): {
+  code: string;
+  period: string;
+} | null {
+  const m = String(rawShortname || '').match(/\b([A-Z]{2,6}-?\d{2,4}[A-Z]?)-(\d{3,4})-(\d{1,2})-(20\d{2})\b/i);
+  if (!m) return null;
+  return {
+    code: formatStandardUnahCode(m[1]),
+    period: normalizePacLabel(m[4], m[3]).slice(0, 48),
+  };
+}
+
+function extractForma03CampusHandoffLinks(rawHtml: string, baseUrl: string): string[] {
+  const links = new Set<string>();
+  const re = /<a\b[^>]*\bhref=["']([^"']*CampusVirtualCurso\.ashx[^"']*)["'][^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawHtml)) !== null) {
+    const rawHref = decodeBasicHtmlEntities((m[1] || '').trim());
+    if (!rawHref) continue;
+    try {
+      const resolved = new URL(rawHref, baseUrl);
+      if (isAllowedUnahHost(resolved.hostname)) {
+        links.add(resolved.toString());
+      }
+    } catch {
+      // Ignore malformed handoff href
+    }
+  }
+  return Array.from(links);
+}
+
 function extractForma03EnrolledCourses(
   rawTextOrHtml: string,
   existingCourses: Array<{ code: string; name: string }>
 ): UnahSyncCourse[] {
-  const plain = /<[a-z][\s\S]*>/i.test(rawTextOrHtml)
-    ? htmlToStructuredText(rawTextOrHtml)
-    : rawTextOrHtml;
+  const hasHtml = /<[a-z][\s\S]*>/i.test(rawTextOrHtml);
   const existingByNorm = new Map<string, { code: string; name: string }>();
   for (const c of existingCourses) {
     existingByNorm.set(normalizeCourseCode(c.code), c);
   }
 
-  const lines = plain.split(/\r?\n/);
   const result: UnahSyncCourse[] = [];
   const seen = new Set<string>();
+
+  if (hasHtml) {
+    // Capture PAC & Year map from CampusVirtualCurso.ashx links embedded in Forma 03 rows
+    const periodByNorm = new Map<string, string>();
+    const shortRe = /CampusVirtualCurso\.ashx\?c=([A-Z0-9-]+)/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = shortRe.exec(rawTextOrHtml)) !== null) {
+      const parsedShort = parseUnahCourseShortnamePeriod(sm[1]);
+      if (parsedShort) {
+        periodByNorm.set(normalizeCourseCode(parsedShort.code), parsedShort.period);
+      }
+    }
+
+    const fallbackYear =
+      rawTextOrHtml.match(/\b(20\d{2})\b/)?.[1] || String(new Date().getFullYear());
+
+    const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+    let tm: RegExpExecArray | null;
+    while ((tm = tableRe.exec(rawTextOrHtml)) !== null) {
+      const trMatches = Array.from(tm[1].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi));
+      if (trMatches.length < 2) continue;
+
+      const parsedRows = trMatches.map((tr) =>
+        Array.from(tr[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)).map((c) =>
+          decodeBasicHtmlEntities(c[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+        )
+      );
+
+      let headerIdx = -1;
+      let colCode = -1;
+      let colName = -1;
+      let colUv = -1;
+      let colPeriod = -1;
+      let colInstructor = -1;
+
+      for (let i = 0; i < Math.min(parsedRows.length, 4); i++) {
+        const rowLower = parsedRows[i].map((cell) => cell.toLowerCase());
+        const cIdx = rowLower.findIndex((h) => /^c[oó]d(?:\.|igo)?$|^asignatura\s*id$/i.test(h));
+        const nIdx = rowLower.findIndex((h) => /asignatura|materia|nombre|clase/i.test(h));
+        if (cIdx !== -1 && nIdx !== -1) {
+          headerIdx = i;
+          colCode = cIdx;
+          colName = nIdx;
+          colUv = rowLower.findIndex((h) => /^u\.?v\.?$|cr[eé]ditos/i.test(h));
+          colPeriod = rowLower.findIndex((h) => /per[ií]odo|pac/i.test(h));
+          colInstructor = rowLower.findIndex((h) => /docente|catedr[aá]tico|profesor|instructor|maestro/i.test(h));
+          break;
+        }
+      }
+
+      if (headerIdx === -1) continue;
+
+      for (let r = headerIdx + 1; r < parsedRows.length; r++) {
+        const cells = parsedRows[r];
+        if (cells.length <= Math.max(colCode, colName)) continue;
+        const rawCodeCell = (cells[colCode] || '').trim().toUpperCase();
+        const codeMatch = rawCodeCell.match(/\b([A-Z]{2,6}-?\d{2,4}[A-Z]?)\b/);
+        if (!codeMatch?.[1]) continue;
+
+        const norm = normalizeCourseCode(codeMatch[1]);
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+
+        const matched = existingByNorm.get(norm);
+        const code = matched ? matched.code : formatStandardUnahCode(codeMatch[1]);
+        const name = (matched ? matched.name : cells[colName] || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 160);
+        if (name.length < 3 || /^\d+$/.test(name)) continue;
+
+        const rawUvNum =
+          colUv !== -1
+            ? Number((cells[colUv] || '').replace(',', '.').replace(/[^\d.]/g, ''))
+            : 4;
+        const uv = Math.min(12, Math.max(1, Math.round(Number.isNaN(rawUvNum) || rawUvNum <= 0 ? 4 : rawUvNum)));
+
+        const rawPer = colPeriod !== -1 ? (cells[colPeriod] || '').trim() : '';
+        const period =
+          periodByNorm.get(norm) ||
+          (rawPer ? normalizePacLabel(fallbackYear, rawPer).slice(0, 48) : `${fallbackYear} - Período Actual`);
+        const instructorName =
+          colInstructor !== -1
+            ? sanitizeExtractedInstructorName(cells[colInstructor] || '')
+            : '';
+
+        result.push({
+          code,
+          name,
+          grade: 0,
+          uv,
+          period,
+          observation: 'FORMA03',
+          courseType: inferCourseTypeServer(name),
+          difficulty: 'media',
+          difficultyScore: 5,
+          difficultyReason: 'Clase matriculada oficialmente en Forma 03 (Registro UNAH).',
+          matchedExistingCode: matched ? matched.code : '',
+          campusSummary: 'Matriculada en Forma 03 · Pendiente de puntaje en Campus Virtual',
+          ...(instructorName ? { instructorName } : {}),
+        });
+      }
+    }
+    if (result.length > 0) {
+      return result;
+    }
+  }
+
+  const plain = hasHtml ? htmlToStructuredText(rawTextOrHtml) : rawTextOrHtml;
+  const lines = plain.split(/\r?\n/);
 
   for (const rawLine of lines) {
     const cleaned = rawLine.replace(/[\t;|]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (cleaned.length < 8) continue;
     const m = cleaned.match(
-      /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([A-ZÁÉÍÓÚÑ0-9 ,./()-]{3,110}?)(?:\s+(\d{1,2})\s*(?:UV)?\b|\s+\d{4}\b|$)/i
+      /^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([A-ZÁÉÍÓÚÑ0-9 ,./()-]{3,110}?)(?:\s+(\d{1,2})(?:\.\d{2})?\s*(?:UV)?\b|\s+\d{4}\b|$)/i
     );
     if (!m) continue;
     const rawCode = m[1];
@@ -3163,68 +3662,198 @@ function extractCampusCourseDetails(html: string): {
   grade: number;
   activities: CampusActivityRow[];
   campusSummary: string;
+  instructorName?: string;
 } {
-  const plain = htmlToStructuredText(html);
-  const lines = plain
-    .split(/\r?\n/)
-    .map((l) => l.replace(/\t+/g, '  ').trim())
-    .filter((l) => l.length >= 4);
-
   const activities: CampusActivityRow[] = [];
-  let totalCourseScore: number | null = null;
+  let explicitCourseTotal: number | null = null;
+  const unitTotals: number[] = [];
+  let leafNumericSum = 0;
+  let leafRangeMaxSum = 0;
+  let hasNumericLeaf = false;
 
-  for (const line of lines) {
-    const totalMatch = line.match(
-      /(?:Total\s+del\s+curso|Course\s+total|Calificaci[oó]n\s+total)\s+.*?(\d{1,3}(?:[.,]\d+)?)\s*%?/i
-    );
-    if (totalMatch?.[1]) {
-      const val = Number(totalMatch[1].replace(',', '.'));
-      if (!Number.isNaN(val) && val >= 0 && val <= 100) {
-        totalCourseScore = Math.round(val);
+  const parseLeadingNumber = (raw: string): number | null => {
+    const clean = decodeBasicHtmlEntities(raw).replace(',', '.').trim();
+    if (!clean || clean === '-' || clean === '--') return null;
+    const m = clean.match(/^(\d{1,3}(?:\.\d+)?)\b/);
+    if (!m?.[1]) return null;
+    const n = Number(m[1]);
+    return !Number.isNaN(n) && n >= 0 && n <= 100 ? n : null;
+  };
+
+  const parseRangeMax = (raw: string): number | null => {
+    const clean = decodeBasicHtmlEntities(raw).replace(',', '.').trim();
+    const m = clean.match(/\d+(?:\.\d+)?\s*[–—-]\s*(\d+(?:\.\d+)?)/);
+    if (!m?.[1]) return null;
+    const n = Number(m[1]);
+    return !Number.isNaN(n) && n > 0 && n <= 100 ? n : null;
+  };
+
+  if (/<table\b/i.test(html)) {
+    const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+    let tm: RegExpExecArray | null;
+    while ((tm = tableRe.exec(html)) !== null) {
+      const trMatches = Array.from(tm[1].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi));
+      if (trMatches.length < 2) continue;
+
+      const rows = trMatches.map((tr) =>
+        Array.from(tr[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)).map((c) =>
+          decodeBasicHtmlEntities(c[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+        )
+      );
+
+      let headerIdx = -1;
+      let colItem = -1;
+      let colCalif = -1;
+      let colRange = -1;
+      let colPct = -1;
+
+      for (let i = 0; i < Math.min(rows.length, 4); i++) {
+        const lower = rows[i].map((c) => c.toLowerCase());
+        const iIdx = lower.findIndex((h) => /elemento\s+de\s+calificaci|grade\s+item|actividad|evaluaci/i.test(h));
+        const gIdx = lower.findIndex((h) => /^calificaci[oó]n$|^grade$/i.test(h));
+        if (iIdx !== -1 && gIdx !== -1) {
+          headerIdx = i;
+          colItem = iIdx;
+          colCalif = gIdx;
+          colRange = lower.findIndex((h) => /^rango$|^range$/i.test(h));
+          colPct = lower.findIndex((h) => /^porcentaje$|^percentage$/i.test(h));
+          break;
+        }
       }
-      continue;
-    }
 
-    const actMatch = line.match(
-      /^([A-ZÁÉÍÓÚÑ0-9][A-Za-zÁÉÍÓÚÑáéíóúñ0-9 .,:/()_-]{3,72}?)\s{2,}(\d{1,3}(?:[.,]\d+)?(?:\s*\/\s*\d{1,3}(?:[.,]\d+)?)?|\-)\s*(?:(\d{1,3}(?:[.,]\d+)?)\s*%)?/
-    );
-    if (actMatch) {
-      const name = actMatch[1].trim();
-      if (/^(?:elemento|calificaci[oó]n|rango|porcentaje|retroalimentaci)/i.test(name)) continue;
-      const pctNum = actMatch[3] ? Number(actMatch[3].replace(',', '.')) : null;
-      activities.push({
-        name: name.slice(0, 80),
-        gradeText: actMatch[2].trim(),
-        percentage: pctNum !== null && !Number.isNaN(pctNum) ? Math.round(pctNum) : null,
-      });
-      if (activities.length >= 10) break;
+      if (headerIdx === -1) continue;
+
+      for (let r = headerIdx + 1; r < rows.length; r++) {
+        const cells = rows[r];
+        if (cells.length <= Math.max(colItem, colCalif)) continue;
+
+        const rawItem = (cells[colItem] || '').trim();
+        const itemClean = rawItem
+          .replace(/^(?:C[aá]lculo\s+total\s*\([^)]+\)|Examen|Tarea|Foro(?:\s+todo\s+el\s+foro)?|Juego|Cuestionario|Lecci[oó]n|Taller)\s+/i, '')
+          .trim();
+        const califStr = (cells[colCalif] || '').trim();
+        const califNum = parseLeadingNumber(califStr);
+        const pctNum = colPct !== -1 ? parseLeadingNumber(cells[colPct] || '') : null;
+        const rangeMax = colRange !== -1 ? parseRangeMax(cells[colRange] || '') : null;
+
+        if (/total\s+del\s+curso|course\s+total/i.test(rawItem)) {
+          if (califNum !== null) {
+            explicitCourseTotal = Math.round(califNum);
+          } else if (pctNum !== null && pctNum > 0) {
+            explicitCourseTotal = Math.round(pctNum);
+          }
+          continue;
+        }
+
+        if (/c[aá]lculo\s+total|total\s+unidad|total\s+categor|category\s+total/i.test(rawItem)) {
+          if (califNum !== null) {
+            unitTotals.push(califNum);
+          }
+          continue;
+        }
+
+        if (/espacio\s+para\s+boletas|reposici[oó]n/i.test(rawItem)) {
+          continue;
+        }
+
+        if (califNum !== null) {
+          hasNumericLeaf = true;
+          leafNumericSum += califNum;
+          if (rangeMax !== null) {
+            leafRangeMaxSum += rangeMax;
+          }
+        } else if (rangeMax !== null) {
+          leafRangeMaxSum += rangeMax;
+        }
+
+        if (itemClean && (califNum !== null || pctNum !== null)) {
+          activities.push({
+            name: itemClean.slice(0, 80),
+            gradeText: califNum !== null ? califNum.toFixed(2).replace(/\.00$/, '') : califStr || '-',
+            percentage: pctNum !== null ? Math.round(pctNum) : null,
+          });
+        }
+      }
     }
   }
 
-  if (totalCourseScore === null && activities.length > 0) {
-    const validPcts = activities
-      .map((a) => a.percentage)
-      .filter((p): p is number => p !== null && p >= 0 && p <= 100);
-    if (validPcts.length > 0) {
-      totalCourseScore = Math.round(validPcts.reduce((s, n) => s + n, 0) / validPcts.length);
+  let totalCourseScore: number | null = explicitCourseTotal;
+  if (totalCourseScore === null && unitTotals.length >= 2) {
+    const unitSum = unitTotals.reduce((a, b) => a + b, 0);
+    if (unitSum > 0 && unitSum <= 105) {
+      totalCourseScore = Math.min(100, Math.round(unitSum));
+    }
+  }
+  if (totalCourseScore === null && hasNumericLeaf && leafNumericSum > 0) {
+    if (leafRangeMaxSum > 0 && leafRangeMaxSum <= 115) {
+      totalCourseScore = Math.min(100, Math.round(leafNumericSum));
+    } else if (leafNumericSum <= 100) {
+      totalCourseScore = Math.round(leafNumericSum);
+    }
+  }
+
+  if (totalCourseScore === null) {
+    const plain = htmlToStructuredText(html);
+    const lines = plain
+      .split(/\r?\n/)
+      .map((l) => l.replace(/\t+/g, '  ').trim())
+      .filter((l) => l.length >= 4);
+
+    for (const line of lines) {
+      const totalMatch = line.match(
+        /(?:Total\s+del\s+curso|Course\s+total|Calificaci[oó]n\s+total|Total\s+categor[ií]a|Puntos?\s+acumulados?|Nota\s+acumulada|Total\s*\(%\))\s{2,}(\d{1,3}(?:[.,]\d+)?)\b/i
+      );
+      if (totalMatch?.[1]) {
+        const val = Number(totalMatch[1].replace(',', '.'));
+        if (!Number.isNaN(val) && val >= 0 && val <= 100) {
+          totalCourseScore = Math.round(val);
+        }
+        continue;
+      }
+
+      if (activities.length < 10) {
+        const actMatch = line.match(
+          /^([A-ZÁÉÍÓÚÑ0-9][A-Za-zÁÉÍÓÚÑáéíóúñ0-9 .,:/()_-]{3,72}?)\s{2,}(\d{1,3}(?:[.,]\d+)?(?:\s*\/\s*\d{1,3}(?:[.,]\d+)?)?|\-)\s*(?:(\d{1,3}(?:[.,]\d+)?)\s*%)?/
+        );
+        if (actMatch) {
+          const name = actMatch[1].trim();
+          if (/^(?:elemento|calificaci[oó]n|rango|porcentaje|retroalimentaci)/i.test(name)) continue;
+          const pctNum = actMatch[3] ? Number(actMatch[3].replace(',', '.')) : null;
+          activities.push({
+            name: name.slice(0, 80),
+            gradeText: actMatch[2].trim(),
+            percentage: pctNum !== null && !Number.isNaN(pctNum) ? Math.round(pctNum) : null,
+          });
+        }
+      }
+    }
+
+    if (totalCourseScore === null && activities.length > 0) {
+      const validPcts = activities
+        .map((a) => a.percentage)
+        .filter((p): p is number => p !== null && p >= 0 && p <= 100);
+      if (validPcts.length > 0) {
+        totalCourseScore = Math.round(validPcts.reduce((s, n) => s + n, 0) / validPcts.length);
+      }
     }
   }
 
   const finalGrade = totalCourseScore !== null ? Math.min(100, Math.max(0, totalCourseScore)) : 0;
-  const topActs = activities
-    .slice(0, 3)
-    .map((a) => `${a.name}: ${a.percentage !== null ? `${a.percentage}%` : a.gradeText}`);
   const campusSummary =
-    topActs.length > 0
-      ? `Avance Campus (${finalGrade}%): ${topActs.join(' · ')}`.slice(0, 280)
-      : finalGrade > 0
-        ? `Puntaje acumulado en Campus Virtual: ${finalGrade}%`
-        : 'Curso activo encontrado en Campus Virtual sin puntaje publicado aún.';
+    finalGrade > 0
+      ? `Puntos acumulados en Campus Virtual: ${finalGrade}/100 pts`
+      : 'Curso activo en Campus Virtual sin puntos acumulados aún.';
+
+  const instructorName =
+    extractInstructorFromMoodleParticipantsHtml(html) ||
+    extractInstructorFromMoodleCourseHtml(html) ||
+    undefined;
 
   return {
     grade: finalGrade,
-    activities,
+    activities: [],
     campusSummary,
+    ...(instructorName ? { instructorName } : {}),
   };
 }
 
@@ -3283,7 +3912,7 @@ async function attemptRegistroUnahSync(
 
     let rows: DeterministicRegistroRow[] = [];
     if (!histBouncedToLogin && histPlain) {
-      const det = extractRegistroUnahDeterministic(histPlain, existingCourses);
+      const det = extractRegistroUnahDeterministic(histPlain, existingCourses, histHtml);
       rows = det.rows;
       detectedCareer = det.detectedCareer;
     }
@@ -3356,61 +3985,71 @@ async function attemptRegistroUnahSync(
     const discoveredInitialLinks = [
       ...discoverRegistroStudentLinks(postHtml, postUrl),
       ...(!histBouncedToLogin ? discoverRegistroStudentLinks(histHtml, histFinalUrl) : []),
-    ];
+    ].filter((u) => !/CambioClave|pgEsLogin|dipp_login|LoginEstudiantes/i.test(u));
+
     const guessedRegistroPages = [
+      `${baseStudentRoot}Matricula/Forma03Estudiante.aspx`,
+      `${baseStudentRoot}Perfil/Perfil.aspx`,
+      `${baseStudentRoot}Matricula/MainMatriculaEstudiante.aspx`,
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Matricula/Forma03Estudiante.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Perfil/Perfil.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Matricula/MainMatriculaEstudiante.aspx',
       `${baseStudentRoot}MainEstudiantes.aspx`,
-      `${baseStudentRoot}MenuEstudiantes.aspx`,
-      `${baseStudentRoot}Perfil.aspx`,
-      `${baseStudentRoot}PerfilEstudiante.aspx`,
-      `${baseStudentRoot}PerfilEstudiantes.aspx`,
-      `${baseStudentRoot}DatosEstudiante.aspx`,
-      `${baseStudentRoot}DatosPersonales.aspx`,
-      `${baseStudentRoot}FichaEstudiante.aspx`,
-      `${baseStudentRoot}InformacionEstudiante.aspx`,
-      `${baseStudentRoot}Correo.aspx`,
-      `${baseStudentRoot}CorreoInstitucional.aspx`,
-      `${baseStudentRoot}CarnetEstudiantil.aspx`,
-      `${baseStudentRoot}Carnet.aspx`,
-      `${baseStudentRoot}VerCarnet.aspx`,
       `${baseStudentRoot}Forma03.aspx`,
+      `${baseStudentRoot}CalificacionesEstudiante.aspx`,
       `${baseStudentRoot}VOAE.aspx`,
-      `${baseStudentRoot}HorasVOAE.aspx`,
-      `${baseStudentRoot}Articulo140.aspx`,
-      `${baseStudentRoot}ActualizarDatos.aspx`,
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/MainEstudiantes.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/estudiantes/MainEstudiantes.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/MenuEstudiantes.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Perfil.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/PerfilEstudiante.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/DatosEstudiante.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Correo.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CorreoInstitucional.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Forma03.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Matricula/Forma03.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/HistorialAcademico.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CalificacionesPeriodo.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/CarnetEstudiantil.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/VOAE.aspx',
-      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Articulo140.aspx',
+      `${baseStudentRoot}CarnetEstudiantil.aspx`,
     ];
 
-    const extraPagesSet = new Set<string>([...discoveredInitialLinks, ...guessedRegistroPages]);
+    const extraPagesSet = new Set<string>([...guessedRegistroPages, ...discoveredInitialLinks]);
     extraPagesSet.delete(historialUrl);
+    extraPagesSet.delete(histFinalUrl);
+    extraPagesSet.delete(postUrl);
 
-    const extraQueue: string[] = Array.from(extraPagesSet).slice(0, 32);
-    const seenVisitedUrls = new Set<string>([histFinalUrl]);
-    const discoveredSet = new Set<string>(discoveredInitialLinks);
+    const extraQueue: string[] = Array.from(extraPagesSet).slice(0, 16);
+    const seenVisitedUrls = new Set<string>([histFinalUrl, postUrl]);
+    const discoveredSet = new Set<string>([
+      ...discoveredInitialLinks,
+      `${baseStudentRoot}Matricula/Forma03Estudiante.aspx`,
+      `${baseStudentRoot}Perfil/Perfil.aspx`,
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Matricula/Forma03Estudiante.aspx',
+      'https://serviciosestudiantiles.unah.edu.hn/Estudiantes/Perfil/Perfil.aspx',
+    ]);
     let altHistPlain = '';
+    const campusHandoffUrls = new Set<string>();
+
+    const collectCampusHandoffsFromHtml = (html: string, baseUrl: string) => {
+      for (const hUrl of extractForma03CampusHandoffLinks(html, baseUrl)) {
+        campusHandoffUrls.add(hUrl);
+      }
+    };
+
+    const mergeForma03FromHtml = (html: string, pageUrl: string, plainText?: string) => {
+      collectCampusHandoffsFromHtml(html, pageUrl);
+      const plain = plainText ?? htmlToStructuredText(html);
+      if (
+        /forma\s*0?3|matricul|comprobante\s+de\s+matr|CampusVirtualCurso\.ashx/i.test(`${pageUrl} ${plain}`)
+      ) {
+        const parsedForma03 = extractForma03EnrolledCourses(html, existingCourses);
+        if (parsedForma03.length > forma03Courses.length) {
+          forma03Courses = parsedForma03;
+        }
+      }
+    };
+
+    mergeForma03FromHtml(postHtml, postUrl);
 
     const processExtraRegistroPage = async (pageUrl: string) => {
       try {
+        if (seenVisitedUrls.has(pageUrl)) return;
         const { response: extraResp, finalUrl: extraFinalUrl } = await fetchWithCookies(
           jar,
           pageUrl,
-          { method: 'GET', timeoutMs: 4000 }
+          { method: 'GET', timeoutMs: 8500 }
         );
         if (!extraResp.ok) return;
-        if (seenVisitedUrls.has(extraFinalUrl)) return;
+        if (seenVisitedUrls.has(extraFinalUrl) && extraFinalUrl !== pageUrl) return;
+        seenVisitedUrls.add(pageUrl);
         seenVisitedUrls.add(extraFinalUrl);
 
         const extraHtml = await extraResp.text();
@@ -3445,9 +4084,14 @@ async function attemptRegistroUnahSync(
           );
         }
 
-        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio|Perfil|Carnet|Credencial|Datos|Correo|VOAE|Art140|Resumen|Home/i.test(extraFinalUrl)) {
+        if (/MenuEstudiantes|MainEstudiantes|Principal|Inicio|Perfil|Carnet|Credencial|Datos|Correo|VOAE|Art140|Resumen|Home|Matricula/i.test(extraFinalUrl)) {
           for (const nestedUrl of discoverRegistroStudentLinks(extraHtml, extraFinalUrl)) {
-            if (!seenVisitedUrls.has(nestedUrl) && !extraPagesSet.has(nestedUrl) && extraPagesSet.size < 38) {
+            if (
+              !/CambioClave|pgEsLogin|dipp_login|LoginEstudiantes/i.test(nestedUrl) &&
+              !seenVisitedUrls.has(nestedUrl) &&
+              !extraPagesSet.has(nestedUrl) &&
+              extraPagesSet.size < 20
+            ) {
               extraPagesSet.add(nestedUrl);
               discoveredSet.add(nestedUrl);
               extraQueue.unshift(nestedUrl);
@@ -3459,7 +4103,7 @@ async function attemptRegistroUnahSync(
           if (!altHistPlain && /\b[A-Z]{2,5}-?\d{3,4}\b/.test(extraPlain)) {
             altHistPlain = extraPlain;
           }
-          const altHist = extractRegistroUnahDeterministic(extraPlain, existingCourses);
+          const altHist = extractRegistroUnahDeterministic(extraPlain, existingCourses, extraHtml);
           if (altHist.rows.length > 0) {
             rows = altHist.rows;
             if (!detectedCareer && altHist.detectedCareer) {
@@ -3468,48 +4112,41 @@ async function attemptRegistroUnahSync(
           }
         }
 
-        if (/forma\s*0?3|matricul/i.test(extraFinalUrl) || /forma\s*03/i.test(extraPlain)) {
-          const parsedForma03 = extractForma03EnrolledCourses(extraHtml, existingCourses);
-          if (parsedForma03.length > 0) {
-            forma03Courses = parsedForma03;
-          }
-        }
-
+        mergeForma03FromHtml(extraHtml, extraFinalUrl, extraPlain);
         mergeDetectedArt140(extraHtml);
       } catch {
         // Ignore optional page failures
       }
     };
 
+    // ASP.NET WebForms locks session state per cookie, so sequential GETs avoid lock-induced timeouts
     while (extraQueue.length > 0) {
+      const nextUrl = extraQueue.shift()!;
       const hasAllCore =
         rows.length > 0 &&
         Boolean(studentName) &&
         Boolean(identityNumber) &&
         Boolean(institutionalEmail) &&
-        Boolean(carnetImageUrl) &&
-        Boolean(art140Hours) &&
-        forma03Courses.length > 0;
-      if (hasAllCore && !discoveredSet.has(extraQueue[0])) {
+        forma03Courses.length > 0 &&
+        campusHandoffUrls.size > 0;
+      if (hasAllCore && !discoveredSet.has(nextUrl)) {
         break;
       }
-      const batch = extraQueue.splice(0, 5);
-      await Promise.all(batch.map((u) => processExtraRegistroPage(u)));
+      await processExtraRegistroPage(nextUrl);
     }
 
-    // If GET links did not expose Art. 140 hours, identity, email or Carnet photo yet, follow ASP.NET PostBack buttons
-    const currentArtSum = art140Hours
-      ? art140Hours.cientifico + art140Hours.cultural + art140Hours.deportivo + art140Hours.social
-      : 0;
+    // Only follow ASP.NET PostBack buttons if Historial, identity/email profile, or Forma 03 enrolled classes are still missing
     if (
-      currentArtSum === 0 ||
-      !carnetImageUrl ||
+      rows.length === 0 ||
       !studentName ||
       !institutionalEmail ||
-      !identityNumber
+      !identityNumber ||
+      forma03Courses.length === 0
     ) {
       const triedPostBacks = new Set<string>();
-      for (const src of collectedHtmlSources.slice(0, 6)) {
+      const pbQueue: Array<{ url: string; html: string }> = [...collectedHtmlSources.slice(0, 6)];
+      for (let qIdx = 0; qIdx < pbQueue.length && triedPostBacks.size < 8; qIdx++) {
+        const src = pbQueue[qIdx];
         const pbTargets = discoverRegistroPostBackTargets(src.html);
         for (const pb of pbTargets) {
           const key = `${pb.kind}:${pb.eventTarget}:${pb.submitName || ''}`;
@@ -3520,6 +4157,7 @@ async function attemptRegistroUnahSync(
             collectedHtmlSources.push({ url: pbRes.finalUrl, html: pbRes.html });
             mergeDetectedArt140(pbRes.html);
             const pbPlain = htmlToStructuredText(pbRes.html);
+            mergeForma03FromHtml(pbRes.html, pbRes.finalUrl, pbPlain);
             const pbProfile = extractRegistroStudentProfile(pbPlain, pbRes.finalUrl, pbRes.html);
             if (pbProfile.studentName) {
               studentName = pickBestStudentName([studentName, pbProfile.studentName]);
@@ -3544,10 +4182,12 @@ async function attemptRegistroUnahSync(
                 jar
               );
             }
+            if (/matricula/i.test(pbRes.finalUrl) && forma03Courses.length === 0 && pbQueue.length < 10) {
+              pbQueue.push({ url: pbRes.finalUrl, html: pbRes.html });
+            }
           }
-          if (triedPostBacks.size >= 6) break;
+          if (triedPostBacks.size >= 8) break;
         }
-        if (triedPostBacks.size >= 6) break;
       }
     }
 
@@ -3716,7 +4356,7 @@ async function attemptRegistroUnahSync(
     if (rows.length === 0 && process.env.GEMINI_API_KEY && /\b[A-Z]{2,5}-?\d{3,4}\b/.test(aiHistCandidate)) {
       try {
         const aiResp = await generateWithResilience({
-          contents: `Extrae todas las asignaturas cursadas (código, nombre, nota numérica, UV, período, observación como APR/RPB/EQV), el nombre completo del estudiante ("studentName"), identidad/DNI hondureño de 13 dígitos ("identityNumber"), correo institucional personal @unah.hn ("institutionalEmail", NUNCA correos de soporte DIPP/archivo) y carrera ("detectedCareer") desde este Historial Académico oficial de Registro UNAH:\n${aiHistCandidate.slice(0, 24000)}`,
+          contents: `Extrae todas las asignaturas cursadas (código, nombre, nota numérica, UV, año de aprobación en 4 dígitos como "2026" en "year", período académico como "II PAC" o "2" en "period", y observación como APR/RPB/EQV), el nombre completo del estudiante ("studentName"), identidad/DNI hondureño de 13 dígitos ("identityNumber"), correo institucional personal @unah.hn ("institutionalEmail", NUNCA correos de soporte DIPP/archivo) y carrera ("detectedCareer") desde este Historial Académico oficial de Registro UNAH:\n${aiHistCandidate.slice(0, 24000)}`,
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -3733,6 +4373,7 @@ async function attemptRegistroUnahSync(
                     name: { type: Type.STRING },
                     grade: { type: Type.INTEGER },
                     uv: { type: Type.INTEGER },
+                    year: { type: Type.STRING },
                     period: { type: Type.STRING },
                     observation: { type: Type.STRING },
                   },
@@ -3753,6 +4394,7 @@ async function attemptRegistroUnahSync(
             name?: string;
             grade?: number;
             uv?: number;
+            year?: string;
             period?: string;
             observation?: string;
           }>;
@@ -3784,7 +4426,7 @@ async function attemptRegistroUnahSync(
                 name,
                 grade: typeof c.grade === 'number' ? Math.min(100, Math.max(0, Math.round(c.grade))) : null,
                 uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
-                period: String(c.period ?? '').slice(0, 48),
+                period: formatCoursePeriodWithYear(String(c.period ?? ''), c.year),
                 observation: String(c.observation || 'APR').trim().toUpperCase().slice(0, 24),
                 matchedExistingCode: matched ? matched.code : '',
                 courseType: inferCourseTypeServer(name),
@@ -3797,7 +4439,14 @@ async function attemptRegistroUnahSync(
     }
 
     const approvedCourses: UnahSyncCourse[] = rows
-      .filter((r) => r.grade !== null && (r.observation === 'APR' || r.observation === 'EQV' || r.observation === 'SUF' || r.grade >= 65))
+      .filter(
+        (r) =>
+          r.grade !== null &&
+          r.observation !== 'RPB' &&
+          r.observation !== 'ABD' &&
+          r.observation !== 'NSP' &&
+          (r.observation === 'APR' || r.observation === 'EQV' || r.observation === 'SUF' || r.grade >= 65)
+      )
       .map((r) => ({
         code: r.code,
         name: r.name,
@@ -3812,6 +4461,46 @@ async function attemptRegistroUnahSync(
         matchedExistingCode: r.matchedExistingCode,
       }));
 
+    // Automatic official Registro -> Campus Virtual Moodle SSO handoff via Forma 03 links (CampusVirtualCurso.ashx)
+    let campusHandoffOutcome: PortalSyncOutcome | null = null;
+    if (campusHandoffUrls.size > 0) {
+      for (const handoffUrl of Array.from(campusHandoffUrls).slice(0, 2)) {
+        try {
+          const { response: handoffResp, finalUrl: handoffFinalUrl } = await fetchWithCookies(
+            jar,
+            handoffUrl,
+            { method: 'GET', timeoutMs: 12000 },
+            10
+          );
+          if (handoffResp.ok) {
+            const handoffHtml = await handoffResp.text();
+            const parsedHandoffUrl = new URL(handoffFinalUrl);
+            if (
+              /campusvirtual/i.test(parsedHandoffUrl.hostname) &&
+              !/\/login\/index\.php/i.test(parsedHandoffUrl.pathname)
+            ) {
+              const candidate = await scrapeAuthenticatedMoodleHost(
+                jar,
+                parsedHandoffUrl.hostname,
+                handoffHtml,
+                handoffFinalUrl,
+                existingCourses
+              );
+              if (candidate.status === 'synced' && candidate.courses.length > 0) {
+                campusHandoffOutcome = candidate;
+                break;
+              }
+              if (!campusHandoffOutcome) {
+                campusHandoffOutcome = candidate;
+              }
+            }
+          }
+        } catch {
+          // Try next Forma 03 Campus Virtual SSO handoff link if this one timed out
+        }
+      }
+    }
+
     return {
       portal: 'registro',
       status: 'synced',
@@ -3823,6 +4512,7 @@ async function attemptRegistroUnahSync(
             : 'Sesión en Registro UNAH verificada y vinculada.',
       courses: approvedCourses,
       enrolledCourses: forma03Courses,
+      campusHandoffOutcome,
       art140Hours,
       voaeActivities,
       detectedCareer,
@@ -3842,6 +4532,328 @@ async function attemptRegistroUnahSync(
       courses: [],
     };
   }
+}
+
+async function scrapeAuthenticatedMoodleHost(
+  jar: SimpleCookieJar,
+  activeHost: string,
+  initialHtml: string,
+  initialUrl: string,
+  existingCourses: Array<{ code: string; name: string }>
+): Promise<PortalSyncOutcome> {
+  const existingByNorm = new Map<string, { code: string; name: string }>();
+  for (const c of existingCourses) {
+    existingByNorm.set(normalizeCourseCode(c.code), c);
+  }
+
+  const activeOverviewUrl = `https://${activeHost}/grade/report/overview/index.php`;
+  const [gradesRes, myRes, myCoursesRes] = await Promise.all([
+    fetchWithCookies(jar, activeOverviewUrl, { method: 'GET', timeoutMs: 11000 }).catch(() => null),
+    fetchWithCookies(jar, `https://${activeHost}/my/`, { method: 'GET', timeoutMs: 9000 }).catch(() => null),
+    fetchWithCookies(jar, `https://${activeHost}/my/courses.php`, { method: 'GET', timeoutMs: 9000 }).catch(() => null),
+  ]);
+
+  const gradesFinalUrl = gradesRes?.finalUrl || '';
+  const gradesHtml = gradesRes?.response.ok ? await gradesRes.response.text() : '';
+  const myHtml = myRes?.response.ok ? await myRes.response.text() : '';
+  const myCoursesHtml = myCoursesRes?.response.ok ? await myCoursesRes.response.text() : '';
+  const hasAuthenticatedMoodlePage =
+    Boolean(gradesHtml && !/\/login\/index\.php/i.test(gradesFinalUrl) && !/name=["']logintoken["']/i.test(gradesHtml)) ||
+    Boolean(myHtml && !/\/login\/index\.php/i.test(myRes?.finalUrl || '') && !/name=["']logintoken["']/i.test(myHtml)) ||
+    Boolean(myCoursesHtml && !/\/login\/index\.php/i.test(myCoursesRes?.finalUrl || '')) ||
+    (/course\/view\.php/i.test(initialUrl) && /"sesskey"/i.test(initialHtml));
+
+  if (
+    !hasAuthenticatedMoodlePage ||
+    /\/login\/index\.php/i.test(gradesFinalUrl) ||
+    /name=["']logintoken["']/i.test(gradesHtml)
+  ) {
+    return {
+      portal: 'campus',
+      status: 'portal_challenge',
+      message:
+        'Campus Virtual solicitó autenticación SSO/interactiva adicional. Vinculación guardada; también puedes actualizar puntajes en curso vía QR o copia de Campus Virtual.',
+      courses: [],
+    };
+  }
+
+  const combinedHtml = `${initialHtml}\n${gradesHtml}\n${myHtml}\n${myCoursesHtml}`;
+  const courseMap = new Map<string, UnahSyncCourse>();
+
+  // 1. Parse Overview report links & scores (handles titles with or without explicit course code)
+  const overviewPlain = htmlToStructuredText(gradesHtml);
+  const rowRe = /([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([^\n\t]{3,110}?)\s+(\d{1,3}(?:[.,]\d+)?)\s*(?:%|\n|$)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rowRe.exec(overviewPlain)) !== null) {
+    const rawCode = m[1];
+    const norm = normalizeCourseCode(rawCode);
+    if (courseMap.has(norm)) continue;
+
+    const matched = existingByNorm.get(norm);
+    const code = matched ? matched.code : formatStandardUnahCode(rawCode);
+    const name = (matched ? matched.name : m[2]).replace(/\s+/g, ' ').trim().slice(0, 160);
+    const numeric = Math.min(100, Math.max(0, Math.round(Number(m[3].replace(',', '.')) || 0)));
+
+    courseMap.set(norm, {
+      code,
+      name,
+      grade: numeric,
+      uv: 4,
+      period: 'Período Actual (Campus Virtual)',
+      observation: 'CAMPUS',
+      courseType: inferCourseTypeServer(name),
+      difficulty: 'media',
+      difficultyScore: 5,
+      difficultyReason: 'Puntaje sincronizado automáticamente desde Campus Virtual UNAH.',
+      matchedExistingCode: matched ? matched.code : '',
+      campusSummary:
+        numeric > 0
+          ? `Puntos acumulados en Campus Virtual: ${numeric}/100 pts`
+          : 'Matriculada en Campus Virtual (sin puntaje publicado aún)',
+    });
+  }
+
+  // 2. Discover enrolled Moodle courses via AJAX (inprogress, falling back to all) & HTML links
+  const sesskeyMatch =
+    combinedHtml.match(/"sesskey"\s*:\s*"([A-Za-z0-9]+)"/) ||
+    combinedHtml.match(/sesskey=([A-Za-z0-9]+)/);
+  const moodleLinks: Array<{ courseId: string; text: string; shortname?: string; instructorName?: string }> = [];
+
+  if (sesskeyMatch?.[1]) {
+    for (const classification of ['inprogress', 'all'] as const) {
+      if (moodleLinks.length > 0) break;
+      try {
+        const ajaxUrl = `https://${activeHost}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskeyMatch[1])}&info=core_course_get_enrolled_courses_by_timeline_classification`;
+        const { response: ajaxResp } = await fetchWithCookies(jar, ajaxUrl, {
+          method: 'POST',
+          timeoutMs: 6000,
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: `https://${activeHost}`,
+            Referer: `https://${activeHost}/my/`,
+          },
+          body: JSON.stringify([
+            {
+              index: 0,
+              methodname: 'core_course_get_enrolled_courses_by_timeline_classification',
+              args: {
+                offset: 0,
+                limit: 24,
+                classification,
+                sort: 'fullname',
+                customfieldname: '',
+                customfieldvalue: '',
+              },
+            },
+          ]),
+        });
+        if (ajaxResp.ok) {
+          const ajaxJson = (await ajaxResp.json().catch(() => [])) as Array<{
+            error?: boolean;
+            data?: {
+              courses?: Array<{
+                id?: number;
+                fullname?: string;
+                shortname?: string;
+                contacts?: Array<{ fullname?: string }>;
+              }>;
+            };
+          }>;
+          const ajaxCourses = ajaxJson?.[0]?.data?.courses;
+          if (Array.isArray(ajaxCourses)) {
+            for (const mc of ajaxCourses) {
+              if (!mc.id) continue;
+              const label = `${mc.shortname || ''} ${mc.fullname || ''}`.replace(/\s+/g, ' ').trim();
+              const ajaxInstructor = Array.isArray(mc.contacts)
+                ? mc.contacts
+                    .map((ct) => sanitizeExtractedInstructorName(ct.fullname || ''))
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .join(' / ')
+                : '';
+              if (label.length >= 3 && !moodleLinks.some((x) => x.courseId === String(mc.id))) {
+                moodleLinks.push({
+                  courseId: String(mc.id),
+                  text: label,
+                  shortname: mc.shortname,
+                  ...(ajaxInstructor ? { instructorName: ajaxInstructor } : {}),
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Continue with HTML link scraping below
+      }
+    }
+  }
+
+  const linkRe =
+    /<a\b[^>]*href=["']([^"']*(?:course\/view\.php|grade\/report\/user\/index\.php)\?id=(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let lm: RegExpExecArray | null;
+  while ((lm = linkRe.exec(combinedHtml)) !== null) {
+    const cid = lm[2];
+    const text = decodeBasicHtmlEntities(lm[3].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    if (text.length >= 4 && !moodleLinks.some((x) => x.courseId === cid)) {
+      moodleLinks.push({ courseId: cid, text });
+    }
+  }
+
+  // Fetch individual Moodle gradebooks AND participants pages in parallel for speed & accuracy
+  await Promise.all(
+    moodleLinks.slice(0, 12).map(async (link) => {
+      const codeMatch = link.text.match(/([A-Z]{2,6}-?\d{2,4}[A-Z]?)/i);
+      if (!codeMatch?.[1]) return;
+      const norm = normalizeCourseCode(codeMatch[1]);
+      const matched = existingByNorm.get(norm);
+      const existingEntry = courseMap.get(norm);
+      const parsedShort = parseUnahCourseShortnamePeriod(link.shortname || link.text);
+      let detailGrade = existingEntry?.grade ?? 0;
+      let detailSummary = existingEntry?.campusSummary ?? '';
+      let instructorName = link.instructorName || existingEntry?.instructorName || '';
+
+      const reportUrl = `https://${activeHost}/grade/report/user/index.php?id=${link.courseId}`;
+      const participantsUrl = `https://${activeHost}/user/index.php?id=${link.courseId}&perpage=100`;
+
+      const [reportRes, participantsRes] = await Promise.all([
+        fetchWithCookies(jar, reportUrl, { method: 'GET', timeoutMs: 8500 }).catch(() => null),
+        !instructorName
+          ? fetchWithCookies(jar, participantsUrl, { method: 'GET', timeoutMs: 6500 }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (reportRes?.response.ok) {
+        const uHtml = await reportRes.response.text();
+        const extracted = extractCampusCourseDetails(uHtml);
+        if (extracted.grade > 0) detailGrade = extracted.grade;
+        if (extracted.campusSummary) detailSummary = extracted.campusSummary;
+        if (!instructorName && extracted.instructorName) {
+          instructorName = extracted.instructorName;
+        }
+      }
+
+      if (!instructorName && participantsRes?.response.ok) {
+        const pHtml = await participantsRes.response.text();
+        instructorName = extractInstructorFromMoodleParticipantsHtml(pHtml);
+      }
+
+      if (!instructorName) {
+        try {
+          const courseViewUrl = `https://${activeHost}/course/view.php?id=${link.courseId}`;
+          const { response: cResp } = await fetchWithCookies(jar, courseViewUrl, {
+            method: 'GET',
+            timeoutMs: 5000,
+          });
+          if (cResp.ok) {
+            const cHtml = await cResp.text();
+            instructorName = extractInstructorFromMoodleCourseHtml(cHtml);
+          }
+        } catch {
+          // Optional fallback
+        }
+      }
+
+      const cleanTitle = (link.text.replace(link.shortname || codeMatch[1], '').replace(/^\s*\d{3,4}-/, '').replace(/-VIRTUAL\s*$/i, '') || codeMatch[1]).replace(/^[\s-:]+/, '').trim();
+      const finalName = (matched ? matched.name : cleanTitle || codeMatch[1]).slice(0, 160);
+      courseMap.set(norm, {
+        code: matched ? matched.code : formatStandardUnahCode(codeMatch[1]),
+        name: finalName,
+        grade: detailGrade,
+        uv: existingEntry?.uv ?? 4,
+        period: parsedShort?.period || existingEntry?.period || 'Período Actual (Campus Virtual)',
+        observation: detailGrade > 0 ? 'CAMPUS' : 'CAMPUS_ENROLLED',
+        courseType: inferCourseTypeServer(finalName),
+        difficulty: 'media',
+        difficultyScore: 5,
+        difficultyReason: 'Sincronizada desde Campus Virtual UNAH.',
+        matchedExistingCode: matched ? matched.code : '',
+        campusSummary:
+          detailSummary ||
+          (detailGrade > 0
+            ? `Puntos acumulados Campus: ${detailGrade}/100 pts`
+            : 'Matriculada en Campus Virtual (sin puntaje publicado aún)'),
+        ...(instructorName ? { instructorName } : {}),
+      });
+    })
+  );
+
+  const courses = Array.from(courseMap.values());
+  let carnetImageUrl =
+    (await extractStudentPhotoFromHtml(gradesHtml, gradesFinalUrl || activeOverviewUrl, jar.toHeader(), '', jar)) ||
+    (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${activeHost}/my/`, jar.toHeader(), '', jar) : undefined) ||
+    (initialHtml ? await extractStudentPhotoFromHtml(initialHtml, initialUrl, jar.toHeader(), '', jar) : undefined);
+
+  let studentName = pickBestStudentName([
+    extractStudentNameFromHtml(gradesHtml),
+    extractStudentNameFromHtml(myHtml),
+  ]);
+  let identityNumber = pickBestIdentityNumber([
+    extractIdentityNumberFromHtml(gradesHtml),
+    extractIdentityNumberFromHtml(myHtml),
+    extractIdentityNumberFromHtml(initialHtml),
+  ]);
+  let institutionalEmail = pickBestInstitutionalEmail([
+    extractInstitutionalEmailFromHtml(gradesHtml),
+    extractInstitutionalEmailFromHtml(myHtml),
+    extractInstitutionalEmailFromHtml(initialHtml),
+  ]);
+  let studentAccountNumber = '';
+  let detectedCareer = '';
+
+  try {
+    const profileUrl = `https://${activeHost}/user/profile.php`;
+    const { response: profResp, finalUrl: profFinalUrl } = await fetchWithCookies(jar, profileUrl, {
+      method: 'GET',
+      timeoutMs: 4500,
+    });
+    if (profResp.ok) {
+      const profHtml = await profResp.text();
+      if (!carnetImageUrl) {
+        carnetImageUrl = await extractStudentPhotoFromHtml(
+          profHtml,
+          profFinalUrl || profileUrl,
+          jar.toHeader(),
+          '',
+          jar
+        );
+      }
+      const profPlain = htmlToStructuredText(profHtml);
+      const extracted = extractRegistroStudentProfile(profPlain, profFinalUrl || profileUrl, profHtml);
+      studentAccountNumber = extracted.studentAccountNumber || '';
+      detectedCareer = extracted.detectedCareer || '';
+      identityNumber = pickBestIdentityNumber([identityNumber, extracted.identityNumber]);
+      institutionalEmail = pickBestInstitutionalEmail([
+        institutionalEmail,
+        extracted.institutionalEmail,
+      ]);
+      const headingCandidates = Array.from(
+        profHtml.matchAll(/<h[12][^>]*>([\s\S]{4,120}?)<\/h[12]>/gi)
+      ).map((hm) => hm[1]);
+      studentName = pickBestStudentName([
+        studentName,
+        extracted.studentName,
+        ...headingCandidates,
+      ]);
+    }
+  } catch {
+    // Skip optional Moodle profile fetch
+  }
+
+  return {
+    portal: 'campus',
+    status: 'synced',
+    message:
+      courses.length > 0
+        ? `Campus Virtual (${activeHost}) sincronizado: ${courses.length} clases en curso detectadas.`
+        : `Sesión verificada en Campus Virtual (${activeHost}) sin cursos activos visibles aún.`,
+    courses,
+    studentName,
+    identityNumber,
+    institutionalEmail,
+    studentAccountNumber,
+    detectedCareer,
+    carnetImageUrl,
+  };
 }
 
 async function attemptCampusVirtualOnHost(
@@ -3983,313 +4995,13 @@ async function attemptCampusVirtualOnHost(
       // Keep baseHost
     }
 
-    const activeOverviewUrl = `https://${activeHost}/grade/report/overview/index.php`;
-    const { response: gradesResp, finalUrl: gradesFinalUrl } = await fetchWithCookies(
+    return await scrapeAuthenticatedMoodleHost(
       jar,
-      activeOverviewUrl,
-      {
-        method: 'GET',
-        timeoutMs: 9000,
-      }
+      activeHost,
+      postHtml,
+      postFinalUrl || loginUrl,
+      existingCourses
     );
-    const gradesHtml = await gradesResp.text();
-    if (/login\/index\.php/i.test(gradesFinalUrl) || /name=["']logintoken["']/i.test(gradesHtml)) {
-      return {
-        portal: 'campus',
-        status: 'portal_challenge',
-        message:
-          'Campus Virtual solicitó autenticación SSO/interactiva adicional. Vinculación guardada; también puedes actualizar puntajes en curso vía QR o copia de Campus Virtual.',
-        courses: [],
-      };
-    }
-
-    try {
-      const resolvedGradesHost = new URL(gradesFinalUrl).hostname;
-      if (isAllowedUnahHost(resolvedGradesHost)) {
-        activeHost = resolvedGradesHost;
-      }
-    } catch {
-      // Keep activeHost
-    }
-
-    const plain = htmlToStructuredText(gradesHtml);
-    const courseMap = new Map<string, UnahSyncCourse>();
-
-    // 1. Parse graded lines in Moodle overview report
-    const rowRe = /([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([^\n\t]{3,110}?)\s+(\d{1,3}(?:[.,]\d+)?)\s*(?:%|\n|$)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = rowRe.exec(plain)) !== null) {
-      const rawCode = m[1];
-      const norm = normalizeCourseCode(rawCode);
-      if (courseMap.has(norm)) continue;
-
-      const matched = existingByNorm.get(norm);
-      const code = matched ? matched.code : formatStandardUnahCode(rawCode);
-      const name = (matched ? matched.name : m[2]).replace(/\s+/g, ' ').trim().slice(0, 160);
-      const numeric = Math.min(100, Math.max(0, Math.round(Number(m[3].replace(',', '.')) || 0)));
-
-      courseMap.set(norm, {
-        code,
-        name,
-        grade: numeric,
-        uv: 4,
-        period: 'Período Actual (Campus Virtual)',
-        observation: 'CAMPUS',
-        courseType: inferCourseTypeServer(name),
-        difficulty: 'media',
-        difficultyScore: 5,
-        difficultyReason: 'Puntaje sincronizado automáticamente desde Campus Virtual UNAH.',
-        matchedExistingCode: matched ? matched.code : '',
-        campusSummary:
-          numeric > 0
-            ? `Calificación reportada en Campus Virtual: ${numeric}%`
-            : 'Matriculada en Campus Virtual (sin puntaje publicado aún)',
-      });
-    }
-
-    // 2. Also fetch Moodle Dashboard (/my/ and /my/courses.php) + AJAX enrolled courses to discover active classes & inspect their gradebooks
-    let myHtml = '';
-    try {
-      const [{ response: myResp }, { response: myCoursesResp }] = await Promise.all([
-        fetchWithCookies(jar, `https://${activeHost}/my/`, {
-          method: 'GET',
-          timeoutMs: 7000,
-        }),
-        fetchWithCookies(jar, `https://${activeHost}/my/courses.php`, {
-          method: 'GET',
-          timeoutMs: 7000,
-        }).catch(() => ({ response: { ok: false, text: async () => '' } as globalThis.Response, finalUrl: '' })),
-      ]);
-
-      const myCoursesHtml = myCoursesResp.ok ? await myCoursesResp.text() : '';
-      if (myResp.ok) {
-        myHtml = await myResp.text();
-      }
-      const combinedHtml = `${gradesHtml}\n${myHtml}\n${myCoursesHtml}`;
-
-      // Try Moodle AJAX endpoint if sesskey is available (returns active Moodle 4 courses reliably)
-      const sesskeyMatch =
-        combinedHtml.match(/"sesskey"\s*:\s*"([A-Za-z0-9]+)"/) ||
-        combinedHtml.match(/sesskey=([A-Za-z0-9]+)/);
-      const moodleLinks: Array<{ courseId: string; text: string }> = [];
-
-      if (sesskeyMatch?.[1]) {
-        try {
-          const ajaxUrl = `https://${activeHost}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskeyMatch[1])}&info=core_course_get_enrolled_courses_by_timeline_classification`;
-          const { response: ajaxResp } = await fetchWithCookies(jar, ajaxUrl, {
-            method: 'POST',
-            timeoutMs: 6000,
-            headers: {
-              'Content-Type': 'application/json',
-              Origin: `https://${activeHost}`,
-              Referer: `https://${activeHost}/my/`,
-            },
-            body: JSON.stringify([
-              {
-                index: 0,
-                methodname: 'core_course_get_enrolled_courses_by_timeline_classification',
-                args: {
-                  offset: 0,
-                  limit: 24,
-                  classification: 'inprogress',
-                  sort: 'fullname',
-                  customfieldname: '',
-                  customfieldvalue: '',
-                },
-              },
-            ]),
-          });
-          if (ajaxResp.ok) {
-            const ajaxJson = (await ajaxResp.json().catch(() => [])) as Array<{
-              error?: boolean;
-              data?: {
-                courses?: Array<{
-                  id?: number;
-                  fullname?: string;
-                  shortname?: string;
-                }>;
-              };
-            }>;
-            const ajaxCourses = ajaxJson?.[0]?.data?.courses;
-            if (Array.isArray(ajaxCourses)) {
-              for (const mc of ajaxCourses) {
-                if (!mc.id) continue;
-                const label = `${mc.shortname || ''} ${mc.fullname || ''}`.replace(/\s+/g, ' ').trim();
-                if (label.length >= 3 && !moodleLinks.some((x) => x.courseId === String(mc.id))) {
-                  moodleLinks.push({ courseId: String(mc.id), text: label });
-                }
-              }
-            }
-          }
-        } catch {
-          // Continue with HTML link scraping below
-        }
-      }
-
-      const linkRe =
-        /<a\b[^>]*href=["']([^"']*(?:course\/view\.php|grade\/report\/user\/index\.php)\?id=(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
-      let lm: RegExpExecArray | null;
-      while ((lm = linkRe.exec(combinedHtml)) !== null) {
-        const cid = lm[2];
-        const text = lm[3].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-        if (text.length >= 4 && !moodleLinks.some((x) => x.courseId === cid)) {
-          moodleLinks.push({ courseId: cid, text });
-        }
-      }
-
-      const myPlain = htmlToStructuredText(`${myHtml}\n${myCoursesHtml}`);
-      for (const line of myPlain.split(/\r?\n/)) {
-        const cm = line.trim().match(/^([A-Z]{2,6}-?\d{2,4}[A-Z]?)\s+([^\n\t]{3,110})$/i);
-        if (!cm) continue;
-        const norm = normalizeCourseCode(cm[1]);
-        if (courseMap.has(norm)) continue;
-        const matched = existingByNorm.get(norm);
-        const name = (matched ? matched.name : cm[2]).trim().slice(0, 160);
-        courseMap.set(norm, {
-          code: matched ? matched.code : formatStandardUnahCode(cm[1]),
-          name,
-          grade: 0,
-          uv: 4,
-          period: 'Período Actual (Campus Virtual)',
-          observation: 'CAMPUS_ENROLLED',
-          courseType: inferCourseTypeServer(name),
-          difficulty: 'media',
-          difficultyScore: 5,
-          difficultyReason: 'Curso matriculado encontrado en Campus Virtual UNAH.',
-          matchedExistingCode: matched ? matched.code : '',
-          campusSummary: 'Curso activo en Campus Virtual (sin calificaciones acumuladas aún)',
-        });
-      }
-
-      for (const link of moodleLinks.slice(0, 10)) {
-        const codeMatch = link.text.match(/([A-Z]{2,6}-?\d{2,4}[A-Z]?)/i);
-        if (!codeMatch?.[1]) continue;
-        const norm = normalizeCourseCode(codeMatch[1]);
-        const matched = existingByNorm.get(norm);
-        const existingEntry = courseMap.get(norm);
-        let detailGrade = existingEntry?.grade ?? 0;
-        let detailSummary = existingEntry?.campusSummary ?? '';
-
-        try {
-          const reportUrl = `https://${activeHost}/grade/report/user/index.php?id=${link.courseId}`;
-          const { response: uResp } = await fetchWithCookies(jar, reportUrl, {
-            method: 'GET',
-            timeoutMs: 4500,
-          });
-          if (uResp.ok) {
-            const uHtml = await uResp.text();
-            const extracted = extractCampusCourseDetails(uHtml);
-            if (extracted.grade > 0) detailGrade = extracted.grade;
-            if (extracted.campusSummary) detailSummary = extracted.campusSummary;
-          }
-        } catch {
-          // Skip single course gradebook timeout
-        }
-
-        const rawName = link.text.replace(codeMatch[1], '').replace(/^[\s-:]+/, '').trim();
-        const finalName = (matched ? matched.name : rawName || codeMatch[1]).slice(0, 160);
-        courseMap.set(norm, {
-          code: matched ? matched.code : formatStandardUnahCode(codeMatch[1]),
-          name: finalName,
-          grade: detailGrade,
-          uv: existingEntry?.uv ?? 4,
-          period: 'Período Actual (Campus Virtual)',
-          observation: detailGrade > 0 ? 'CAMPUS' : 'CAMPUS_ENROLLED',
-          courseType: inferCourseTypeServer(finalName),
-          difficulty: 'media',
-          difficultyScore: 5,
-          difficultyReason: 'Sincronizada desde Campus Virtual UNAH.',
-          matchedExistingCode: matched ? matched.code : '',
-          campusSummary:
-            detailSummary ||
-            (detailGrade > 0
-              ? `Puntaje Campus Virtual: ${detailGrade}%`
-              : 'Matriculada en Campus Virtual (sin puntaje publicado aún)'),
-        });
-      }
-    } catch {
-      // Optional /my/ lookup failed gracefully
-    }
-
-    const courses = Array.from(courseMap.values());
-
-    let carnetImageUrl =
-      (await extractStudentPhotoFromHtml(gradesHtml, gradesFinalUrl || activeOverviewUrl, jar.toHeader(), '', jar)) ||
-      (myHtml ? await extractStudentPhotoFromHtml(myHtml, `https://${activeHost}/my/`, jar.toHeader(), '', jar) : undefined) ||
-      (await extractStudentPhotoFromHtml(postHtml, postFinalUrl || loginUrl, jar.toHeader(), '', jar));
-
-    let studentName = pickBestStudentName([
-      extractStudentNameFromHtml(gradesHtml),
-      extractStudentNameFromHtml(myHtml),
-      extractStudentNameFromHtml(postHtml),
-    ]);
-    let identityNumber = pickBestIdentityNumber([
-      extractIdentityNumberFromHtml(gradesHtml),
-      extractIdentityNumberFromHtml(myHtml),
-      extractIdentityNumberFromHtml(postHtml),
-    ]);
-    let institutionalEmail = pickBestInstitutionalEmail([
-      extractInstitutionalEmailFromHtml(gradesHtml),
-      extractInstitutionalEmailFromHtml(myHtml),
-      extractInstitutionalEmailFromHtml(postHtml),
-    ]);
-    let studentAccountNumber = '';
-    let detectedCareer = '';
-
-    try {
-      const profileUrl = `https://${activeHost}/user/profile.php`;
-      const { response: profResp, finalUrl: profFinalUrl } = await fetchWithCookies(jar, profileUrl, {
-        method: 'GET',
-        timeoutMs: 4500,
-      });
-      if (profResp.ok) {
-        const profHtml = await profResp.text();
-        if (!carnetImageUrl) {
-          carnetImageUrl = await extractStudentPhotoFromHtml(
-            profHtml,
-            profFinalUrl || profileUrl,
-            jar.toHeader(),
-            '',
-            jar
-          );
-        }
-        const profPlain = htmlToStructuredText(profHtml);
-        const extracted = extractRegistroStudentProfile(profPlain, profFinalUrl || profileUrl, profHtml);
-        studentAccountNumber = extracted.studentAccountNumber || '';
-        detectedCareer = extracted.detectedCareer || '';
-        identityNumber = pickBestIdentityNumber([identityNumber, extracted.identityNumber]);
-        institutionalEmail = pickBestInstitutionalEmail([
-          institutionalEmail,
-          extracted.institutionalEmail,
-        ]);
-        const headingCandidates = Array.from(
-          profHtml.matchAll(/<h[12][^>]*>([\s\S]{4,120}?)<\/h[12]>/gi)
-        ).map((hm) => hm[1]);
-        studentName = pickBestStudentName([
-          studentName,
-          extracted.studentName,
-          ...headingCandidates,
-        ]);
-      }
-    } catch {
-      // Skip optional Moodle profile fetch
-    }
-
-    return {
-      portal: 'campus',
-      status: 'synced',
-      message:
-        courses.length > 0
-          ? `Campus Virtual (${activeHost}) sincronizado: ${courses.length} clases en curso detectadas.`
-          : `Sesión verificada en Campus Virtual (${activeHost}) sin cursos activos visibles aún.`,
-      courses,
-      studentName,
-      identityNumber,
-      institutionalEmail,
-      studentAccountNumber,
-      detectedCareer,
-      carnetImageUrl,
-    };
   } catch {
     return {
       portal: 'campus',
@@ -5771,29 +6483,62 @@ async function startServer() {
     const resolvedVoaeLinked =
       voaePortalSync.status === 'synced' || Boolean(resolvedArt140);
 
+    const effectiveCampusSync =
+      campusSync.status === 'synced' && campusSync.courses.length > 0
+        ? campusSync
+        : registroSync.campusHandoffOutcome?.status === 'synced'
+          ? registroSync.campusHandoffOutcome
+          : campusSync;
+
     const mergedInProgressMap = new Map<string, UnahSyncCourse>();
+    const upsertInProgress = (c: UnahSyncCourse, source: 'forma03' | 'qr' | 'campus') => {
+      const key = normalizeCourseCode(c.code);
+      const prev = mergedInProgressMap.get(key);
+      if (!prev) {
+        mergedInProgressMap.set(key, c);
+        return;
+      }
+      const nextGrade = c.grade > 0 ? c.grade : prev.grade;
+      const isSpecificPeriod = (p?: string) => Boolean(p && /20\d{2}|I{1,3}\s*PAC/i.test(p));
+      const nextPeriod =
+        source === 'forma03' && isSpecificPeriod(c.period)
+          ? c.period
+          : isSpecificPeriod(prev.period)
+            ? prev.period
+            : isSpecificPeriod(c.period)
+              ? c.period
+              : prev.period || c.period;
+      const nextUv =
+        source === 'forma03' ? c.uv || prev.uv : prev.uv || c.uv;
+      const nextSummary =
+        c.grade > 0 && c.campusSummary
+          ? c.campusSummary
+          : prev.grade > 0 && prev.campusSummary
+            ? prev.campusSummary
+            : c.campusSummary || prev.campusSummary;
+      const nextInstructor =
+        (c.instructorName || '').trim() || (prev.instructorName || '').trim() || undefined;
+      mergedInProgressMap.set(key, {
+        ...prev,
+        ...c,
+        uv: nextUv,
+        grade: nextGrade,
+        period: nextPeriod,
+        campusSummary: nextSummary,
+        ...(nextInstructor ? { instructorName: nextInstructor } : {}),
+      });
+    };
+
     for (const c of registroSync.enrolledCourses || []) {
-      mergedInProgressMap.set(normalizeCourseCode(c.code), c);
+      upsertInProgress(c, 'forma03');
     }
     if (qrResult?.ok && Array.isArray(qrResult.courses)) {
       for (const c of qrResult.courses) {
-        const key = normalizeCourseCode(c.code);
-        const prev = mergedInProgressMap.get(key);
-        mergedInProgressMap.set(key, {
-          ...(prev ?? c),
-          ...c,
-          uv: prev?.uv || c.uv,
-        });
+        upsertInProgress(c, 'qr');
       }
     }
-    for (const c of campusSync.courses) {
-      const key = normalizeCourseCode(c.code);
-      const prev = mergedInProgressMap.get(key);
-      mergedInProgressMap.set(key, {
-        ...(prev ?? c),
-        ...c,
-        uv: prev?.uv || c.uv,
-      });
+    for (const c of effectiveCampusSync.courses) {
+      upsertInProgress(c, 'campus');
     }
 
     const resolvedInstitutionalEmail = pickBestInstitutionalEmail([
@@ -5801,14 +6546,14 @@ async function startServer() {
       registroSync.institutionalEmail,
       voaePortalSync.institutionalEmail,
       qrResult?.institutionalEmail,
-      campusSync.institutionalEmail,
+      effectiveCampusSync.institutionalEmail,
       cleanUser.includes('@') ? cleanUser : '',
     ]);
     const resolvedIdentityNumber = pickBestIdentityNumber([
       registroSync.identityNumber,
       voaePortalSync.identityNumber,
       qrResult?.identityNumber,
-      campusSync.identityNumber,
+      effectiveCampusSync.identityNumber,
     ]);
 
     const nowIso = new Date().toISOString();
@@ -5818,22 +6563,23 @@ async function startServer() {
       accountNumber: effectiveAccountNumber,
       identityNumber: resolvedIdentityNumber,
       institutionalEmail: resolvedInstitutionalEmail,
-      studentName: pickBestStudentName([
-        registroSync.studentName,
-        voaePortalSync.studentName,
-        qrResult?.studentName,
-        campusSync.studentName,
-      ]),
+      studentName:
+        sanitizeExtractedStudentName(registroSync.studentName || '') ||
+        pickBestStudentName([
+          voaePortalSync.studentName,
+          qrResult?.studentName,
+          effectiveCampusSync.studentName,
+        ]),
       detectedCareer:
         registroSync.detectedCareer ||
         qrResult?.detectedCareer ||
-        campusSync.detectedCareer ||
+        effectiveCampusSync.detectedCareer ||
         '',
       detectedFaculty: registroSync.detectedFaculty || qrResult?.detectedFaculty || '',
       carnetImageUrl:
         registroSync.carnetImageUrl ||
         qrResult?.carnetImageUrl ||
-        campusSync.carnetImageUrl ||
+        effectiveCampusSync.carnetImageUrl ||
         '',
       qrProfileUrl: qrResult?.url || cleanQr,
       approvedCourses: registroSync.courses,
@@ -5846,8 +6592,8 @@ async function startServer() {
         message: registroSync.message,
       },
       campusSync: {
-        status: campusSync.status,
-        message: campusSync.message,
+        status: effectiveCampusSync.status,
+        message: effectiveCampusSync.message,
       },
       voaeSync: {
         status: resolvedVoaeLinked ? 'synced' : voaePortalSync.status,
@@ -6612,6 +7358,63 @@ async function startServer() {
     });
   });
 
+  const SERVER_CANONICAL_EQ: Record<string, string> = {
+    EG011: 'EQ:ESPANOL_GEN',
+    EG101: 'EQ:ESPANOL_GEN',
+    FF101: 'EQ:FILOSOFIA_GEN',
+    FI101: 'EQ:FILOSOFIA_GEN',
+    SC101: 'EQ:SOCIOLOGIA_GEN',
+    CS101: 'EQ:SOCIOLOGIA_GEN',
+    HH101: 'EQ:HISTORIA_HON',
+    HI101: 'EQ:HISTORIA_HON',
+  };
+
+  const normalizeDedupCodeServer = (raw: unknown): string => {
+    const cleaned = String(raw ?? '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    return cleaned.replace(/^([A-Z]+)0+(\d{3,})$/, '$1$2');
+  };
+
+  const normalizeDedupTitleServer = (raw: unknown): string => {
+    let s = String(raw ?? '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const numMap: Record<string, string> = {
+      '1': 'i',
+      '2': 'ii',
+      '3': 'iii',
+      '4': 'iv',
+      '5': 'v',
+    };
+    s = s.replace(/\b([1-5])\b/g, (_, d) => numMap[d] || d);
+    s = s.replace(/\bmatematicas\b/g, 'matematica');
+    s = s.replace(/^idioma\s+/, '');
+    s = s.replace(/\s+general(?:\s+(i|ii|iii))?$/, (_, r) => (r ? ` ${r}` : ''));
+    return s.replace(/\s+/g, ' ').trim();
+  };
+
+  const buildServerDedupKeys = (codeVal: unknown, nameVal: unknown): string[] => {
+    const ks: string[] = [];
+    const nc = normalizeDedupCodeServer(codeVal);
+    if (nc) {
+      ks.push(`CODE:${nc}`);
+      const eq = SERVER_CANONICAL_EQ[nc];
+      if (eq) ks.push(eq);
+    }
+    const nt = normalizeDedupTitleServer(nameVal);
+    if (
+      nt.length >= 5 &&
+      !/^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|\d+|[a-z]))?$/i.test(nt)
+    ) {
+      ks.push(`TITLE:${nt}`);
+    }
+    return ks;
+  };
+
   app.get('/api/internal/workspace', async (req, res) => {
     const authUser = await requireAuthenticatedUser(req, res);
     if (!authUser) return;
@@ -6663,9 +7466,6 @@ async function startServer() {
       if (wp.displayName !== currentName) {
         workspaceChanged = true;
       }
-      if (workspaceChanged && workspace) {
-        await writeInternalWorkspace(authUser.uid, workspace).catch(() => undefined);
-      }
 
       const bestDni = pickBestIdentityNumber([
         stored?.identityNumber,
@@ -6689,6 +7489,67 @@ async function startServer() {
           wp.institutionalEmail = '';
         }
       }
+
+      const wsObj = workspace as Record<string, unknown>;
+      if (Array.isArray(wsObj.courses)) {
+        const seen = new Map<string, number>();
+        const cleanedCourses: Array<Record<string, unknown>> = [];
+        for (const rawC of wsObj.courses) {
+          if (!rawC || typeof rawC !== 'object') continue;
+          const c = rawC as Record<string, unknown>;
+          const ks = buildServerDedupKeys(c.code, c.name);
+          const dupIdx = ks.map((k) => seen.get(k)).find((idx) => idx !== undefined);
+          if (dupIdx !== undefined) {
+            const prev = cleanedCourses[dupIdx];
+            const cGrade = Math.min(100, Math.max(0, Number(c.grade) || 0));
+            const pGrade = Math.min(100, Math.max(0, Number(prev.grade) || 0));
+            const cScore =
+              (c.approved ? 1000 : cGrade > 0 || String(c.approvedPeriod || '').trim() ? 500 : 0) +
+              cGrade;
+            const pScore =
+              (prev.approved
+                ? 1000
+                : pGrade > 0 || String(prev.approvedPeriod || '').trim()
+                  ? 500
+                  : 0) + pGrade;
+            if (cScore > pScore) {
+              cleanedCourses[dupIdx] = c;
+            }
+            for (const k of ks) seen.set(k, dupIdx);
+            continue;
+          }
+          const idx = cleanedCourses.length;
+          cleanedCourses.push(c);
+          for (const k of ks) {
+            if (!seen.has(k)) seen.set(k, idx);
+          }
+        }
+        if (cleanedCourses.length !== wsObj.courses.length) {
+          wsObj.courses = cleanedCourses;
+          workspaceChanged = true;
+        }
+      }
+
+      const wsCheck = wsObj.pensumCheck as Record<string, unknown> | null | undefined;
+      if (wsCheck && typeof wsCheck === 'object' && Array.isArray(wsCheck.courses)) {
+        const seenCopy = new Set<string>();
+        const cleanedCopy = wsCheck.courses.filter((rawCc) => {
+          if (!rawCc || typeof rawCc !== 'object') return false;
+          const cc = rawCc as Record<string, unknown>;
+          const ks = buildServerDedupKeys(cc.code, cc.name);
+          if (ks.some((k) => seenCopy.has(k))) return false;
+          for (const k of ks) seenCopy.add(k);
+          return true;
+        });
+        if (cleanedCopy.length !== wsCheck.courses.length) {
+          wsCheck.courses = cleanedCopy;
+          workspaceChanged = true;
+        }
+      }
+
+      if (workspaceChanged && workspace) {
+        await writeInternalWorkspace(authUser.uid, workspace).catch(() => undefined);
+      }
     }
 
     return res.json({ ok: true, workspace });
@@ -6703,6 +7564,7 @@ async function startServer() {
       courses?: unknown[];
       plans?: unknown[];
       voaeActivities?: unknown[];
+      pensumCheck?: Record<string, unknown> | null;
     };
 
     if (!body || typeof body !== 'object' || !body.profile || typeof body.profile !== 'object') {
@@ -6712,6 +7574,7 @@ async function startServer() {
     const rawCourses = Array.isArray(body.courses) ? body.courses.slice(0, 350) : [];
     const rawPlans = Array.isArray(body.plans) ? body.plans.slice(0, 60) : [];
     const rawVoae = Array.isArray(body.voaeActivities) ? body.voaeActivities.slice(0, 120) : [];
+    const rawCheck = body.pensumCheck && typeof body.pensumCheck === 'object' ? body.pensumCheck : null;
 
     const p = body.profile;
     const rawHours = (p.art140Hours && typeof p.art140Hours === 'object'
@@ -6754,6 +7617,88 @@ async function startServer() {
       ? pickBestStudentName([storedCreds?.studentName, existingDisplayName]) || 'Estudiante UNAH'
       : sanitizeExtractedStudentName(incomingDisplayName) || incomingDisplayName;
 
+    const sanitizedPensumCheck =
+      rawCheck && Array.isArray(rawCheck.courses) && rawCheck.courses.length > 0
+        ? (() => {
+            const seenKeys = new Set<string>();
+            const dedupedCopy = rawCheck.courses
+              .slice(0, 350)
+              .filter((cc): cc is Record<string, unknown> => Boolean(cc && typeof cc === 'object'))
+              .map((cc) => ({
+                code: String(cc.code ?? '').trim().toUpperCase().slice(0, 24),
+                name: String(cc.name ?? '').trim().slice(0, 160),
+                uv: Math.min(12, Math.max(1, Math.round(Number(cc.uv) || 4))),
+                courseType: inferCourseTypeServer(String(cc.name ?? ''), cc.courseType),
+                difficulty:
+                  cc.difficulty === 'facil' || cc.difficulty === 'dificil' ? cc.difficulty : 'media',
+                difficultyScore: Math.min(10, Math.max(1, Math.round(Number(cc.difficultyScore) || 5))),
+                difficultyReason: String(cc.difficultyReason ?? '').trim().slice(0, 280),
+                prerequisites: Array.isArray(cc.prerequisites)
+                  ? cc.prerequisites.map((pr) => String(pr ?? '').trim().toUpperCase().slice(0, 24)).slice(0, 12)
+                  : [],
+                blockOrder: Math.min(20, Math.max(0, Math.round(Number(cc.blockOrder) || 1))),
+              }))
+              .filter((cc) => {
+                const ks = buildServerDedupKeys(cc.code, cc.name);
+                if (ks.some((k) => seenKeys.has(k))) return false;
+                for (const k of ks) seenKeys.add(k);
+                return true;
+              });
+            return {
+              savedAt: String(rawCheck.savedAt ?? new Date().toISOString()).slice(0, 64),
+              careerName: String(rawCheck.careerName ?? p.careerName ?? 'Carrera UNAH').trim().slice(0, 160),
+              facultyName: String(rawCheck.facultyName ?? p.facultyName ?? '').trim().slice(0, 120),
+              courses: dedupedCopy,
+            };
+          })()
+        : body.pensumCheck === null
+          ? null
+          : existingWorkspace && typeof existingWorkspace === 'object' && 'pensumCheck' in existingWorkspace
+            ? (existingWorkspace as { pensumCheck?: unknown }).pensumCheck ?? null
+            : null;
+
+    const mappedCourses = rawCourses
+      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+      .map((c) => ({
+        id: String(c.id ?? '').slice(0, 64),
+        ownerId: authUser.uid,
+        code: String(c.code ?? '').trim().toUpperCase().slice(0, 24),
+        name: String(c.name ?? '').trim().slice(0, 160),
+        uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
+        courseType: inferCourseTypeServer(String(c.name ?? ''), c.courseType),
+        difficulty:
+          c.difficulty === 'facil' || c.difficulty === 'dificil' ? c.difficulty : 'media',
+        difficultyScore: Math.min(10, Math.max(1, Math.round(Number(c.difficultyScore) || 5))),
+        difficultyReason: String(c.difficultyReason ?? '').trim().slice(0, 280),
+        prerequisites: Array.isArray(c.prerequisites)
+          ? c.prerequisites.map((pr) => String(pr ?? '').trim().toUpperCase().slice(0, 24)).slice(0, 12)
+          : [],
+        blockOrder: Math.min(20, Math.max(0, Math.round(Number(c.blockOrder) || 1))),
+        approved: Boolean(c.approved),
+        grade: Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0))),
+        approvedPeriod: String(c.approvedPeriod ?? '').trim().slice(0, 48),
+        campusSummary: String(c.campusSummary ?? '').trim().slice(0, 280),
+        instructorName: String(c.instructorName ?? '').trim().slice(0, 120),
+      }));
+    const seenCourseKeys = new Map<string, number>();
+    const dedupedServerCourses: typeof mappedCourses = [];
+    for (const c of mappedCourses) {
+      const ks = buildServerDedupKeys(c.code, c.name);
+      const dupIdx = ks.map((k) => seenCourseKeys.get(k)).find((idx) => idx !== undefined);
+      if (dupIdx !== undefined) {
+        const prev = dedupedServerCourses[dupIdx];
+        const cScore = (c.approved ? 1000 : c.grade > 0 || c.approvedPeriod ? 500 : 0) + c.grade;
+        const pScore = (prev.approved ? 1000 : prev.grade > 0 || prev.approvedPeriod ? 500 : 0) + prev.grade;
+        if (cScore > pScore) {
+          dedupedServerCourses[dupIdx] = c;
+        }
+        continue;
+      }
+      const nextIdx = dedupedServerCourses.length;
+      dedupedServerCourses.push(c);
+      for (const k of ks) seenCourseKeys.set(k, nextIdx);
+    }
+
     const sanitizedWorkspace = {
       profile: {
         uid: authUser.uid,
@@ -6789,28 +7734,7 @@ async function startServer() {
         autoSyncEnabled: p.autoSyncEnabled !== false,
         lastSyncSummary: String(p.lastSyncSummary ?? '').trim().slice(0, 280),
       },
-      courses: rawCourses
-        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-        .map((c) => ({
-          id: String(c.id ?? '').slice(0, 64),
-          ownerId: authUser.uid,
-          code: String(c.code ?? '').trim().toUpperCase().slice(0, 24),
-          name: String(c.name ?? '').trim().slice(0, 160),
-          uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
-          courseType: inferCourseTypeServer(String(c.name ?? ''), c.courseType),
-          difficulty:
-            c.difficulty === 'facil' || c.difficulty === 'dificil' ? c.difficulty : 'media',
-          difficultyScore: Math.min(10, Math.max(1, Math.round(Number(c.difficultyScore) || 5))),
-          difficultyReason: String(c.difficultyReason ?? '').trim().slice(0, 280),
-          prerequisites: Array.isArray(c.prerequisites)
-            ? c.prerequisites.map((pr) => String(pr ?? '').trim().toUpperCase().slice(0, 24)).slice(0, 12)
-            : [],
-          blockOrder: Math.min(20, Math.max(0, Math.round(Number(c.blockOrder) || 1))),
-          approved: Boolean(c.approved),
-          grade: Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0))),
-          approvedPeriod: String(c.approvedPeriod ?? '').trim().slice(0, 48),
-          campusSummary: String(c.campusSummary ?? '').trim().slice(0, 280),
-        })),
+      courses: dedupedServerCourses,
       plans: rawPlans
         .filter((pl): pl is Record<string, unknown> => Boolean(pl && typeof pl === 'object'))
         .map((pl) => ({
@@ -6837,6 +7761,7 @@ async function startServer() {
           status: String(a.status ?? '').trim().slice(0, 48),
           date: String(a.date ?? '').trim().slice(0, 32),
         })),
+      pensumCheck: sanitizedPensumCheck,
       updatedAt: new Date().toISOString(),
     };
 
@@ -6856,8 +7781,8 @@ async function startServer() {
     return res.json({
       linked: true,
       hasAccountNumber: /^\d{8,15}$/.test((stored.accountNumber || '').replace(/\D+/g, '')),
-      hasRegistroPassword: Boolean(stored.registroPassword || stored.unahPassword),
-      hasCampusPassword: Boolean(stored.campusPassword || stored.unahPassword),
+      hasRegistroPassword: Boolean(stored.registroPassword),
+      hasCampusPassword: Boolean(stored.campusPassword),
       unahUserMasked: maskUsername(stored.unahUser),
       campusUser: stored.campusUser || '',
       campusUserMasked: stored.campusUser
@@ -7954,45 +8879,32 @@ async function startServer() {
     if (cleanPasted.length >= 15) {
       const details = extractCampusCourseDetails(cleanPasted);
       let finalGrade = details.grade;
-      let activities = details.activities;
       let summary = details.campusSummary;
+      let instructorName = details.instructorName || '';
 
-      if (finalGrade === 0 && activities.length === 0 && process.env.GEMINI_API_KEY) {
+      if (finalGrade === 0 && process.env.GEMINI_API_KEY) {
         try {
           const aiResp = await generateWithResilience({
-            contents: `Extrae el puntaje acumulado actual (%) y lista de actividades/calificaciones de la asignatura "${courseCode} ${courseName}" desde este reporte de Campus Virtual UNAH:\n${htmlToStructuredText(cleanPasted).slice(0, 14000)}`,
+            contents: `Extrae únicamente el puntaje acumulado total actual (0 a 100) y el nombre del docente ("instructorName" si aparece) de la asignatura "${courseCode} ${courseName}" desde este reporte de Campus Virtual UNAH:\n${htmlToStructuredText(cleanPasted).slice(0, 14000)}`,
             responseSchema: {
               type: Type.OBJECT,
               properties: {
                 grade: { type: Type.INTEGER },
-                summary: { type: Type.STRING },
-                activities: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      name: { type: Type.STRING },
-                      gradeText: { type: Type.STRING },
-                      percentage: { type: Type.INTEGER },
-                    },
-                    required: ['name', 'gradeText'],
-                  },
-                },
+                instructorName: { type: Type.STRING },
               },
-              required: ['grade', 'summary', 'activities'],
+              required: ['grade'],
             },
           });
           const parsed = JSON.parse((aiResp.text ?? '{}').trim()) as {
             grade?: number;
-            summary?: string;
-            activities?: CampusActivityRow[];
+            instructorName?: string;
           };
           finalGrade = Math.min(100, Math.max(0, Math.round(Number(parsed.grade) || 0)));
-          if (Array.isArray(parsed.activities) && parsed.activities.length > 0) {
-            activities = parsed.activities.slice(0, 10);
+          if (finalGrade > 0) {
+            summary = `Puntos acumulados en Campus Virtual: ${finalGrade}/100 pts`;
           }
-          if (parsed.summary?.trim()) {
-            summary = parsed.summary.trim().slice(0, 280);
+          if (!instructorName && parsed.instructorName) {
+            instructorName = sanitizeExtractedInstructorName(parsed.instructorName);
           }
         } catch {
           // Keep deterministic result
@@ -8001,16 +8913,17 @@ async function startServer() {
 
       return res.json({
         ok: true,
-        found: finalGrade > 0 || activities.length > 0,
+        found: finalGrade > 0 || Boolean(instructorName),
         courseCode: cleanCode,
         courseName: courseName || cleanCode,
         grade: finalGrade,
-        activities,
+        activities: [],
         campusSummary: summary,
+        ...(instructorName ? { instructorName } : {}),
         courseUrl: 'https://campusvirtualtrimestral.unah.edu.hn/my/',
         message:
-          activities.length > 0 || finalGrade > 0
-            ? `Avance detectado para ${cleanCode}: ${finalGrade}% (${activities.length} evaluaciones).`
+          finalGrade > 0
+            ? `Puntaje acumulado detectado para ${cleanCode}: ${finalGrade}/100 pts.`
             : `No se detectaron puntajes numéricos para ${cleanCode} en el contenido pegado.`,
       });
     }
@@ -8057,6 +8970,7 @@ async function startServer() {
           (matched.grade > 0
             ? `Avance en Campus Virtual: ${matched.grade}%`
             : 'Matriculada en Campus Virtual sin puntaje publicado aún.'),
+        ...(matched.instructorName ? { instructorName: matched.instructorName } : {}),
         courseUrl: 'https://campusvirtualtrimestral.unah.edu.hn/my/',
         message:
           matched.grade > 0
@@ -8852,18 +9766,21 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
       });
     }
 
-    const uniqueMap = new Map<string, AnalyzedCourse>();
+    const seenParsedKeys = new Set<string>();
+    const uniqueParsedCourses: AnalyzedCourse[] = [];
     for (const course of sanitizedCourses) {
-      const key = normalizeCourseCode(course.code);
-      if (!uniqueMap.has(key)) {
-        uniqueMap.set(key, course);
+      const ks = buildServerDedupKeys(course.code, course.name);
+      if (ks.some((k) => seenParsedKeys.has(k))) {
+        continue;
       }
+      uniqueParsedCourses.push(course);
+      for (const k of ks) seenParsedKeys.add(k);
     }
 
     return res.json({
       careerName: String(parsed.careerName || careerHint || 'Carrera UNAH').trim().slice(0, 160),
       facultyName: String(parsed.facultyName || '').trim().slice(0, 160),
-      courses: Array.from(uniqueMap.values()),
+      courses: uniqueParsedCourses,
     });
   }
 
@@ -8935,10 +9852,17 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
         }
       }
 
+      const looksLikeCampusDocument = (text: string, html: string) =>
+        /campus\s*virtual|campusvirtual|grade\/report|reporte\s+general|total\s+del\s+curso|course\s+total|puntos?\s+acumulados?|nota\s+acumulada|moodle|calificaciones\s+del\s+curso/i.test(
+          `${text}\n${html}`
+        ) &&
+        !/historial\s+acad[eé]mico|historialestudiante|observaci[oó]n\s+apr\b/i.test(text);
+
       if (plainInputText.trim()) {
         const { rows: deterministicRows, detectedCareer } = extractRegistroUnahDeterministic(
           plainInputText,
-          existingCourses
+          existingCourses,
+          rawHtmlInput
         );
         const extractedProfile = extractRegistroStudentProfile(
           plainInputText,
@@ -8960,43 +9884,47 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
           >();
 
           if (uniqueForClassify.length > 0 && process.env.GEMINI_API_KEY) {
-            const classResp = await generateWithResilience({
-              contents: `Clasifica estas asignaturas de la UNAH como "facil", "media" o "dificil" con difficultyScore (1-10) y difficultyReason breve en español:\n${JSON.stringify(uniqueForClassify.slice(0, 80))}`,
-              responseSchema: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    code: { type: Type.STRING },
-                    difficulty: { type: Type.STRING },
-                    difficultyScore: { type: Type.INTEGER },
-                    difficultyReason: { type: Type.STRING },
+            try {
+              const classResp = await generateWithResilience({
+                contents: `Clasifica estas asignaturas de la UNAH como "facil", "media" o "dificil" con difficultyScore (1-10) y difficultyReason breve en español:\n${JSON.stringify(uniqueForClassify.slice(0, 80))}`,
+                responseSchema: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      code: { type: Type.STRING },
+                      difficulty: { type: Type.STRING },
+                      difficultyScore: { type: Type.INTEGER },
+                      difficultyReason: { type: Type.STRING },
+                    },
+                    required: ['code', 'difficulty', 'difficultyScore', 'difficultyReason'],
                   },
-                  required: ['code', 'difficulty', 'difficultyScore', 'difficultyReason'],
                 },
-              },
-            });
-
-            const classified = JSON.parse((classResp.text ?? '[]').trim()) as Array<{
-              code: string;
-              difficulty: string;
-              difficultyScore: number;
-              difficultyReason: string;
-            }>;
-
-            for (const item of classified) {
-              const d = String(item.difficulty ?? 'media').toLowerCase().trim();
-              const difficulty: 'facil' | 'media' | 'dificil' =
-                d === 'facil' || d === 'fácil'
-                  ? 'facil'
-                  : d === 'dificil' || d === 'difícil'
-                    ? 'dificil'
-                    : 'media';
-              diffMap.set(normalizeCourseCode(item.code), {
-                difficulty,
-                difficultyScore: Math.min(10, Math.max(1, Math.round(Number(item.difficultyScore) || 5))),
-                difficultyReason: String(item.difficultyReason ?? '').trim().slice(0, 280),
               });
+
+              const classified = JSON.parse((classResp.text ?? '[]').trim()) as Array<{
+                code: string;
+                difficulty: string;
+                difficultyScore: number;
+                difficultyReason: string;
+              }>;
+
+              for (const item of classified) {
+                const d = String(item.difficulty ?? 'media').toLowerCase().trim();
+                const difficulty: 'facil' | 'media' | 'dificil' =
+                  d === 'facil' || d === 'fácil'
+                    ? 'facil'
+                    : d === 'dificil' || d === 'difícil'
+                      ? 'dificil'
+                      : 'media';
+                diffMap.set(normalizeCourseCode(item.code), {
+                  difficulty,
+                  difficultyScore: Math.min(10, Math.max(1, Math.round(Number(item.difficultyScore) || 5))),
+                  difficultyReason: String(item.difficultyReason ?? '').trim().slice(0, 280),
+                });
+              }
+            } catch {
+              // Keep default difficulty when optional classification is unavailable
             }
           }
 
@@ -9018,11 +9946,75 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
             };
           });
 
+          const hasRegistroObs = enriched.some((r) =>
+            /^(APR|RPB|NSP|ABD|EQV|SUF|REP)$/i.test(r.observation || '')
+          );
+          const isCampusSource = looksLikeCampusDocument(plainInputText, rawHtmlInput) && !hasRegistroObs;
+
           return res.json({
-            source: 'registro-unah',
+            source: isCampusSource ? 'campus-virtual' : 'registro-unah',
+            detectedTarget: isCampusSource ? 'in_progress' : 'approved',
             studentName: extractedProfile.studentName,
             detectedCareer,
             grades: enriched,
+          });
+        }
+
+        // Deterministic Campus Virtual Moodle overview parser (e.g. "CODE Nombre ... 72.5 %" or "CODE Nombre 72")
+        const campusLines = plainInputText.split(/\r?\n/);
+        const existingByNormDet = new Map<string, { code: string; name: string }>();
+        for (const c of existingCourses) {
+          existingByNormDet.set(normalizeCourseCode(c.code), c);
+        }
+        const campusDetMap = new Map<
+          string,
+          {
+            code: string;
+            name: string;
+            grade: number | null;
+            uv: number;
+            period: string;
+            observation: string;
+            courseType: CourseType;
+            difficulty: 'facil' | 'media' | 'dificil';
+            difficultyScore: number;
+            difficultyReason: string;
+            matchedExistingCode: string;
+          }
+        >();
+        for (const rawLine of campusLines) {
+          const line = rawLine.replace(/[\t;|]+/g, '  ').trim();
+          if (line.length < 6) continue;
+          const cm =
+            line.match(/^([A-Z]{2,6}-?\d{2,4}[A-Z]?)(?:\s*-\s*\d{3,4})?\s+([A-ZÁÉÍÓÚÑ0-9 ,./()-]{3,110}?)\s{2,}(\d{1,3}(?:[.,]\d+)?)\s*%?\s*$/i) ||
+            line.match(/^([A-Z]{2,6}-?\d{2,4}[A-Z]?)(?:\s*-\s*\d{3,4})?\s+([A-ZÁÉÍÓÚÑ0-9 ,./()-]{3,110}?)\s+(\d{1,3}(?:[.,]\d+)?)\s*%\s*$/i);
+          if (!cm) continue;
+          const norm = normalizeCourseCode(cm[1]);
+          if (campusDetMap.has(norm)) continue;
+          const matched = existingByNormDet.get(norm);
+          const name = (matched ? matched.name : cm[2]).replace(/\s+/g, ' ').trim().slice(0, 160);
+          const numeric = Math.min(100, Math.max(0, Math.round(Number(cm[3].replace(',', '.')) || 0)));
+          campusDetMap.set(norm, {
+            code: matched ? matched.code : formatStandardUnahCode(cm[1]),
+            name,
+            grade: numeric,
+            uv: 4,
+            period: '',
+            observation: 'CAMPUS',
+            courseType: inferCourseTypeServer(name),
+            difficulty: 'media',
+            difficultyScore: 5,
+            difficultyReason: 'Puntos acumulados sincronizados desde Campus Virtual UNAH.',
+            matchedExistingCode: matched ? matched.code : '',
+          });
+        }
+        if (campusDetMap.size > 0) {
+          return res.json({
+            source: 'campus-virtual',
+            detectedTarget: 'in_progress',
+            studentName: extractedProfile.studentName,
+            detectedCareer: extractedProfile.detectedCareer || detectedCareer,
+            grades: Array.from(campusDetMap.values()),
           });
         }
       }
@@ -9043,17 +10035,19 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
 
       const promptText = `Eres un extractor experto de registros académicos oficiales de la Universidad Nacional Autónoma de Honduras (UNAH).
 El documento puede provenir de:
-A) El Historial Académico del Sistema de Registro UNAH (/Estudiantes/HistorialEstudiante.aspx).
-B) El reporte general de calificaciones del Campus Virtual Trimestral UNAH (/grade/report/overview/index.php), con los puntajes del período en curso.
+A) El Historial Académico del Sistema de Registro UNAH (/Estudiantes/HistorialEstudiante.aspx) -> documentSource = "registro-unah".
+B) El reporte general de calificaciones o cuadro de puntos del Campus Virtual UNAH (/grade/report/overview/index.php o aula de curso) con los puntos acumulados de clases en curso -> documentSource = "campus-virtual".
 
-Extrae el nombre completo del estudiante ("studentName" si aparece en el encabezado o cuerpo del documento), TODAS las asignaturas, talleres, prácticas o unipersonales encontrados con sus puntajes oficiales, UV, período y carrera detectada.${pensumContext}
+Extrae "documentSource" ("registro-unah" o "campus-virtual"), el nombre completo del estudiante ("studentName" si aparece en el encabezado o cuerpo del documento), TODAS las asignaturas, talleres, prácticas o unipersonales encontrados con sus puntajes oficiales o puntos acumulados, UV, año en 4 dígitos ("year", ej. "2026"), período ("period", ej. "I PAC", "II PAC" o "III PAC") y carrera detectada.${pensumContext}
 
 Reglas:
 1. Limpia el código oficial UNAH quitando números de sección como "-1400".
 2. Si coincide con una asignatura del pensum, pon el código exacto en "matchedExistingCode".
-3. Convierte la calificación o puntaje del período a número 0..100 (-1 si no tiene puntaje aún).
-4. Clasifica "courseType" ("asignatura", "taller", "practica", "unipersonal") y dificultad.
-5. Si el documento muestra el nombre del estudiante o alumno, devuélvelo completo en "studentName".${plainInputText ? `\n\nContenido oficial:\n${plainInputText.slice(0, 80000)}` : ''}`;
+3. Convierte la calificación o puntaje acumulado a número 0..100 (-1 si no tiene puntaje aún).
+4. Siempre incluye el año de 4 dígitos de la columna AÑO en "year" y combínalo con el período si aparece.
+5. Si proviene de Campus Virtual (sin observación oficial APR/RPB/NSP de Registro), usa documentSource="campus-virtual" y observation="CAMPUS".
+6. Clasifica "courseType" ("asignatura", "taller", "practica", "unipersonal") y dificultad.
+7. Si el documento muestra el nombre del estudiante o alumno, devuélvelo completo en "studentName".${plainInputText ? `\n\nContenido oficial:\n${plainInputText.slice(0, 80000)}` : ''}`;
 
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
       if (fileBase64 && mimeType && !textMimes.includes(mimeType)) {
@@ -9068,6 +10062,7 @@ Reglas:
         responseSchema: {
           type: Type.OBJECT,
           properties: {
+            documentSource: { type: Type.STRING },
             studentName: { type: Type.STRING },
             detectedCareer: { type: Type.STRING },
             grades: {
@@ -9079,6 +10074,7 @@ Reglas:
                   name: { type: Type.STRING },
                   grade: { type: Type.NUMBER },
                   uv: { type: Type.INTEGER },
+                  year: { type: Type.STRING },
                   period: { type: Type.STRING },
                   observation: { type: Type.STRING },
                   courseType: { type: Type.STRING },
@@ -9107,6 +10103,7 @@ Reglas:
       });
 
       const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        documentSource?: string;
         studentName?: string;
         detectedCareer?: string;
         grades?: Array<Record<string, unknown>>;
@@ -9140,7 +10137,10 @@ Reglas:
             name,
             grade,
             uv: Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4))),
-            period: String(item.period ?? '').trim().slice(0, 48),
+            period: formatCoursePeriodWithYear(
+              String(item.period ?? ''),
+              typeof item.year === 'string' ? item.year : ''
+            ),
             observation: String(item.observation ?? '').trim().toUpperCase().slice(0, 24),
             courseType: inferCourseTypeServer(name, item.courseType),
             difficulty,
@@ -9162,8 +10162,19 @@ Reglas:
         ? extractRegistroStudentProfile(plainInputText, '', rawHtmlInput).studentName
         : '';
 
+      const rawDocSource = String(parsed.documentSource ?? '').toLowerCase();
+      const hasRegistroObs = sanitized.some((r) =>
+        /^(APR|RPB|NSP|ABD|EQV|SUF|REP)$/i.test(r.observation || '')
+      );
+      const isCampusDoc =
+        rawDocSource.includes('campus') ||
+        (!hasRegistroObs &&
+          (looksLikeCampusDocument(plainInputText, rawHtmlInput) ||
+            sanitized.every((r) => !r.observation || r.observation === 'CAMPUS' || r.observation === 'EN_CURSO')));
+
       return res.json({
-        source: 'ai-extract',
+        source: isCampusDoc ? 'campus-virtual' : 'registro-unah',
+        detectedTarget: isCampusDoc ? 'in_progress' : 'approved',
         studentName: pickBestStudentName([String(parsed.studentName ?? ''), textProfileFallback]),
         detectedCareer: String(parsed.detectedCareer ?? '').trim().slice(0, 160),
         grades: sanitized,

@@ -27,6 +27,7 @@ export interface UnifiedSyncCoursePayload {
   difficultyReason: string;
   matchedExistingCode: string;
   campusSummary?: string;
+  instructorName?: string;
 }
 
 export interface UnifiedUnahExtractionPayload {

@@ -69,6 +69,26 @@ export interface CourseRecord {
   grade: number;
   approvedPeriod: string;
   campusSummary?: string;
+  instructorName?: string;
+}
+
+export interface PensumCheckCourseCopy {
+  code: string;
+  name: string;
+  uv: number;
+  courseType?: CourseType;
+  difficulty: DifficultyLevel;
+  difficultyScore: number;
+  difficultyReason: string;
+  prerequisites: string[];
+  blockOrder: number;
+}
+
+export interface PensumCheckSnapshot {
+  savedAt: string;
+  careerName: string;
+  facultyName?: string;
+  courses: PensumCheckCourseCopy[];
 }
 
 export interface StudyPlanPeriod {
@@ -256,3 +276,173 @@ export function getDifficultyLabel(d: DifficultyLevel): string {
   if (d === 'dificil') return 'Difícil';
   return 'Media';
 }
+
+const SPANISH_NAME_LOWER_PARTICLES = new Set(['de', 'del', 'la', 'las', 'los', 'y', 'san', 'mc']);
+
+export function formatInstructorAsLic(raw?: string): string {
+  const input = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!input) return '';
+
+  const segments = input
+    .split(/\s*[\/;|]\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+
+  const formattedSegments = segments
+    .map((segment) => {
+      let cleaned = segment
+        .replace(/^(?:docente|catedr[aá]tic[oa]|tutor(?:a)?|instructor(?:a)?)\s*[:\-]?\s*/i, '')
+        .replace(/^(?:lic(?:enciado|enciada|da)?|prof(?:esor|esora|a)?)\.?\s+/i, '')
+        .replace(/^(?:dr|dra|ing|msc|mgtr|arq|abg)\.?\s+/i, '')
+        .trim();
+
+      if (!cleaned) return '';
+
+      const lettersOnly = cleaned.replace(/[^A-Za-zÁÉÍÓÚÑÜáéíóúñü]/g, '');
+      const hasLower = /[a-záéíóúñü]/.test(lettersOnly);
+      const isAllCaps = lettersOnly.length >= 2 && !hasLower;
+
+      if (isAllCaps) {
+        cleaned = cleaned
+          .split(/\s+/)
+          .map((word, idx) => {
+            const lower = word.toLocaleLowerCase('es-HN');
+            if (idx > 0 && SPANISH_NAME_LOWER_PARTICLES.has(lower)) {
+              return lower;
+            }
+            return lower.charAt(0).toLocaleUpperCase('es-HN') + lower.slice(1);
+          })
+          .join(' ');
+      }
+
+      return `Lic. ${cleaned}`;
+    })
+    .filter(Boolean);
+
+  return formattedSegments.join(' / ').slice(0, 120);
+}
+
+export function getComplexityTierLabel(score: number): string {
+  if (score >= 8) return 'Alta Complejidad (8–10/10)';
+  if (score >= 6) return 'Complejidad Exigente (6–7/10)';
+  if (score >= 4) return 'Complejidad Intermedia (4–5/10)';
+  return 'Baja Complejidad (1–3/10)';
+}
+
+export function evaluateCourseDifficultyAndComplexity(input: {
+  code?: string;
+  name: string;
+  uv?: number;
+  blockOrder?: number;
+  prerequisites?: string[];
+  courseType?: CourseType;
+}): {
+  difficulty: DifficultyLevel;
+  difficultyScore: number;
+  difficultyReason: string;
+} {
+  const codeUpper = (input.code || '').trim().toUpperCase();
+  const nameLower = (input.name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const uv = Math.max(1, Math.min(12, Math.round(Number(input.uv) || 4)));
+  const blockOrder = Math.max(1, Math.min(20, Math.round(Number(input.blockOrder) || 1)));
+  const prereqCount = Array.isArray(input.prerequisites) ? input.prerequisites.length : 0;
+  const cType = inferCourseType(input.name, input.courseType);
+
+  // High-complexity STEM / analytical / clinical / quantitative / capstone courses
+  if (
+    /calculo|ecuaciones\s+diferenciales|termodinamica|mecanica|electromagnetismo|estatica|dinamica|resistencia\s+de\s+materiales|fisica\s+(?:general|moderna|ii|iii)|quimica\s+organica|bioquimica|anatomia|fisiologia|patologia|farmacologia|cirugia|endodoncia|estructura\s+de\s+datos|algoritmos|compiladores|inteligencia\s+artificial|econometria|macroeconomia\s+ii|costos|auditoria|contabilidad\s+(?:superior|ii|iii)|estadistica\s+(?:ii|inferencial|aplicada)|metodologia\s+de\s+la\s+investigacion|seminario\s+de\s+investigacion/.test(
+      nameLower
+    )
+  ) {
+    const score = Math.min(10, 7 + (prereqCount >= 2 ? 1 : 0) + (uv >= 5 ? 1 : 0));
+    return {
+      difficulty: 'dificil',
+      difficultyScore: score,
+      difficultyReason:
+        'Alta complejidad analítica, cuantitativa o científico-técnica con elevada carga de estudio.',
+    };
+  }
+
+  // Capstone practice / supervised practice
+  if (cType === 'practica' || /practica\s+profesional|internado\s+rotatorio|clinica\s+integral/.test(nameLower)) {
+    const score = Math.min(10, 7 + (uv >= 6 ? 1 : 0) + (blockOrder >= 6 ? 1 : 0));
+    return {
+      difficulty: 'dificil',
+      difficultyScore: score,
+      difficultyReason:
+        'Práctica profesional o clínica supervisada de bloque superior con alta exigencia operativa.',
+    };
+  }
+
+  // Foundational quantitative / math / finance / programming / research
+  if (
+    /matematica|geometria|trigonometria|algebra|estadistica|probabilidad|fisica|quimica|biologia|programacion|base\s+de\s+datos|redes|contabilidad|finanzas|economia|investigacion|diseno\s+estructural|analisis\s+/.test(
+      nameLower
+    ) ||
+    /^MM-|^FS-|^QQ-/.test(codeUpper)
+  ) {
+    const score = Math.min(9, 6 + (prereqCount >= 2 ? 1 : 0) + (uv >= 5 ? 1 : 0) + (blockOrder >= 5 ? 1 : 0));
+    return {
+      difficulty: score >= 7 ? 'dificil' : 'media',
+      difficultyScore: score,
+      difficultyReason:
+        score >= 7
+          ? 'Exige dominio lógico-cuantitativo continuo, resolución de problemas y evaluación exigente.'
+          : 'Carga cuantitativa o técnica intermedia con evaluación progresiva.',
+    };
+  }
+
+  // General studies / humanities / entry-level formative courses
+  if (
+    /^EG-|^FF-101|^HH-101|^SC-101|^PA-101/.test(codeUpper) ||
+    /espanol\s+general|filosofia|historia\s+de\s+honduras|sociologia|educacion\s+fisica|deportes|musica|apreciacion\s+artistica|orientacion|etiquetas?|etica\s+general|introduccion\s+a\s+la\s+pedagogia|desarrollo\s+humano/.test(
+      nameLower
+    )
+  ) {
+    const score = prereqCount > 0 ? 3 : 2;
+    return {
+      difficulty: 'facil',
+      difficultyScore: score,
+      difficultyReason:
+        'Asignatura de formación general o introductoria con carga conceptual accesible.',
+    };
+  }
+
+  // Languages, workshops, pedagogy, management, law, social sciences
+  if (
+    cType === 'taller' ||
+    cType === 'unipersonal' ||
+    prereqCount >= 2 ||
+    blockOrder >= 5 ||
+    uv >= 5
+  ) {
+    const score = Math.min(8, 4 + (prereqCount >= 2 ? 1 : 0) + (blockOrder >= 6 ? 1 : 0) + (uv >= 5 ? 1 : 0));
+    return {
+      difficulty: score >= 7 ? 'dificil' : 'media',
+      difficultyScore: score,
+      difficultyReason:
+        score >= 7
+          ? 'Complejidad avanzada por secuencia de requisitos y nivel superior en el pensum.'
+          : 'Complejidad intermedia por aplicación práctica, proyecto o continuidad curricular.',
+    };
+  }
+
+  // Remaining light 1-3 UV electives or introductory seminars
+  if (uv <= 3 && prereqCount === 0 && blockOrder <= 2) {
+    return {
+      difficulty: 'facil',
+      difficultyScore: 3,
+      difficultyReason: 'Baja carga horaria y sin prerrequisitos previos en el plan de estudio.',
+    };
+  }
+
+  return {
+    difficulty: 'media',
+    difficultyScore: Math.min(6, 4 + (prereqCount > 0 ? 1 : 0) + (blockOrder >= 4 ? 1 : 0)),
+    difficultyReason: 'Complejidad académica estándar conforme a su ubicación y carga en el pensum.',
+  };
+}
+

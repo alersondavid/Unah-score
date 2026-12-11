@@ -917,7 +917,7 @@ export const PEDAGOGIA_PROFESIONALIZANTES: PedagogiaCatalogCourse[] = [
     difficulty: 'media',
     difficultyScore: 6,
     difficultyReason: '130 horas de práctica supervisada inicial en campo educativo.',
-    prerequisites: [],
+    prerequisites: ['PA-110', 'PA-112', 'PA-116', 'PA-117', 'PS-101'],
     blockOrder: 6,
     orientation: 'Práctica Profesional Supervisada',
   },

@@ -11,18 +11,22 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { resolveCareerVisualIdentity } from '../data/careerLogos';
+import {
+  getCareersForFaculty,
+  resolveCareerVisualIdentity,
+} from '../data/careerLogos';
 import {
   resolveBuiltInFacultyPlan,
   SAMPLE_PENSUMS,
   type SampleCourseSeed,
+  type SamplePensum,
 } from '../data/samplePensums';
+import { deduplicateSeedCourses } from '../services/internalStorageService';
 import { searchUnahFaculties } from '../services/unahFacultyService';
 import {
   getCourseTypeLabel,
   inferCourseType,
   type CourseType,
-  type DifficultyLevel,
 } from '../types/academic';
 import { DifficultyText } from './DifficultyText';
 import { FacultyEmblem } from './FacultyEmblem';
@@ -79,6 +83,8 @@ export function PensumUploadModal({
   const [templateFacultyFilter, setTemplateFacultyFilter] = useState<string>('all');
   const [templateSearch, setTemplateSearch] = useState<string>('');
   const [selectedCareerPlanId, setSelectedCareerPlanId] = useState<string>('');
+  const [previewBeforeLoad, setPreviewBeforeLoad] = useState<boolean>(false);
+  const [replacePendingOnCareerSwitch, setReplacePendingOnCareerSwitch] = useState<boolean>(true);
 
   useEffect(() => {
     if (isOpen) {
@@ -199,11 +205,11 @@ export function PensumUploadModal({
       const resolvedCareer = data.careerName || careerHint || 'Carrera UNAH';
       const resolvedFaculty = String(data.facultyName || '').trim();
       setDetectedCareer(resolvedCareer);
-      const normalizedCourses: SampleCourseSeed[] = (data.courses || []).map(
-        (c: SampleCourseSeed) => ({
+      const normalizedCourses: SampleCourseSeed[] = deduplicateSeedCourses(
+        (data.courses || []).map((c: SampleCourseSeed) => ({
           ...c,
           courseType: inferCourseType(c.name, c.courseType),
-        })
+        }))
       );
       setPreviewCourses(normalizedCourses);
       void autoMatchFacultyForCareer(resolvedCareer, resolvedFaculty || undefined);
@@ -214,24 +220,71 @@ export function PensumUploadModal({
     }
   };
 
+  const loadBuiltInCareerPlanImmediately = async (
+    plan: SamplePensum,
+    overrides?: {
+      careerName?: string;
+      facultyName?: string;
+      facultyImageUrl?: string;
+    }
+  ) => {
+    const careerLabel = overrides?.careerName?.trim() || plan.careerName;
+    const facultyLabel = overrides?.facultyName?.trim() || plan.faculty;
+    const visual = resolveCareerVisualIdentity(
+      careerLabel,
+      facultyLabel,
+      overrides?.facultyImageUrl
+    );
+    const finalLogo =
+      overrides?.facultyImageUrl?.trim() || visual.autoCareerLogoUrl || visual.logoUrl;
+    const cleanSeeds = deduplicateSeedCourses(plan.courses.map((c) => ({ ...c })));
+
+    setSaving(true);
+    setError(null);
+    try {
+      await onSaveCourses(
+        cleanSeeds,
+        careerLabel,
+        hasExistingCourses ? replacePendingOnCareerSwitch : true,
+        {
+          facultyName: facultyLabel || visual.facultyDefault || visual.matchedLabel,
+          facultyImageUrl: finalLogo,
+          careerLogoUrl: finalLogo,
+        }
+      );
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Error al cargar automáticamente las clases de la carrera.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSelectTemplate = (templateId: string) => {
     const found = SAMPLE_PENSUMS.find((t) => t.id === templateId);
     if (!found) return;
     setError(null);
     setDetectedCareer(found.careerName);
-    setPreviewCourses(found.courses.map((c) => ({ ...c })));
-    void autoMatchFacultyForCareer(found.careerName, found.faculty);
-  };
+    setSelectedFacultyName(found.faculty);
+    const visual = resolveCareerVisualIdentity(found.careerName, found.faculty);
+    const autoLogo = visual.autoCareerLogoUrl || visual.logoUrl;
+    setSelectedFacultyImageUrl(autoLogo);
 
-  const handleDifficultyOverride = (index: number, difficulty: DifficultyLevel) => {
-    if (!previewCourses) return;
-    const next = [...previewCourses];
-    next[index] = {
-      ...next[index],
-      difficulty,
-      difficultyScore: difficulty === 'facil' ? 2 : difficulty === 'dificil' ? 8 : 5,
-    };
-    setPreviewCourses(next);
+    if (!previewBeforeLoad) {
+      void loadBuiltInCareerPlanImmediately(found, {
+        careerName: found.careerName,
+        facultyName: found.faculty,
+        facultyImageUrl: autoLogo,
+      });
+      return;
+    }
+
+    setPreviewCourses(deduplicateSeedCourses(found.courses.map((c) => ({ ...c }))));
+    void autoMatchFacultyForCareer(found.careerName, found.faculty);
   };
 
   const handleTypeOverride = (index: number, courseType: CourseType) => {
@@ -395,47 +448,104 @@ export function PensumUploadModal({
               </div>
 
               {mode === 'faculty' ? (
-                <UnahFacultySearchPanel
-                  careerHint={careerHint || detectedCareer}
-                  selectedFacultyName={selectedFacultyName}
-                  selectedFacultyImageUrl={selectedFacultyImageUrl}
-                  selectedCareerName={careerHint}
-                  onSelectFaculty={(facName, facImgUrl) => {
-                    setSelectedFacultyName(facName);
-                    setSelectedFacultyImageUrl(facImgUrl);
-                    setManualFacultyPicked(true);
-                  }}
-                  onSelectCareer={(career) => {
-                    setSelectedFacultyName(career.facultyName);
-                    setSelectedFacultyImageUrl(career.logoUrl);
-                    setCareerHint(career.name);
-                    setDetectedCareer(career.name);
-                    setManualFacultyPicked(true);
-                    const plan =
-                      (career.planId && SAMPLE_PENSUMS.find((p) => p.id === career.planId)) ||
-                      resolveBuiltInFacultyPlan(career.name, career.facultyName);
-                    setSelectedCareerPlanId(plan?.id || '');
-                  }}
-                  actionButtonLabel={(() => {
-                    const activePlan =
-                      (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
-                      resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
-                    return activePlan
-                      ? `Cargar ${activePlan.courses.length} Clases de esta Carrera`
-                      : 'Continuar al Pensum';
-                  })()}
-                  onActionAfterSelect={() => {
-                    const activePlan =
-                      (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
-                      resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
-                    if (activePlan) {
-                      setDetectedCareer(careerHint || activePlan.careerName);
-                      setPreviewCourses(activePlan.courses.map((c) => ({ ...c })));
-                    } else {
-                      setMode(lastPensumMode);
-                    }
-                  }}
-                />
+                <div className="space-y-3">
+                  <UnahFacultySearchPanel
+                    careerHint={careerHint || detectedCareer}
+                    selectedFacultyName={selectedFacultyName}
+                    selectedFacultyImageUrl={selectedFacultyImageUrl}
+                    selectedCareerName={careerHint}
+                    onSelectFaculty={(facName, facImgUrl) => {
+                      setSelectedFacultyName(facName);
+                      setSelectedFacultyImageUrl(facImgUrl);
+                      setManualFacultyPicked(true);
+                      const careers = getCareersForFaculty(facName);
+                      if (careers.length === 1) {
+                        const single = careers[0];
+                        setCareerHint(single.name);
+                        setDetectedCareer(single.name);
+                        setSelectedFacultyImageUrl(single.logoUrl);
+                        const plan =
+                          (single.planId && SAMPLE_PENSUMS.find((p) => p.id === single.planId)) ||
+                          resolveBuiltInFacultyPlan(single.name, single.facultyName);
+                        setSelectedCareerPlanId(plan?.id || '');
+                        if (plan && !previewBeforeLoad) {
+                          void loadBuiltInCareerPlanImmediately(plan, {
+                            careerName: single.name,
+                            facultyName: single.facultyName,
+                            facultyImageUrl: single.logoUrl,
+                          });
+                        }
+                      }
+                    }}
+                    onSelectCareer={(career) => {
+                      setSelectedFacultyName(career.facultyName);
+                      setSelectedFacultyImageUrl(career.logoUrl);
+                      setCareerHint(career.name);
+                      setDetectedCareer(career.name);
+                      setManualFacultyPicked(true);
+                      const plan =
+                        (career.planId && SAMPLE_PENSUMS.find((p) => p.id === career.planId)) ||
+                        resolveBuiltInFacultyPlan(career.name, career.facultyName);
+                      setSelectedCareerPlanId(plan?.id || '');
+                      if (plan && !previewBeforeLoad) {
+                        void loadBuiltInCareerPlanImmediately(plan, {
+                          careerName: career.name,
+                          facultyName: career.facultyName,
+                          facultyImageUrl: career.logoUrl,
+                        });
+                      }
+                    }}
+                    actionButtonLabel={(() => {
+                      const activePlan =
+                        (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
+                        resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
+                      return activePlan
+                        ? `Cargar ${activePlan.courses.length} Clases de esta Carrera`
+                        : 'Continuar al Pensum';
+                    })()}
+                    onActionAfterSelect={() => {
+                      const activePlan =
+                        (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
+                        resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
+                      if (activePlan) {
+                        if (!previewBeforeLoad) {
+                          void loadBuiltInCareerPlanImmediately(activePlan, {
+                            careerName: careerHint || activePlan.careerName,
+                            facultyName: selectedFacultyName || activePlan.faculty,
+                            facultyImageUrl: selectedFacultyImageUrl,
+                          });
+                        } else {
+                          setDetectedCareer(careerHint || activePlan.careerName);
+                          setPreviewCourses(deduplicateSeedCourses(activePlan.courses.map((c) => ({ ...c }))));
+                        }
+                      } else {
+                        setMode(lastPensumMode);
+                      }
+                    }}
+                  />
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2.5">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={previewBeforeLoad}
+                        onChange={(e) => setPreviewBeforeLoad(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-600 text-slate-900"
+                      />
+                      <span>Revisar listado antes de guardar</span>
+                    </label>
+                    {hasExistingCourses && (
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={replacePendingOnCareerSwitch}
+                          onChange={(e) => setReplacePendingOnCareerSwitch(e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-600 text-slate-900"
+                        />
+                        <span>Reemplazar pendientes de otra carrera (conserva aprobadas y en curso)</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
               ) : mode === 'template' ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
@@ -466,7 +576,30 @@ export function PensumUploadModal({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[48vh] overflow-y-auto pr-1">
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={previewBeforeLoad}
+                        onChange={(e) => setPreviewBeforeLoad(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-600 text-slate-900"
+                      />
+                      <span>Revisar materias antes de guardar</span>
+                    </label>
+                    {hasExistingCourses && (
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={replacePendingOnCareerSwitch}
+                          onChange={(e) => setReplacePendingOnCareerSwitch(e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-600 text-slate-900"
+                        />
+                        <span>Reemplazar pendientes de otra carrera (conserva aprobadas y en curso)</span>
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[44vh] overflow-y-auto pr-1">
                     {SAMPLE_PENSUMS.filter((tpl) => {
                       if (templateFacultyFilter !== 'all' && tpl.facultyId !== templateFacultyFilter) {
                         return false;
@@ -512,10 +645,13 @@ export function PensumUploadModal({
                           </div>
                           <button
                             type="button"
+                            disabled={saving}
                             onClick={() => handleSelectTemplate(tpl.id)}
-                            className="w-full py-2 px-4 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors"
+                            className="w-full py-2 px-4 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
                           >
-                            Revisar y Vincular Plan
+                            {previewBeforeLoad
+                              ? 'Revisar y Vincular Plan'
+                              : `Seleccionar y Cargar ${tpl.courses.length} Clases`}
                           </button>
                         </div>
                       );
@@ -738,7 +874,6 @@ export function PensumUploadModal({
                         <th className="py-2.5 px-3">Tipo</th>
                         <th className="py-2.5 px-3 text-right">UV</th>
                         <th className="py-2.5 px-3">Dificultad</th>
-                        <th className="py-2.5 px-3">Ajustar</th>
                         <th className="py-2.5 px-3 text-right">Quitar</th>
                       </tr>
                     </thead>
@@ -774,24 +909,6 @@ export function PensumUploadModal({
                           </td>
                           <td className="py-2.5 px-3">
                             <DifficultyText difficulty={course.difficulty} score={course.difficultyScore} />
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="inline-flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-md">
-                              {(['facil', 'media', 'dificil'] as const).map((lvl) => (
-                                <button
-                                  key={lvl}
-                                  type="button"
-                                  onClick={() => handleDifficultyOverride(idx, lvl)}
-                                  className={`px-2 py-1 text-[11px] font-medium rounded ${
-                                    course.difficulty === lvl
-                                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                                      : 'text-slate-600 dark:text-slate-400'
-                                  }`}
-                                >
-                                  {lvl === 'facil' ? 'Fácil' : lvl === 'dificil' ? 'Difícil' : 'Media'}
-                                </button>
-                              ))}
-                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-right">
                             <button

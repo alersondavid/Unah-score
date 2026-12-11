@@ -38,13 +38,12 @@ interface GradesViewProps {
   onOpenUnahLink: () => void;
   onNavigateToInProgress: () => void;
   onMarkInProgress: (course: CourseRecord) => Promise<void>;
-  onChangeDifficulty: (course: CourseRecord, difficulty: DifficultyLevel) => Promise<void>;
   onDeleteCourse: (courseId: string) => Promise<void>;
 }
 
 type ViewFilter = 'transcript' | 'approved' | 'all' | 'pending';
 type DiffFilter = 'all' | DifficultyLevel;
-type SortMode = 'block' | 'grade_desc' | 'period' | 'code';
+type SortMode = 'block' | 'difficulty_asc' | 'grade_desc' | 'period' | 'code';
 
 export function GradesView({
   profile,
@@ -57,7 +56,6 @@ export function GradesView({
   onOpenUnahLink,
   onNavigateToInProgress,
   onMarkInProgress,
-  onChangeDifficulty,
   onDeleteCourse,
 }: GradesViewProps) {
   const [viewFilter, setViewFilter] = useState<ViewFilter>('transcript');
@@ -129,6 +127,16 @@ export function GradesView({
         return true;
       })
       .sort((a, b) => {
+        if (sortMode === 'difficulty_asc') {
+          const rank: Record<DifficultyLevel, number> = { facil: 0, media: 1, dificil: 2 };
+          if (rank[a.difficulty] !== rank[b.difficulty]) {
+            return rank[a.difficulty] - rank[b.difficulty];
+          }
+          const scoreDiff = (a.difficultyScore || 5) - (b.difficultyScore || 5);
+          if (scoreDiff !== 0) return scoreDiff;
+          if (a.blockOrder !== b.blockOrder) return a.blockOrder - b.blockOrder;
+          return a.code.localeCompare(b.code);
+        }
         if (sortMode === 'grade_desc') return b.grade - a.grade;
         if (sortMode === 'period') return b.approvedPeriod.localeCompare(a.approvedPeriod);
         if (sortMode === 'code') return a.code.localeCompare(b.code);
@@ -289,6 +297,7 @@ export function GradesView({
                 className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900 dark:focus:ring-sky-500"
               >
                 <option value="block">Orden del Pensum</option>
+                <option value="difficulty_asc">Complejidad (Fácil a Difícil)</option>
                 <option value="grade_desc">Mayor Nota</option>
                 <option value="period">Período Académico</option>
                 <option value="code">Código Alfabético</option>
@@ -368,10 +377,10 @@ export function GradesView({
                   <tr>
                     <th className="py-3 px-4">Código</th>
                     <th className="py-3 px-4">Unidad Académica</th>
+                    <th className="py-3 px-4 text-right">Nota Oficial</th>
                     <th className="py-3 px-4 text-right">UV</th>
                     <th className="py-3 px-4">Dificultad</th>
                     <th className="py-3 px-4">Período / Estado</th>
-                    <th className="py-3 px-4 text-right">Nota Oficial</th>
                     <th className="py-3 px-4 text-right">Acciones</th>
                   </tr>
                 </thead>
@@ -398,40 +407,6 @@ export function GradesView({
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {course.uv}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <DifficultyText
-                            difficulty={course.difficulty}
-                            score={course.difficultyScore}
-                          />
-                          <select
-                            aria-label={`Cambiar dificultad de ${course.code}`}
-                            value={course.difficulty}
-                            onChange={(e) =>
-                              onChangeDifficulty(course, e.target.value as DifficultyLevel)
-                            }
-                            className="text-[11px] text-slate-500 dark:text-slate-400 bg-transparent border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5 hover:border-slate-300 dark:hover:border-slate-600 focus:outline-hidden"
-                          >
-                            <option value="facil">Fácil</option>
-                            <option value="media">Media</option>
-                            <option value="dificil">Difícil</option>
-                          </select>
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {course.approved ? (
-                          course.approvedPeriod || 'Registrada'
-                        ) : isCourseInProgress(course) ? (
-                          <span className="text-indigo-700 dark:text-indigo-400 font-medium">
-                            En curso · {course.approvedPeriod || 'Actual'}
-                          </span>
-                        ) : (
-                          'Pendiente'
-                        )}
-                      </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
                         {course.approved ? (
                           <span className="font-bold text-emerald-700 dark:text-emerald-400">
@@ -451,6 +426,26 @@ export function GradesView({
                           </span>
                         ) : (
                           <span className="text-slate-400 dark:text-slate-500">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                        {course.uv}
+                      </td>
+                      <td className="py-3 px-4">
+                        <DifficultyText
+                          difficulty={course.difficulty}
+                          score={course.difficultyScore}
+                        />
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {course.approved ? (
+                          course.approvedPeriod || 'Registrada'
+                        ) : isCourseInProgress(course) ? (
+                          <span className="text-indigo-700 dark:text-indigo-400 font-medium">
+                            En curso · {course.approvedPeriod || 'Actual'}
+                          </span>
+                        ) : (
+                          'Pendiente'
                         )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">

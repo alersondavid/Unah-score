@@ -54,6 +54,7 @@ export interface GradeImportItem {
   difficultyScore: number;
   difficultyReason: string;
   matchedExistingCode: string;
+  instructorName?: string;
 }
 
 interface PortalProbeInfo {
@@ -76,6 +77,7 @@ interface CampusImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   existingCourses: CourseRecord[];
+  defaultTargetMode?: 'approved' | 'in_progress';
   defaultAccountNumber?: string;
   defaultInstitutionalEmail?: string;
   getAuthHeaders?: () => Promise<Record<string, string>>;
@@ -148,6 +150,7 @@ export function CampusImportModal({
   isOpen,
   onClose,
   existingCourses,
+  defaultTargetMode = 'approved',
   defaultAccountNumber = '',
   defaultInstitutionalEmail = '',
   getAuthHeaders,
@@ -156,7 +159,9 @@ export function CampusImportModal({
   onSaveInProgressGrades,
   onOpenUnahLink,
 }: CampusImportModalProps) {
-  const [importTargetMode, setImportTargetMode] = useState<'approved' | 'in_progress'>('approved');
+  const [importTargetMode, setImportTargetMode] = useState<'approved' | 'in_progress'>(
+    defaultTargetMode
+  );
   const [inputMode, setInputMode] = useState<'paste' | 'file'>('paste');
   const [rawText, setRawText] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -211,6 +216,7 @@ export function CampusImportModal({
 
   useEffect(() => {
     if (isOpen) {
+      setImportTargetMode(defaultTargetMode);
       void checkUnahStatus();
       if (defaultAccountNumber && !portalAccount) {
         setPortalAccount(defaultAccountNumber);
@@ -220,7 +226,7 @@ export function CampusImportModal({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, checkUnahStatus]);
+  }, [isOpen, defaultTargetMode, checkUnahStatus]);
 
   const pastedLineCount = useMemo(() => {
     if (!rawText.trim()) return 0;
@@ -382,10 +388,20 @@ export function CampusImportModal({
       setDetectedCareer(careerFromDoc);
       setDetectedStudentName(studentNameFromDoc);
 
+      const effectiveTargetMode: 'approved' | 'in_progress' =
+        data.detectedTarget === 'in_progress' || data.source === 'campus-virtual'
+          ? 'in_progress'
+          : data.detectedTarget === 'approved' && data.source === 'registro-unah'
+            ? 'approved'
+            : importTargetMode;
+      if (effectiveTargetMode !== importTargetMode) {
+        setImportTargetMode(effectiveTargetMode);
+      }
+
       const rows: ParsedCampusGrade[] = (data.grades || []).map(
         (g: Omit<ParsedCampusGrade, 'selected'>) => {
           const selectable =
-            importTargetMode === 'in_progress'
+            effectiveTargetMode === 'in_progress'
               ? isInProgressSelectableRow(g)
               : isApprovedRow(g);
           return {
@@ -397,14 +413,14 @@ export function CampusImportModal({
       );
 
       if (autoRegister) {
-        if (importTargetMode === 'in_progress') {
+        if (effectiveTargetMode === 'in_progress') {
           const uniqueInProgress = deduplicateInProgressRows(rows);
           const skippedCount = rows.filter((r) => !isInProgressSelectableRow(r)).length;
 
           if (uniqueInProgress.length === 0) {
             setParsedList(rows);
             setError(
-              'Se leyó el documento oficial pero no se encontraron puntajes del período en curso.'
+              'Se leyó el documento oficial pero no se encontraron puntajes acumulados de Campus Virtual.'
             );
             return;
           }
@@ -669,13 +685,15 @@ export function CampusImportModal({
                 <div className="space-y-1">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     {autoCompleted.targetMode === 'in_progress'
-                      ? `Período en curso actualizado: índice ${autoCompleted.computedPeriodIndex.toFixed(2)}%`
-                      : `Sincronización completada: ${autoCompleted.summary.totalSaved} clases aprobadas`}
+                      ? `Clases en Curso (Campus Virtual) actualizadas: promedio acumulado ${autoCompleted.computedPeriodIndex.toFixed(2)}%`
+                      : `Sincronización completada: ${autoCompleted.summary.totalSaved} clases aprobadas en Registro`}
                   </h3>
                   <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed tabular-nums">
                     Se guardaron <strong>{autoCompleted.summary.totalSaved} clases</strong> ({autoCompleted.summary.totalUvSaved} UV):{' '}
                     <strong>{autoCompleted.summary.updatedCount}</strong> actualizadas y{' '}
                     <strong>{autoCompleted.summary.createdCount}</strong> agregadas.
+                    {autoCompleted.targetMode === 'in_progress' &&
+                      ' Permanecerán visibles en Clases en Curso con sus puntos acumulados esperando aprobación a partir del 65%.'}
                     {autoCompleted.detectedCareer && ` · Carrera detectada: ${autoCompleted.detectedCareer}.`}
                   </p>
                 </div>
@@ -691,7 +709,9 @@ export function CampusImportModal({
                         <th className="py-2.5 px-3 text-right">UV</th>
                         <th className="py-2.5 px-3">Período (PAC)</th>
                         <th className="py-2.5 px-3">Dificultad</th>
-                        <th className="py-2.5 px-3 text-right">Nota Oficial</th>
+                        <th className="py-2.5 px-3 text-right">
+                          {autoCompleted.targetMode === 'in_progress' ? 'Puntos Acumulados' : 'Nota Oficial'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -710,8 +730,18 @@ export function CampusImportModal({
                           <td className="py-2.5 px-3">
                             <DifficultyText difficulty={row.difficulty} showIcon={false} />
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                            {row.grade}%
+                          <td
+                            className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${
+                              autoCompleted.targetMode === 'in_progress'
+                                ? (row.grade ?? 0) >= 65
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-indigo-700 dark:text-indigo-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {autoCompleted.targetMode === 'in_progress'
+                              ? `${row.grade ?? 0} / 100 pts (${row.grade ?? 0}%)`
+                              : `${row.grade}%`}
                           </td>
                         </tr>
                       ))}
@@ -1028,9 +1058,14 @@ export function CampusImportModal({
 
               {/* Target Destination Selector */}
               <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Destino oficial del reporte:
-                </span>
+                <div>
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block">
+                    Destino oficial del reporte:
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Campus Virtual va siempre a Clases en Curso (acumulando hasta Registro ≥65%).
+                  </span>
+                </div>
                 <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg">
                   <button
                     type="button"
@@ -1076,7 +1111,9 @@ export function CampusImportModal({
                             <th className="py-2.5 px-3 text-right">UV</th>
                             <th className="py-2.5 px-3">Período (PAC)</th>
                             <th className="py-2.5 px-3">Dificultad</th>
-                            <th className="py-2.5 px-3 text-right">Nota Oficial</th>
+                            <th className="py-2.5 px-3 text-right">
+                              {importTargetMode === 'in_progress' ? 'Puntos Acumulados' : 'Nota Oficial'}
+                            </th>
                             <th className="py-2.5 px-3">Estado</th>
                           </tr>
                         </thead>
@@ -1119,11 +1156,25 @@ export function CampusImportModal({
                                   <DifficultyText difficulty={row.difficulty} />
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                                  {row.grade !== null ? `${row.grade}%` : '—'}
+                                  {row.grade !== null
+                                    ? importTargetMode === 'in_progress'
+                                      ? `${row.grade} pts (${row.grade}%)`
+                                      : `${row.grade}%`
+                                    : '—'}
                                 </td>
                                 <td className="py-2.5 px-3 whitespace-nowrap">
                                   {row.grade === null ? (
                                     <span className="text-slate-400">Sin nota</span>
+                                  ) : importTargetMode === 'in_progress' ? (
+                                    row.grade >= 65 ? (
+                                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                        Meta ≥65% · Esperando Registro
+                                      </span>
+                                    ) : (
+                                      <span className="font-semibold text-indigo-700 dark:text-indigo-400">
+                                        Acumulando (faltan {65 - row.grade} pts)
+                                      </span>
+                                    )
                                   ) : isPassed ? (
                                     <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                                       Aprobada {row.observation ? `(${row.observation})` : ''}
@@ -1287,7 +1338,7 @@ export function CampusImportModal({
                       </span>
                       <span className="block text-[11px] text-slate-500 dark:text-slate-400">
                         {importTargetMode === 'in_progress'
-                          ? 'Lee tus puntajes oficiales del Campus Virtual para reflejar el período en curso.'
+                          ? 'Guarda tus puntos acumulados en Clases en Curso esperando la aprobación en Registro a partir del 65%.'
                           : 'Filtra clases aprobadas (≥65% / APR) desde Registro UNAH.'}
                       </span>
                     </div>

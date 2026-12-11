@@ -1,5 +1,6 @@
 import { GraduationCap, Lock, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
+  formatInstructorAsLic,
   getCourseTypeLabel,
   isCourseInProgress,
   type CourseRecord,
@@ -65,16 +66,26 @@ export function GradeModal({
                 ) : (
                   <Lock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                 )}
-                {course.approved ? 'Aprobada Oficial' : inProgress ? 'En Curso (Campus)' : 'Pendiente'}
+                {course.approved
+                  ? 'Aprobada Oficial'
+                  : inProgress
+                    ? course.grade >= 65
+                      ? 'En Campus (≥65% · Esperando Registro)'
+                      : 'En Curso (Campus Virtual)'
+                    : 'Pendiente'}
               </p>
             </div>
 
             <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
               <p className="text-slate-500 dark:text-slate-400">
-                {course.approved ? 'Nota Registro UNAH' : 'Puntaje Campus'}
+                {course.approved ? 'Nota Registro UNAH' : 'Puntos Acumulados (Campus)'}
               </p>
               <p className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {course.grade > 0 ? `${course.grade}%` : '—'}
+                {course.approved
+                  ? `${course.grade}%`
+                  : course.grade > 0
+                    ? `${course.grade} / 100 pts`
+                    : '0 / 100 pts'}
               </p>
             </div>
           </div>
@@ -88,6 +99,17 @@ export function GradeModal({
             </div>
           )}
 
+          {(course.instructorName?.trim() || inProgress) && (
+            <div className="flex items-center justify-between text-xs gap-3">
+              <span className="text-slate-500 dark:text-slate-400">Docente</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200 text-right">
+                {course.instructorName?.trim()
+                  ? formatInstructorAsLic(course.instructorName)
+                  : 'Por sincronizar en Campus Virtual'}
+              </span>
+            </div>
+          )}
+
           {course.prerequisites.length > 0 && (
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-500 dark:text-slate-400">Requisitos</span>
@@ -97,9 +119,12 @@ export function GradeModal({
             </div>
           )}
 
-          {course.campusSummary && (
+          {inProgress && (
             <div className="p-3 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 text-xs text-indigo-900 dark:text-indigo-200">
-              <strong className="font-semibold">Resumen Campus Virtual:</strong> {course.campusSummary}
+              <strong className="font-semibold">Puntaje acumulado Campus Virtual:</strong>{' '}
+              {course.grade > 0
+                ? `${course.grade} / 100 pts`
+                : 'Curso activo sin puntaje acumulado aún'}
             </div>
           )}
 

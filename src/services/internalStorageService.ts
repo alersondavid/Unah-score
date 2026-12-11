@@ -1,17 +1,21 @@
 import {
   EMPTY_ART140_HOURS,
+  evaluateCourseDifficultyAndComplexity,
+  formatInstructorAsLic,
   inferCourseType,
   sanitizeDocId,
   type Art140Areas,
   type CourseRecord,
   type CourseType,
   type DifficultyLevel,
+  type PensumCheckCourseCopy,
+  type PensumCheckSnapshot,
   type StudyPlanPeriod,
   type TrayectoriaAvatarMode,
   type UserProfile,
   type VoaeActivityRecord,
 } from '../types/academic';
-import type { SamplePensum } from '../data/samplePensums';
+import type { SampleCourseSeed, SamplePensum } from '../data/samplePensums';
 
 export interface ImportGradesSummary {
   updatedCount: number;
@@ -25,6 +29,7 @@ export interface InternalWorkspaceSnapshot {
   courses: CourseRecord[];
   plans: StudyPlanPeriod[];
   voaeActivities: VoaeActivityRecord[];
+  pensumCheck?: PensumCheckSnapshot | null;
   updatedAt?: string;
 }
 
@@ -78,7 +83,7 @@ export function getInternalStorageKey(uid: string): string {
 }
 
 const NON_STUDENT_NAME_TERMS =
-  /\b(?:ingresar|acceder|entrar|salir|cerrar|aceptar|enviar|cancelar|guardar|buscar|continuar|registrarse|recuperar|invitado|guest|perfil|inicio|men[uú]|ayuda|volver|actualizar|sincronizar|iniciar\s+sesi|cerrar\s+sesi|contrase[nñ]?a?|registro\s+unah|sistema\s+de\s+registro|campus\s+virtual|universidad\s+nacional|olvid[oó]|ver\s+perfil|p[aá]gina\s+principal|tablero|[aá]rea\s+personal|forma\s*0?3|historial\s+acad|art[ií]culo\s*140|voae|no\s+disponible|sin\s+nombre|no\s+encontrad[oa]|no\s+aplica|sin\s+datos|incorrect[oa]|inv[aá]lid[oa]|credencial(?:es)?|personal\s+unah|docente|catedr[aá]tico|moodle|login|logout|signin|signup|submit)\b/i;
+  /\b(?:ingresar|acceder|entrar|salir|cerrar|aceptar|enviar|cancelar|guardar|buscar|continuar|registrarse|recuperar|invitado|guest|perfil|inicio|men[uú]|ayuda|volver|actualizar|sincronizar|iniciar\s+sesi|cerrar\s+sesi|contrase[nñ]?a?|registro\s+unah|sistema\s+de\s+registro|campus\s+virtual|universidad\s+nacional|olvid[oó]|ver\s+perfil|p[aá]gina\s+principal|tablero|[aá]rea\s+personal|forma\s*0?3|historial\s+acad|art[ií]culo\s*140|voae|no\s+disponible|sin\s+nombre|no\s+encontrad[oa]|no\s+aplica|sin\s+datos|incorrect[oa]|inv[aá]lid[oa]|credencial(?:es)?|personal\s+unah|docente|catedr[aá]tico|moodle|login|logout|signin|signup|submit|asignatura|estad[ií]stica|sociolog[ií]a|psicolog[ií]a|espa[nñ]ol|ingl[eé]s|matem[aá]tica|filosof[ií]a|historia|pedagog[ií]a|introducci[oó]n|bienvenid|unidad\s+\d|tema\s+\d|curso\s+de|programa\s+de|objetivo|silabo)\b/i;
 
 export function isPlaceholderStudentName(
   name?: string | null,
@@ -86,6 +91,9 @@ export function isPlaceholderStudentName(
 ): boolean {
   const clean = String(name ?? '').trim();
   if (clean.length < 5 || clean.length > 120) return true;
+  if (/^[a-záéíóúñü]/.test(clean) || /^(?:a|al|del?|el|la|los|las|en|por|para|con)\s+/i.test(clean)) {
+    return true;
+  }
   if (/\d/.test(clean) || clean.includes('@') || /https?:\/\/|www\./i.test(clean)) return true;
   if (clean.includes('_')) return true;
   // Reject username/email-prefix handles like "jerson.munguia" or "j.perez"
@@ -229,27 +237,64 @@ export function normalizeWorkspaceSnapshot(
         const diff: DifficultyLevel =
           c.difficulty === 'facil' || c.difficulty === 'dificil' ? c.difficulty : 'media';
         const name = String(c.name ?? '');
+        const code = String(c.code ?? '').trim().toUpperCase();
+        const uv = Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4)));
+        const blockOrder = Number(c.blockOrder ?? 1);
+        const prerequisites = Array.isArray(c.prerequisites) ? c.prerequisites.map(String) : [];
+        const courseType = inferCourseType(name, c.courseType);
+        const rawScore = Math.min(10, Math.max(1, Math.round(Number(c.difficultyScore) || 5)));
+        const rawReason = String(c.difficultyReason ?? '');
+        const isGenericPlaceholder =
+          rawScore === 5 &&
+          (!rawReason ||
+            /sincronizada\s+(?:desde\s+campus|mediante\s+c[oó]digo\s+qr)|matriculada\s+oficialmente\s+en\s+forma\s*03|importada\s+autom[aá]ticamente/i.test(
+              rawReason
+            ));
+        const evaluated = isGenericPlaceholder
+          ? evaluateCourseDifficultyAndComplexity({
+              code,
+              name,
+              uv,
+              blockOrder,
+              prerequisites,
+              courseType,
+            })
+          : null;
+
         return {
-          id: String(c.id || sanitizeDocId(c.code || 'curso')),
+          id: String(c.id || sanitizeDocId(code || 'curso')),
           ownerId: uid,
-          code: String(c.code ?? '').trim().toUpperCase(),
+          code,
           name,
-          uv: Math.min(12, Math.max(1, Math.round(Number(c.uv) || 4))),
-          courseType: inferCourseType(name, c.courseType),
-          difficulty: diff,
-          difficultyScore: Math.min(10, Math.max(1, Math.round(Number(c.difficultyScore) || 5))),
-          difficultyReason: String(c.difficultyReason ?? ''),
-          prerequisites: Array.isArray(c.prerequisites) ? c.prerequisites.map(String) : [],
-          blockOrder: Number(c.blockOrder ?? 1),
+          uv,
+          courseType,
+          difficulty: evaluated ? evaluated.difficulty : diff,
+          difficultyScore: evaluated ? evaluated.difficultyScore : rawScore,
+          difficultyReason: evaluated ? evaluated.difficultyReason : rawReason,
+          prerequisites,
+          blockOrder,
           approved: Boolean(c.approved),
           grade: Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0))),
           approvedPeriod: String(c.approvedPeriod ?? ''),
-          campusSummary: String(c.campusSummary ?? ''),
+          campusSummary: (() => {
+            const rawSum = String(c.campusSummary ?? '').trim();
+            if (!rawSum) return '';
+            const cleanGrade = Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0)));
+            if (/^Puntos acumulados Campus\s*\(\d+\/100 pts\):/i.test(rawSum)) {
+              return cleanGrade > 0
+                ? `Puntos acumulados en Campus Virtual: ${cleanGrade}/100 pts`
+                : '';
+            }
+            return rawSum;
+          })(),
+          instructorName: formatInstructorAsLic(String(c.instructorName ?? '')),
         };
       })
     : [];
 
-  courses.sort((a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code));
+  const { courses: dedupedCourses, idRemap } = deduplicateCoursesWithRemap(courses);
+
+  dedupedCourses.sort((a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code));
 
   const plans: StudyPlanPeriod[] = Array.isArray(raw?.plans)
     ? raw.plans
@@ -262,7 +307,11 @@ export function normalizeWorkspaceSnapshot(
           targetEasy: Number(p.targetEasy ?? 2),
           targetMedium: Number(p.targetMedium ?? 1),
           targetHard: Number(p.targetHard ?? 1),
-          courseIds: Array.isArray(p.courseIds) ? p.courseIds.map(String) : [],
+          courseIds: Array.isArray(p.courseIds)
+            ? Array.from(
+                new Set(p.courseIds.map((cid) => idRemap.get(String(cid)) || String(cid)))
+              )
+            : [],
         }))
         .sort((a, b) => a.orderIndex - b.orderIndex)
     : [];
@@ -279,11 +328,45 @@ export function normalizeWorkspaceSnapshot(
       }))
     : [];
 
+  const rawCheck = raw?.pensumCheck;
+  const pensumCheck: PensumCheckSnapshot | null =
+    rawCheck && Array.isArray(rawCheck.courses) && rawCheck.courses.length > 0
+      ? {
+          savedAt: String(rawCheck.savedAt || raw?.updatedAt || new Date().toISOString()),
+          careerName: String(rawCheck.careerName || profile.careerName || 'Carrera UNAH').trim(),
+          facultyName: String(rawCheck.facultyName || profile.facultyName || '').trim(),
+          courses: deduplicatePensumCopyCourses(
+            rawCheck.courses.map((cc) => {
+              const cName = String(cc.name ?? '');
+              const cCode = String(cc.code ?? '').trim().toUpperCase();
+              const cUv = Math.min(12, Math.max(1, Math.round(Number(cc.uv) || 4)));
+              const cBlock = Number(cc.blockOrder ?? 1);
+              const cPrereqs = Array.isArray(cc.prerequisites) ? cc.prerequisites.map(String) : [];
+              const cType = inferCourseType(cName, cc.courseType);
+              const cDiff: DifficultyLevel =
+                cc.difficulty === 'facil' || cc.difficulty === 'dificil' ? cc.difficulty : 'media';
+              return {
+                code: cCode,
+                name: cName,
+                uv: cUv,
+                courseType: cType,
+                difficulty: cDiff,
+                difficultyScore: Math.min(10, Math.max(1, Math.round(Number(cc.difficultyScore) || 5))),
+                difficultyReason: String(cc.difficultyReason ?? ''),
+                prerequisites: cPrereqs,
+                blockOrder: cBlock,
+              };
+            })
+          ),
+        }
+      : null;
+
   return {
     profile,
-    courses,
+    courses: dedupedCourses,
     plans,
     voaeActivities,
+    pensumCheck,
     updatedAt: raw?.updatedAt,
   };
 }
@@ -374,6 +457,7 @@ export async function saveServerInternalWorkspace(
         courses: snapshot.courses,
         plans: snapshot.plans,
         voaeActivities: snapshot.voaeActivities,
+        pensumCheck: snapshot.pensumCheck ?? null,
       }),
     });
   } catch {
@@ -394,6 +478,7 @@ export interface SyncCourseMergeItem {
   difficultyReason: string;
   matchedExistingCode: string;
   campusSummary?: string;
+  instructorName?: string;
 }
 
 export function mergeSyncCoursesIntoList(
@@ -403,48 +488,83 @@ export function mergeSyncCoursesIntoList(
   inProgressItems: SyncCourseMergeItem[]
 ): CourseRecord[] {
   const byId = new Map<string, CourseRecord>();
-  const idByCode = new Map<string, string>();
-  for (const c of existingCourses) {
+  const idByKey = new Map<string, string>();
+  const registerExistingKeys = (c: CourseRecord) => {
+    idByKey.set(`ID:${c.id}`, c.id);
+    for (const k of getCourseDedupKeys(c.code, c.name)) {
+      if (!idByKey.has(k)) idByKey.set(k, c.id);
+    }
+  };
+  for (const c of deduplicateCoursesList(existingCourses)) {
     byId.set(c.id, { ...c });
-    idByCode.set(c.code.replace(/[^A-Z0-9]/gi, '').toUpperCase(), c.id);
+    registerExistingKeys(c);
   }
 
   for (const item of approvedItems) {
-    const norm = item.code.replace(/[^A-Z0-9]/gi, '').toUpperCase();
-    const matchKey = item.matchedExistingCode
-      ? item.matchedExistingCode.replace(/[^A-Z0-9]/gi, '').toUpperCase()
-      : norm;
-    const existingId = idByCode.get(matchKey) || idByCode.get(norm);
+    const matchLookupKeys = [
+      ...(item.matchedExistingCode
+        ? getCourseDedupKeys(item.matchedExistingCode, item.name)
+        : []),
+      ...getCourseDedupKeys(item.code, item.name),
+    ];
+    const existingId = matchLookupKeys
+      .map((k) => idByKey.get(k))
+      .find((v): v is string => Boolean(v));
     const id = existingId || sanitizeDocId(item.code);
     const existing = byId.get(id);
     const grade = Math.min(100, Math.max(65, Math.round(Number(item.grade) || 65)));
+    const resolvedCode = existing?.code || item.code.trim().toUpperCase().slice(0, 24);
+    const resolvedName = existing?.name || item.name.trim().slice(0, 160);
+    const resolvedUv = existing?.uv || Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4)));
+    const resolvedType = existing?.courseType || inferCourseType(item.name, item.courseType);
+    const evaluated =
+      !existing && (item.difficultyScore === 5 || !item.difficultyReason)
+        ? evaluateCourseDifficultyAndComplexity({
+            code: resolvedCode,
+            name: resolvedName,
+            uv: resolvedUv,
+            blockOrder: 1,
+            prerequisites: [],
+            courseType: resolvedType,
+          })
+        : null;
 
-    byId.set(id, {
+    const nextRec: CourseRecord = {
       id,
       ownerId,
-      code: existing?.code || item.code.trim().toUpperCase().slice(0, 24),
-      name: existing?.name || item.name.trim().slice(0, 160),
-      uv: existing?.uv || Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4))),
-      courseType: existing?.courseType || inferCourseType(item.name, item.courseType),
-      difficulty: existing?.difficulty || item.difficulty || 'media',
-      difficultyScore: existing?.difficultyScore || item.difficultyScore || 5,
-      difficultyReason: existing?.difficultyReason || item.difficultyReason || '',
+      code: resolvedCode,
+      name: resolvedName,
+      uv: resolvedUv,
+      courseType: resolvedType,
+      difficulty: existing?.difficulty || evaluated?.difficulty || item.difficulty || 'media',
+      difficultyScore:
+        existing?.difficultyScore || evaluated?.difficultyScore || item.difficultyScore || 5,
+      difficultyReason:
+        existing?.difficultyReason || evaluated?.difficultyReason || item.difficultyReason || '',
       prerequisites: existing?.prerequisites || [],
       blockOrder: existing?.blockOrder ?? 1,
       approved: true,
       grade,
       approvedPeriod: item.period || existing?.approvedPeriod || 'Historial UNAH',
       campusSummary: existing?.campusSummary || '',
-    });
-    idByCode.set(norm, id);
+      instructorName: formatInstructorAsLic(
+        (item.instructorName || '').trim() || existing?.instructorName?.trim() || ''
+      ),
+    };
+    byId.set(id, nextRec);
+    registerExistingKeys(nextRec);
   }
 
   for (const item of inProgressItems) {
-    const norm = item.code.replace(/[^A-Z0-9]/gi, '').toUpperCase();
-    const matchKey = item.matchedExistingCode
-      ? item.matchedExistingCode.replace(/[^A-Z0-9]/gi, '').toUpperCase()
-      : norm;
-    const existingId = idByCode.get(matchKey) || idByCode.get(norm);
+    const matchLookupKeys = [
+      ...(item.matchedExistingCode
+        ? getCourseDedupKeys(item.matchedExistingCode, item.name)
+        : []),
+      ...getCourseDedupKeys(item.code, item.name),
+    ];
+    const existingId = matchLookupKeys
+      .map((k) => idByKey.get(k))
+      .find((v): v is string => Boolean(v));
     const id = existingId || sanitizeDocId(item.code);
     const existing = byId.get(id);
 
@@ -452,30 +572,57 @@ export function mergeSyncCoursesIntoList(
       continue;
     }
 
-    const grade = Math.min(100, Math.max(0, Math.round(Number(item.grade) || 0)));
-    byId.set(id, {
+    const incomingGrade = Math.min(100, Math.max(0, Math.round(Number(item.grade) || 0)));
+    const preservedGrade =
+      incomingGrade > 0 ? incomingGrade : existing && existing.grade > 0 ? existing.grade : 0;
+    const preservedSummary =
+      incomingGrade > 0 && item.campusSummary
+        ? item.campusSummary
+        : existing?.campusSummary || item.campusSummary || '';
+    const preservedInstructor = formatInstructorAsLic(
+      (item.instructorName || '').trim() || (existing?.instructorName || '').trim() || ''
+    );
+    const resolvedCode = existing?.code || item.code.trim().toUpperCase().slice(0, 24);
+    const resolvedName = existing?.name || item.name.trim().slice(0, 160);
+    const resolvedUv = existing?.uv || Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4)));
+    const resolvedType = existing?.courseType || inferCourseType(item.name, item.courseType);
+    const evaluated =
+      !existing && (item.difficultyScore === 5 || !item.difficultyReason)
+        ? evaluateCourseDifficultyAndComplexity({
+            code: resolvedCode,
+            name: resolvedName,
+            uv: resolvedUv,
+            blockOrder: 1,
+            prerequisites: [],
+            courseType: resolvedType,
+          })
+        : null;
+
+    const nextRec: CourseRecord = {
       id,
       ownerId,
-      code: existing?.code || item.code.trim().toUpperCase().slice(0, 24),
-      name: existing?.name || item.name.trim().slice(0, 160),
-      uv: existing?.uv || Math.min(12, Math.max(1, Math.round(Number(item.uv) || 4))),
-      courseType: existing?.courseType || inferCourseType(item.name, item.courseType),
-      difficulty: existing?.difficulty || item.difficulty || 'media',
-      difficultyScore: existing?.difficultyScore || item.difficultyScore || 5,
-      difficultyReason: existing?.difficultyReason || item.difficultyReason || '',
+      code: resolvedCode,
+      name: resolvedName,
+      uv: resolvedUv,
+      courseType: resolvedType,
+      difficulty: existing?.difficulty || evaluated?.difficulty || item.difficulty || 'media',
+      difficultyScore:
+        existing?.difficultyScore || evaluated?.difficultyScore || item.difficultyScore || 5,
+      difficultyReason:
+        existing?.difficultyReason || evaluated?.difficultyReason || item.difficultyReason || '',
       prerequisites: existing?.prerequisites || [],
       blockOrder: existing?.blockOrder ?? 1,
       approved: false,
-      grade,
+      grade: preservedGrade,
       approvedPeriod: item.period || existing?.approvedPeriod || 'Período Actual',
-      campusSummary: item.campusSummary || existing?.campusSummary || '',
-    });
-    idByCode.set(norm, id);
+      campusSummary: preservedSummary,
+      instructorName: preservedInstructor,
+    };
+    byId.set(id, nextRec);
+    registerExistingKeys(nextRec);
   }
 
-  return Array.from(byId.values()).sort(
-    (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
-  );
+  return deduplicateCoursesList(Array.from(byId.values()));
 }
 
 export function mergeFacultyPlanIntoCourses(
@@ -484,11 +631,16 @@ export function mergeFacultyPlanIntoCourses(
   plan: SamplePensum,
   options: { replaceNonSynced?: boolean } = {}
 ): { courses: CourseRecord[]; addedCount: number; enrichedCount: number } {
-  const normalizeCode = (c: string) => c.replace(/[^A-Z0-9]/gi, '').toUpperCase();
   const byId = new Map<string, CourseRecord>();
-  const idByCode = new Map<string, string>();
+  const idByKey = new Map<string, string>();
+  const registerPlanExisting = (c: CourseRecord) => {
+    idByKey.set(`ID:${c.id}`, c.id);
+    for (const k of getCourseDedupKeys(c.code, c.name)) {
+      if (!idByKey.has(k)) idByKey.set(k, c.id);
+    }
+  };
 
-  for (const c of existingCourses) {
+  for (const c of deduplicateCoursesList(existingCourses)) {
     const isSyncedOrTaken =
       c.approved ||
       c.grade > 0 ||
@@ -498,20 +650,20 @@ export function mergeFacultyPlanIntoCourses(
       continue;
     }
     byId.set(c.id, { ...c });
-    idByCode.set(normalizeCode(c.code), c.id);
+    registerPlanExisting(c);
   }
 
   let addedCount = 0;
   let enrichedCount = 0;
 
-  for (const seed of plan.courses) {
-    const norm = normalizeCode(seed.code);
-    const existingId = idByCode.get(norm);
+  for (const seed of deduplicateSeedCourses(plan.courses)) {
+    const keys = getCourseDedupKeys(seed.code, seed.name);
+    const existingId = keys.map((k) => idByKey.get(k)).find((v): v is string => Boolean(v));
     const id = existingId || sanitizeDocId(seed.code);
     const existing = byId.get(id);
 
     if (existing) {
-      byId.set(id, {
+      const updatedRec: CourseRecord = {
         ...existing,
         uv: seed.uv || existing.uv || 4,
         courseType: inferCourseType(seed.name, seed.courseType || existing.courseType),
@@ -523,10 +675,12 @@ export function mergeFacultyPlanIntoCourses(
             ? seed.prerequisites
             : existing.prerequisites || [],
         blockOrder: seed.blockOrder ?? existing.blockOrder ?? 1,
-      });
+      };
+      byId.set(id, updatedRec);
+      registerPlanExisting(updatedRec);
       enrichedCount += 1;
     } else {
-      byId.set(id, {
+      const addedRec: CourseRecord = {
         id,
         ownerId,
         code: seed.code.trim().toUpperCase().slice(0, 24),
@@ -542,16 +696,15 @@ export function mergeFacultyPlanIntoCourses(
         grade: 0,
         approvedPeriod: '',
         campusSummary: '',
-      });
-      idByCode.set(norm, id);
+      };
+      byId.set(id, addedRec);
+      registerPlanExisting(addedRec);
       addedCount += 1;
     }
   }
 
   return {
-    courses: Array.from(byId.values()).sort(
-      (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
-    ),
+    courses: deduplicateCoursesList(Array.from(byId.values())),
     addedCount,
     enrichedCount,
   };
@@ -568,30 +721,34 @@ export function computeFacultyCoursesCoverage(
   planCourseCount: number;
   planTotalUv: number;
 } {
-  const normalizeCode = (c: string) => c.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  const dedupedExisting = deduplicateCoursesList(existingCourses);
   if (!plan) {
     return {
-      effectiveCourses: existingCourses,
+      effectiveCourses: dedupedExisting,
       missingSeeds: [],
       missingCount: 0,
-      planCourseCount: existingCourses.length,
-      planTotalUv: existingCourses.reduce((sum, c) => sum + c.uv, 0),
+      planCourseCount: dedupedExisting.length,
+      planTotalUv: dedupedExisting.reduce((sum, c) => sum + c.uv, 0),
     };
   }
 
-  const byNormCode = new Map<string, CourseRecord>();
-  for (const c of existingCourses) {
-    byNormCode.set(normalizeCode(c.code), c);
-  }
+  const byCanonicalKey = new Map<string, CourseRecord>();
+  const registerKeys = (c: CourseRecord) => {
+    for (const k of getCourseDedupKeys(c.code, c.name)) {
+      if (!byCanonicalKey.has(k)) byCanonicalKey.set(k, c);
+    }
+  };
+  dedupedExisting.forEach(registerKeys);
 
   const missingSeeds: SamplePensum['courses'] = [];
   const addedCourses: CourseRecord[] = [];
 
-  for (const seed of plan.courses) {
-    const norm = normalizeCode(seed.code);
-    if (!byNormCode.has(norm)) {
+  for (const seed of deduplicateSeedCourses(plan.courses)) {
+    const keys = getCourseDedupKeys(seed.code, seed.name);
+    const exists = keys.some((k) => byCanonicalKey.has(k));
+    if (!exists) {
       missingSeeds.push(seed);
-      addedCourses.push({
+      const record: CourseRecord = {
         id: sanitizeDocId(seed.code),
         ownerId,
         code: seed.code.trim().toUpperCase().slice(0, 24),
@@ -607,13 +764,13 @@ export function computeFacultyCoursesCoverage(
         grade: 0,
         approvedPeriod: '',
         campusSummary: '',
-      });
+      };
+      addedCourses.push(record);
+      registerKeys(record);
     }
   }
 
-  const effectiveCourses = [...existingCourses, ...addedCourses].sort(
-    (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
-  );
+  const effectiveCourses = deduplicateCoursesList([...dedupedExisting, ...addedCourses]);
 
   return {
     effectiveCourses,
@@ -623,4 +780,305 @@ export function computeFacultyCoursesCoverage(
     planTotalUv: plan.totalUv,
   };
 }
+
+const CANONICAL_EQUIVALENT_MAP: Record<string, string> = {
+  EG011: 'EQ:ESPANOL_GEN',
+  EG101: 'EQ:ESPANOL_GEN',
+  FF101: 'EQ:FILOSOFIA_GEN',
+  FI101: 'EQ:FILOSOFIA_GEN',
+  SC101: 'EQ:SOCIOLOGIA_GEN',
+  CS101: 'EQ:SOCIOLOGIA_GEN',
+  HH101: 'EQ:HISTORIA_HON',
+  HI101: 'EQ:HISTORIA_HON',
+};
+
+export function normalizeCodeForDedup(raw?: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[^A-Z0-9]/gi, '')
+    .toUpperCase();
+  return cleaned.replace(/^([A-Z]+)0+(\d{3,})$/, '$1$2');
+}
+
+export function normalizeTitleForDedup(raw?: string): string {
+  let s = String(raw ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const numMap: Record<string, string> = {
+    '1': 'i',
+    '2': 'ii',
+    '3': 'iii',
+    '4': 'iv',
+    '5': 'v',
+  };
+  s = s.replace(/\b([1-5])\b/g, (_, d) => numMap[d] || d);
+  s = s.replace(/\bmatematicas\b/g, 'matematica');
+  s = s.replace(/^idioma\s+/, '');
+  s = s.replace(/\s+general(?:\s+(i|ii|iii))?$/, (_, r) => (r ? ` ${r}` : ''));
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+export function getCourseDedupKeys(code?: string, name?: string): string[] {
+  const keys: string[] = [];
+  const normCode = normalizeCodeForDedup(code);
+  if (normCode) {
+    keys.push(`CODE:${normCode}`);
+    const eqKey = CANONICAL_EQUIVALENT_MAP[normCode];
+    if (eqKey) keys.push(eqKey);
+  }
+  const normTitle = normalizeTitleForDedup(name);
+  if (
+    normTitle.length >= 5 &&
+    !/^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|\d+|[a-z]))?$/i.test(normTitle)
+  ) {
+    keys.push(`TITLE:${normTitle}`);
+  }
+  return keys;
+}
+
+function getCoursePriorityScore(c: CourseRecord): number {
+  const statusBase = c.approved
+    ? 10000
+    : c.grade > 0 || (c.approvedPeriod || '').trim().length > 0 || (c.campusSummary || '').trim().length > 0
+      ? 5000
+      : 0;
+  const gradeScore = Math.min(100, Math.max(0, Number(c.grade) || 0)) * 20;
+  const metaScore =
+    ((c.prerequisites?.length || 0) > 0 ? 40 : 0) +
+    ((c.instructorName || '').trim().length > 0 ? 30 : 0) +
+    ((c.difficultyReason || '').trim().length > 10 ? 20 : 0) +
+    (c.blockOrder > 0 ? 10 : 0);
+  return statusBase + gradeScore + metaScore;
+}
+
+function mergeDuplicateCoursePair(existing: CourseRecord, incoming: CourseRecord): CourseRecord {
+  const incomingWins = getCoursePriorityScore(incoming) > getCoursePriorityScore(existing);
+  const primary = incomingWins ? incoming : existing;
+  const secondary = incomingWins ? existing : incoming;
+
+  const primaryType = primary.courseType || inferCourseType(primary.name);
+  const secondaryType = secondary.courseType || inferCourseType(secondary.name);
+  const resolvedCourseType =
+    primaryType !== 'asignatura' ? primaryType : secondaryType;
+
+  const primaryIsPlaceholderDiff =
+    primary.difficultyScore === 5 &&
+    (!primary.difficultyReason ||
+      /sincronizada|matriculada\s+oficialmente|importada\s+autom/i.test(primary.difficultyReason));
+
+  const useSecondaryDifficulty =
+    primaryIsPlaceholderDiff && Boolean(secondary.difficultyReason);
+
+  const mergedDifficulty = useSecondaryDifficulty
+    ? secondary.difficulty
+    : primary.difficulty;
+  const mergedDifficultyScore = useSecondaryDifficulty
+    ? secondary.difficultyScore
+    : primary.difficultyScore;
+  const mergedDifficultyReason = useSecondaryDifficulty
+    ? secondary.difficultyReason
+    : primary.difficultyReason || secondary.difficultyReason;
+
+  const mergedInstructor = formatInstructorAsLic(
+    (primary.instructorName || '').trim() || (secondary.instructorName || '').trim()
+  );
+
+  return {
+    ...primary,
+    code: primary.code || secondary.code,
+    name:
+      (primary.name || '').trim().length >= (secondary.name || '').trim().length
+        ? primary.name
+        : secondary.name,
+    uv: primary.uv || secondary.uv || 4,
+    courseType: resolvedCourseType,
+    difficulty: mergedDifficulty,
+    difficultyScore: mergedDifficultyScore,
+    difficultyReason: mergedDifficultyReason,
+    prerequisites:
+      primary.prerequisites && primary.prerequisites.length > 0
+        ? primary.prerequisites
+        : secondary.prerequisites || [],
+    blockOrder:
+      primary.blockOrder > 1
+        ? primary.blockOrder
+        : secondary.blockOrder > 1
+          ? secondary.blockOrder
+          : primary.blockOrder || secondary.blockOrder || 1,
+    approved: Boolean(primary.approved || secondary.approved),
+    grade: Math.max(Number(primary.grade) || 0, Number(secondary.grade) || 0),
+    approvedPeriod: (primary.approvedPeriod || '').trim() || (secondary.approvedPeriod || '').trim(),
+    campusSummary: (primary.campusSummary || '').trim() || (secondary.campusSummary || '').trim(),
+    instructorName: mergedInstructor,
+  };
+}
+
+export function deduplicateCoursesWithRemap(courses: CourseRecord[]): {
+  courses: CourseRecord[];
+  idRemap: Map<string, string>;
+} {
+  const deduped: CourseRecord[] = [];
+  const keyToIdx = new Map<string, number>();
+  const idRemap = new Map<string, string>();
+
+  const remapIdTarget = (fromId: string, toId: string) => {
+    idRemap.set(fromId, toId);
+    for (const [k, v] of idRemap.entries()) {
+      if (v === fromId) idRemap.set(k, toId);
+    }
+  };
+
+  for (const item of courses) {
+    const keys = [
+      `ID:${item.id}`,
+      ...getCourseDedupKeys(item.code, item.name),
+    ];
+    let matchedIdx: number | undefined;
+    for (const k of keys) {
+      const idx = keyToIdx.get(k);
+      if (idx !== undefined) {
+        matchedIdx = idx;
+        break;
+      }
+    }
+
+    if (matchedIdx !== undefined) {
+      const current = deduped[matchedIdx];
+      const merged = mergeDuplicateCoursePair(current, item);
+      deduped[matchedIdx] = merged;
+      remapIdTarget(item.id, merged.id);
+      if (current.id !== merged.id) {
+        remapIdTarget(current.id, merged.id);
+      }
+      const allKeys = [
+        `ID:${merged.id}`,
+        `ID:${current.id}`,
+        ...keys,
+        ...getCourseDedupKeys(merged.code, merged.name),
+      ];
+      for (const k of allKeys) {
+        keyToIdx.set(k, matchedIdx);
+      }
+      continue;
+    }
+
+    const nextIdx = deduped.length;
+    deduped.push(item);
+    idRemap.set(item.id, item.id);
+    for (const k of keys) {
+      if (!keyToIdx.has(k)) keyToIdx.set(k, nextIdx);
+    }
+  }
+
+  return { courses: deduped, idRemap };
+}
+
+export function deduplicateCoursesList(courses: CourseRecord[]): CourseRecord[] {
+  return deduplicateCoursesWithRemap(courses).courses.sort(
+    (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
+  );
+}
+
+export function deduplicatePensumCopyCourses(
+  courses: PensumCheckCourseCopy[]
+): PensumCheckCourseCopy[] {
+  const result: PensumCheckCourseCopy[] = [];
+  const keyToIdx = new Map<string, number>();
+
+  for (const item of courses) {
+    const keys = getCourseDedupKeys(item.code, item.name);
+    let matchedIdx: number | undefined;
+    for (const k of keys) {
+      const idx = keyToIdx.get(k);
+      if (idx !== undefined) {
+        matchedIdx = idx;
+        break;
+      }
+    }
+
+    if (matchedIdx !== undefined) {
+      const existing = result[matchedIdx];
+      result[matchedIdx] = {
+        ...existing,
+        uv: existing.uv || item.uv || 4,
+        courseType:
+          existing.courseType && existing.courseType !== 'asignatura'
+            ? existing.courseType
+            : item.courseType || existing.courseType,
+        prerequisites:
+          existing.prerequisites && existing.prerequisites.length > 0
+            ? existing.prerequisites
+            : item.prerequisites || [],
+        difficultyReason: existing.difficultyReason || item.difficultyReason,
+        blockOrder:
+          existing.blockOrder > 0 ? existing.blockOrder : item.blockOrder || existing.blockOrder,
+      };
+      for (const k of keys) {
+        if (!keyToIdx.has(k)) keyToIdx.set(k, matchedIdx);
+      }
+      continue;
+    }
+
+    const nextIdx = result.length;
+    result.push(item);
+    for (const k of keys) {
+      if (!keyToIdx.has(k)) keyToIdx.set(k, nextIdx);
+    }
+  }
+
+  return result;
+}
+
+export function deduplicateSeedCourses(seeds: SampleCourseSeed[]): SampleCourseSeed[] {
+  const result: SampleCourseSeed[] = [];
+  const keyToIdx = new Map<string, number>();
+
+  for (const seed of seeds) {
+    const keys = getCourseDedupKeys(seed.code, seed.name);
+    let matchedIdx: number | undefined;
+    for (const k of keys) {
+      const idx = keyToIdx.get(k);
+      if (idx !== undefined) {
+        matchedIdx = idx;
+        break;
+      }
+    }
+
+    if (matchedIdx !== undefined) {
+      const existing = result[matchedIdx];
+      result[matchedIdx] = {
+        ...existing,
+        uv: existing.uv || seed.uv || 4,
+        courseType:
+          existing.courseType && existing.courseType !== 'asignatura'
+            ? existing.courseType
+            : seed.courseType || existing.courseType,
+        prerequisites:
+          existing.prerequisites && existing.prerequisites.length > 0
+            ? existing.prerequisites
+            : seed.prerequisites || [],
+        difficultyReason: existing.difficultyReason || seed.difficultyReason,
+        blockOrder:
+          existing.blockOrder > 0 ? existing.blockOrder : seed.blockOrder || existing.blockOrder,
+      };
+      for (const k of keys) {
+        if (!keyToIdx.has(k)) keyToIdx.set(k, matchedIdx);
+      }
+      continue;
+    }
+
+    const nextIdx = result.length;
+    result.push(seed);
+    for (const k of keys) {
+      if (!keyToIdx.has(k)) keyToIdx.set(k, nextIdx);
+    }
+  }
+
+  return result;
+}
+
 

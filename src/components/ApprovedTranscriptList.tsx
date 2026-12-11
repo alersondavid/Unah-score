@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import { Download, Eye, FileDown, Loader2, RefreshCw } from 'lucide-react';
 import {
+  formatHonduranIdentityNumber,
   resolveStudentDisplayName,
   sanitizeInstitutionalEmail,
 } from '../services/internalStorageService';
@@ -39,6 +40,11 @@ function parseUnahPeriodSortKey(label: string): number {
   return year * 10 + pac;
 }
 
+function extractApprovalYear(periodLabel?: string): string {
+  const match = (periodLabel || '').match(/\b(20\d{2}|19\d{2})\b/);
+  return match ? match[1] : '—';
+}
+
 export function ApprovedTranscriptList({
   profile,
   fallbackDisplayName,
@@ -63,6 +69,11 @@ export function ApprovedTranscriptList({
   const resolvedInstitutionalEmail = useMemo(
     () => sanitizeInstitutionalEmail(profile?.institutionalEmail),
     [profile?.institutionalEmail]
+  );
+
+  const resolvedIdentityNumber = useMemo(
+    () => formatHonduranIdentityNumber(profile?.identityNumber),
+    [profile?.identityNumber]
   );
 
   const careerCatalogMatch = useMemo(
@@ -188,12 +199,14 @@ export function ApprovedTranscriptList({
     const headers = [
       'No.',
       'Estudiante',
+      'Identidad',
       'Cuenta',
       'CorreoInstitucional',
       'Codigo',
       'Asignatura',
       'Tipo',
       'UV',
+      'Anio',
       'Periodo',
       'Calificacion',
       'Observacion',
@@ -209,12 +222,14 @@ export function ApprovedTranscriptList({
     const rows = visibleCourses.map((c, idx) => [
       idx + 1,
       resolvedStudentName,
+      resolvedIdentityNumber || 'No registrada',
       profile?.studentAccountNumber || 'No registrada',
       resolvedInstitutionalEmail || 'No registrado',
       c.code,
       c.name,
       getCourseTypeLabel(c.courseType),
       c.uv,
+      extractApprovalYear(c.approvedPeriod || resolvedPeriodLabel),
       c.approvedPeriod || resolvedPeriodLabel,
       c.grade,
       'APR',
@@ -412,7 +427,7 @@ export function ApprovedTranscriptList({
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.8);
-      const idAccountText = `Cuenta: ${profile?.studentAccountNumber || 'No registrada'}`;
+      const idAccountText = `Identidad: ${resolvedIdentityNumber || 'No registrada'}   ·   Cuenta: ${profile?.studentAccountNumber || 'No registrada'}`;
       const idAccountLines = (doc.splitTextToSize(idAccountText, infoMaxW) as string[]).slice(0, 2);
 
       doc.setFont('helvetica', 'normal');
@@ -546,12 +561,13 @@ export function ApprovedTranscriptList({
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.text('#', margin + 2.5, currY + 5);
-        doc.text('Código', margin + 10, currY + 5);
-        doc.text('Asignatura / Unidad Curricular', margin + 32, currY + 5);
-        doc.text('Período', margin + 118, currY + 5);
-        doc.text('UV', margin + 156, currY + 5, { align: 'right' });
-        doc.text('Nota', margin + 172, currY + 5, { align: 'right' });
-        doc.text('Obs.', margin + 183, currY + 5, { align: 'right' });
+        doc.text('Código', margin + 9, currY + 5);
+        doc.text('Asignatura / Unidad Curricular', margin + 30, currY + 5);
+        doc.text('Nota', margin + 110, currY + 5, { align: 'right' });
+        doc.text('Año', margin + 115, currY + 5);
+        doc.text('Período', margin + 129, currY + 5);
+        doc.text('UV', margin + 170, currY + 5, { align: 'right' });
+        doc.text('Obs.', margin + 185, currY + 5, { align: 'right' });
         return currY + 7.5;
       };
 
@@ -576,21 +592,29 @@ export function ApprovedTranscriptList({
 
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(15, 23, 42);
-        doc.text(c.code || '—', margin + 10, y + 4.7);
+        doc.text(c.code || '—', margin + 9, y + 4.7);
 
         doc.setFont('helvetica', 'normal');
         const trimmedName =
-          c.name.length > 46 ? `${c.name.slice(0, 44).trim()}…` : c.name;
-        doc.text(trimmedName, margin + 32, y + 4.7);
+          c.name.length > 35 ? `${c.name.slice(0, 33).trim()}…` : c.name;
+        doc.text(trimmedName, margin + 30, y + 4.7);
 
-        doc.setTextColor(71, 85, 105);
-        doc.text((c.approvedPeriod || 'Registrada').slice(0, 18), margin + 118, y + 4.7);
-
-        doc.text(String(c.uv), margin + 156, y + 4.7, { align: 'right' });
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(5, 150, 105);
-        doc.text(`${c.grade}%`, margin + 172, y + 4.7, { align: 'right' });
-        doc.text('APR', margin + 183, y + 4.7, { align: 'right' });
+        doc.text(`${c.grade}%`, margin + 110, y + 4.7, { align: 'right' });
+
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(15, 39, 68);
+        doc.text(extractApprovalYear(c.approvedPeriod), margin + 115, y + 4.7);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(71, 85, 105);
+        doc.text((c.approvedPeriod || 'Registrada').slice(0, 16), margin + 129, y + 4.7);
+
+        doc.text(String(c.uv), margin + 170, y + 4.7, { align: 'right' });
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(5, 150, 105);
+        doc.text('APR', margin + 185, y + 4.7, { align: 'right' });
 
         y += 6.8;
       });
@@ -599,7 +623,9 @@ export function ApprovedTranscriptList({
       const footerLeftBits = [
         'UNAH Score',
         resolvedStudentName,
-        resolvedInstitutionalEmail || (profile?.studentAccountNumber ? `Cuenta ${profile.studentAccountNumber}` : ''),
+        resolvedIdentityNumber ? `Identidad ${resolvedIdentityNumber}` : '',
+        profile?.studentAccountNumber ? `Cuenta ${profile.studentAccountNumber}` : '',
+        resolvedInstitutionalEmail,
         resolvedPeriodLabel,
       ]
         .filter(Boolean)
@@ -695,16 +721,20 @@ export function ApprovedTranscriptList({
                   {resolvedStudentName}
                 </p>
                 <p className="truncate font-mono text-slate-600 dark:text-slate-300">
+                  <span className="font-sans font-semibold text-slate-800 dark:text-slate-100">Identidad:</span>{' '}
+                  {resolvedIdentityNumber || 'No registrada'}
+                </p>
+                <p className="truncate font-mono text-slate-600 dark:text-slate-300">
                   <span className="font-sans font-semibold text-slate-800 dark:text-slate-100">Cuenta:</span>{' '}
                   {profile?.studentAccountNumber || 'No registrada'}
                 </p>
                 <p className="truncate font-mono text-slate-600 dark:text-slate-300">
-                  <span className="font-sans font-semibold text-slate-800 dark:text-slate-100">Correo institucional:</span>{' '}
-                  {resolvedInstitutionalEmail || 'No registrado'}
-                </p>
-                <p className="truncate font-mono text-slate-600 dark:text-slate-300">
                   <span className="font-sans font-semibold text-slate-800 dark:text-slate-100">Período:</span>{' '}
                   {resolvedPeriodLabel}
+                </p>
+                <p className="truncate font-mono text-slate-600 dark:text-slate-300 sm:col-span-2">
+                  <span className="font-sans font-semibold text-slate-800 dark:text-slate-100">Correo institucional:</span>{' '}
+                  {resolvedInstitutionalEmail || 'No registrado'}
                 </p>
               </div>
             </div>
@@ -848,9 +878,10 @@ export function ApprovedTranscriptList({
                       <th className="py-2 px-5 w-10 text-right">#</th>
                       <th className="py-2 px-4 w-28">Código</th>
                       <th className="py-2 px-4">Unidad Curricular</th>
+                      <th className="py-2 px-4 text-right w-24">Nota</th>
+                      <th className="py-2 px-4 w-20">Año</th>
                       <th className="py-2 px-4">Período</th>
                       <th className="py-2 px-4 text-right w-16">UV</th>
-                      <th className="py-2 px-4 text-right w-24">Calificación</th>
                       <th className="py-2 px-4 w-20">Obs.</th>
                       <th className="py-2 px-5 text-right w-20">Detalle</th>
                     </tr>
@@ -872,14 +903,17 @@ export function ApprovedTranscriptList({
                             </span>
                           )}
                         </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                          {course.grade}%
+                        </td>
+                        <td className="py-2.5 px-4 font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {extractApprovalYear(course.approvedPeriod || section.period)}
+                        </td>
                         <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap font-mono text-[11px]">
                           {course.approvedPeriod || section.period}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                           {course.uv}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                          {course.grade}%
                         </td>
                         <td className="py-2.5 px-4 font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                           APR
@@ -910,9 +944,10 @@ export function ApprovedTranscriptList({
                 <th className="py-3 px-4 w-12 text-right">#</th>
                 <th className="py-3 px-4">Código</th>
                 <th className="py-3 px-4">Unidad Curricular</th>
+                <th className="py-3 px-4 text-right">Nota</th>
                 <th className="py-3 px-4 text-right">UV</th>
+                <th className="py-3 px-4">Año</th>
                 <th className="py-3 px-4">Período</th>
-                <th className="py-3 px-4 text-right">Calificación</th>
                 <th className="py-3 px-4">Obs.</th>
                 <th className="py-3 px-4 text-right">Detalle</th>
               </tr>
@@ -934,14 +969,17 @@ export function ApprovedTranscriptList({
                       </span>
                     )}
                   </td>
+                  <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    {course.grade}%
+                  </td>
                   <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                     {course.uv}
                   </td>
+                  <td className="py-2.5 px-4 font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                    {extractApprovalYear(course.approvedPeriod)}
+                  </td>
                   <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                     {course.approvedPeriod || 'Registrada'}
-                  </td>
-                  <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {course.grade}%
                   </td>
                   <td className="py-2.5 px-4 font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                     APR

@@ -72,6 +72,7 @@ interface OverviewViewProps {
   onOpenUploadPensum: () => void;
   onOpenCampusImport: () => void;
   onOpenUnahLink: () => void;
+  onSyncUnahNow?: () => Promise<void>;
   onOpenUnahQrLink?: () => void;
   onOpenFacultyModal: () => void;
   onOpenCarnetModal?: () => void;
@@ -104,6 +105,7 @@ export function OverviewView({
   onOpenUploadPensum,
   onOpenCampusImport,
   onOpenUnahLink,
+  onSyncUnahNow,
   onOpenUnahQrLink,
   onOpenFacultyModal,
   onOpenCarnetModal,
@@ -849,6 +851,8 @@ export function OverviewView({
       {/* Anticipated Period & Projected General Index Calculator (Read-Only Campus Scores) */}
       <PeriodProjectionCard
         courses={courses}
+        unahLinked={Boolean(profile?.unahLinked)}
+        onSyncUnahNow={onSyncUnahNow}
         onPromoteInProgress={onPromoteInProgress}
         onOpenCampusImport={onOpenCampusImport}
         onOpenUnahLink={onOpenUnahLink}

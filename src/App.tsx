@@ -62,8 +62,13 @@ import { useTheme } from './hooks/useTheme';
 import {
   computeFacultyCoursesCoverage,
   createDefaultProfile,
+  deduplicateCoursesList,
+  deduplicateCoursesWithRemap,
+  deduplicatePensumCopyCourses,
+  deduplicateSeedCourses,
   fetchServerInternalWorkspace,
   formatHonduranIdentityNumber,
+  getCourseDedupKeys,
   isPlaceholderStudentName,
   loadLocalWorkspaceSnapshot,
   mergeFacultyPlanIntoCourses,
@@ -87,12 +92,14 @@ import {
   type CourseRecord,
   type CourseType,
   type DifficultyLevel,
+  type PensumCheckSnapshot,
   type StudyPlanPeriod,
   type TrayectoriaAvatarMode,
   type UserProfile,
   type VoaeActivityRecord,
 } from './types/academic';
 import {
+  getPendingCoursesForPlan,
   reconcileStudyPlanWithCourses,
   type GeneratedPeriodDraft,
 } from './utils/studyPlanGenerator';
@@ -173,11 +180,14 @@ function AuthenticatedWorkspace({
   const [courses, setCourses] = useState<CourseRecord[]>([]);
   const [plans, setPlans] = useState<StudyPlanPeriod[]>([]);
   const [voaeActivities, setVoaeActivities] = useState<VoaeActivityRecord[]>([]);
+  const [pensumCheck, setPensumCheck] = useState<PensumCheckSnapshot | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [pensumCheckActivatedSeq, setPensumCheckActivatedSeq] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [campusImportOpen, setCampusImportOpen] = useState(false);
+  const [campusImportDefaultTarget, setCampusImportDefaultTarget] = useState<'approved' | 'in_progress'>('approved');
   const [unahLinkTab, setUnahLinkTab] = useState<'qr' | 'credentials' | null>(null);
   const [facultyModalTab, setFacultyModalTab] = useState<'unah' | 'carnet' | null>(null);
   const [gradeTarget, setGradeTarget] = useState<CourseRecord | null>(null);
@@ -200,6 +210,8 @@ function AuthenticatedWorkspace({
   plansRef.current = plans;
   const voaeActivitiesRef = useRef<VoaeActivityRecord[]>([]);
   voaeActivitiesRef.current = voaeActivities;
+  const pensumCheckRef = useRef<PensumCheckSnapshot | null>(null);
+  pensumCheckRef.current = pensumCheck;
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     if (session.authToken) {
@@ -224,27 +236,46 @@ function AuthenticatedWorkspace({
         courses: coursesRef.current,
         plans: plansRef.current,
         voaeActivities: voaeActivitiesRef.current,
+        pensumCheck: pensumCheckRef.current,
       };
       const nextRaw = updater(base);
 
+      const { courses: cleanCourses, idRemap } = deduplicateCoursesWithRemap(nextRaw.courses);
+      cleanCourses.sort((a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code));
+      const remappedPlans = nextRaw.plans.map((pl) => ({
+        ...pl,
+        courseIds: Array.from(
+          new Set(pl.courseIds.map((cid) => idRemap.get(String(cid)) || String(cid)))
+        ),
+      }));
+      const cleanPensumCheck =
+        nextRaw.pensumCheck && Array.isArray(nextRaw.pensumCheck.courses)
+          ? {
+              ...nextRaw.pensumCheck,
+              courses: deduplicatePensumCopyCourses(nextRaw.pensumCheck.courses),
+            }
+          : (nextRaw.pensumCheck ?? null);
+
       const pendingSignature = (list: CourseRecord[]) =>
-        list
-          .filter((c) => !c.approved && !isCourseInProgress(c))
-          .map((c) => `${c.id}:${c.code}`)
+        getPendingCoursesForPlan(list)
+          .map((c) => `${c.id}:${c.code}:${c.prerequisites.join(',')}:${c.blockOrder}`)
           .sort()
           .join('|');
       const pendingChanged =
-        pendingSignature(base.courses) !== pendingSignature(nextRaw.courses);
+        pendingSignature(base.courses) !== pendingSignature(cleanCourses);
       const plansUntouchedByCaller = nextRaw.plans === base.plans;
       const adjustedPlans =
-        nextRaw.plans.length > 0
-          ? reconcileStudyPlanWithCourses(uid, nextRaw.courses, nextRaw.plans, {
-              forceRebuild: pendingChanged && plansUntouchedByCaller,
+        remappedPlans.length > 0 && plansUntouchedByCaller
+          ? reconcileStudyPlanWithCourses(uid, cleanCourses, remappedPlans, {
+              forceRebuild: pendingChanged,
+              respectPrerequisites: true,
             })
-          : nextRaw.plans;
+          : remappedPlans;
 
       const next: InternalWorkspaceSnapshot = {
         ...nextRaw,
+        courses: cleanCourses,
+        pensumCheck: cleanPensumCheck,
         plans: adjustedPlans,
         updatedAt: new Date().toISOString(),
       };
@@ -252,11 +283,13 @@ function AuthenticatedWorkspace({
       coursesRef.current = next.courses;
       plansRef.current = next.plans;
       voaeActivitiesRef.current = next.voaeActivities;
+      pensumCheckRef.current = next.pensumCheck ?? null;
 
       setProfile(next.profile);
       setCourses(next.courses);
       setPlans(next.plans);
       setVoaeActivities(next.voaeActivities);
+      setPensumCheck(next.pensumCheck ?? null);
       saveLocalWorkspaceSnapshot(uid, next);
 
       void getAuthHeaders().then((headers) => saveServerInternalWorkspace(headers, next));
@@ -289,11 +322,13 @@ function AuthenticatedWorkspace({
     coursesRef.current = localSnap.courses;
     plansRef.current = localSnap.plans;
     voaeActivitiesRef.current = localSnap.voaeActivities;
+    pensumCheckRef.current = localSnap.pensumCheck ?? null;
 
     setProfile(localSnap.profile);
     setCourses(localSnap.courses);
     setPlans(localSnap.plans);
     setVoaeActivities(localSnap.voaeActivities);
+    setPensumCheck(localSnap.pensumCheck ?? null);
 
     (async () => {
       try {
@@ -333,24 +368,40 @@ function AuthenticatedWorkspace({
             serverTime > localTime ||
             (localSnap.courses.length === 0 && !localSnap.profile.unahLinked && serverSnap.profile.unahLinked);
 
-          if (serverHasMore) {
-            const healedServerSnap: InternalWorkspaceSnapshot =
-              bestDisplayName !== serverSnap.profile.displayName
-                ? {
-                    ...serverSnap,
-                    profile: { ...serverSnap.profile, displayName: bestDisplayName },
-                  }
-                : serverSnap;
-            profileRef.current = healedServerSnap.profile;
-            coursesRef.current = healedServerSnap.courses;
-            plansRef.current = healedServerSnap.plans;
-            voaeActivitiesRef.current = healedServerSnap.voaeActivities;
+          const rawServerCourseCount = Array.isArray(serverRaw.courses)
+            ? serverRaw.courses.length
+            : 0;
+          const rawServerCheckCount = Array.isArray(serverRaw.pensumCheck?.courses)
+            ? serverRaw.pensumCheck.courses.length
+            : 0;
+          const serverHadDuplicates =
+            normalizedServer.courses.length < rawServerCourseCount ||
+            (normalizedServer.pensumCheck?.courses.length ?? 0) < rawServerCheckCount;
 
-            setProfile(healedServerSnap.profile);
-            setCourses(healedServerSnap.courses);
-            setPlans(healedServerSnap.plans);
-            setVoaeActivities(healedServerSnap.voaeActivities);
-            saveLocalWorkspaceSnapshot(uid, healedServerSnap);
+          if (serverHasMore || serverHadDuplicates) {
+            const targetSnap = serverHasMore ? serverSnap : localSnap;
+            const healedSnap: InternalWorkspaceSnapshot =
+              bestDisplayName !== targetSnap.profile.displayName
+                ? {
+                    ...targetSnap,
+                    profile: { ...targetSnap.profile, displayName: bestDisplayName },
+                  }
+                : targetSnap;
+            profileRef.current = healedSnap.profile;
+            coursesRef.current = healedSnap.courses;
+            plansRef.current = healedSnap.plans;
+            voaeActivitiesRef.current = healedSnap.voaeActivities;
+            pensumCheckRef.current = healedSnap.pensumCheck ?? null;
+
+            setProfile(healedSnap.profile);
+            setCourses(healedSnap.courses);
+            setPlans(healedSnap.plans);
+            setVoaeActivities(healedSnap.voaeActivities);
+            setPensumCheck(healedSnap.pensumCheck ?? null);
+            saveLocalWorkspaceSnapshot(uid, healedSnap);
+            if (serverHadDuplicates) {
+              void saveServerInternalWorkspace(headers, healedSnap);
+            }
           } else if (bestDisplayName !== localSnap.profile.displayName) {
             const healedLocalSnap: InternalWorkspaceSnapshot = {
               ...localSnap,
@@ -706,13 +757,21 @@ function AuthenticatedWorkspace({
         );
         lastSyncTimestampRef.current = hasPendingPortalName ? Date.now() : 0;
       } else {
+        const hasLinkedPortal = Boolean(
+          profileRef.current?.unahLinked ||
+            profileRef.current?.voaeLinked ||
+            profileRef.current?.qrProfileUrl
+        );
         const needsAutoPortalName =
-          Boolean(
-            profileRef.current?.unahLinked ||
-              profileRef.current?.voaeLinked ||
-              profileRef.current?.qrProfileUrl
-          ) && isPlaceholderStudentName(profileRef.current?.displayName, session.email);
-        void executeUnifiedBackgroundSync(needsAutoPortalName);
+          hasLinkedPortal &&
+          isPlaceholderStudentName(profileRef.current?.displayName, session.email);
+        const needsInProgressSync =
+          hasLinkedPortal &&
+          (coursesRef.current.filter(isCourseInProgress).length === 0 ||
+            coursesRef.current
+              .filter(isCourseInProgress)
+              .some((c) => !(c.instructorName || '').trim()));
+        void executeUnifiedBackgroundSync(needsAutoPortalName || needsInProgressSync);
       }
     }
 
@@ -749,6 +808,23 @@ function AuthenticatedWorkspace({
     if (!plan) return;
 
     const cov = computeFacultyCoursesCoverage(uid, currentCourses, plan);
+    const planSeedByNorm = new Map(
+      plan.courses.map((seed) => [seed.code.replace(/[^A-Z0-9]/gi, '').toUpperCase(), seed])
+    );
+    const needsPrereqRefresh = currentCourses.some((course) => {
+      const norm = course.code.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      const seed = planSeedByNorm.get(norm);
+      if (!seed) return false;
+      const seedReqs = seed.prerequisites || [];
+      if (seedReqs.length === 0) return false;
+      const curReqs = course.prerequisites || [];
+      return (
+        curReqs.length !== seedReqs.length ||
+        seedReqs.some((req, idx) => curReqs[idx] !== req) ||
+        course.blockOrder !== seed.blockOrder
+      );
+    });
+
     const currentLogo = (currentProfile?.careerLogoUrl || currentProfile?.facultyImageUrl || '').trim();
     const shouldUpgradeLegacyLogo = !currentLogo || isAutoGeneratedCareerLogoUrl(currentLogo);
     const resolvedCareerName =
@@ -760,10 +836,10 @@ function AuthenticatedWorkspace({
       currentProfile?.facultyName || plan.faculty
     );
 
-    if (cov.missingCount > 0 || shouldUpgradeLegacyLogo) {
+    if (cov.missingCount > 0 || needsPrereqRefresh || shouldUpgradeLegacyLogo) {
       commitWorkspace((prev) => ({
         ...prev,
-        ...(cov.missingCount > 0
+        ...(cov.missingCount > 0 || needsPrereqRefresh
           ? {
               courses: mergeFacultyPlanIntoCourses(uid, prev.courses, plan, {
                 replaceNonSynced: false,
@@ -820,6 +896,26 @@ function AuthenticatedWorkspace({
       },
     }));
   }, [activeFacultyPlan, uid, commitWorkspace]);
+
+  const handleDeduplicateWorkspace = useCallback((): { removedCount: number } => {
+    const rawCourseCount = coursesRef.current.length;
+    const rawCheckCount = pensumCheckRef.current?.courses.length ?? 0;
+    const { courses: cleaned } = deduplicateCoursesWithRemap(coursesRef.current);
+    const cleanedCheck = pensumCheckRef.current
+      ? deduplicatePensumCopyCourses(pensumCheckRef.current.courses)
+      : [];
+    const removedCount =
+      Math.max(0, rawCourseCount - cleaned.length) +
+      Math.max(0, rawCheckCount - cleanedCheck.length);
+
+    commitWorkspace((prev) => ({
+      ...prev,
+      courses: prev.courses,
+      pensumCheck: prev.pensumCheck,
+    }));
+
+    return { removedCount };
+  }, [commitWorkspace]);
 
   const stats = useMemo(() => computeAcademicStats(courses), [courses]);
   const inProgressCount = useMemo(
@@ -878,15 +974,15 @@ function AuthenticatedWorkspace({
       facultyInfo?.careerLogoUrl || profile?.careerLogoUrl
     );
 
-    commitWorkspace((prev) => {
-      const existingMap = new Map(prev.courses.map((c) => [c.id, c]));
-      const nextCourses: CourseRecord[] = replaceExisting ? [] : [...prev.courses];
-      for (const seed of importedCourses) {
-        const id = sanitizeDocId(seed.code);
-        const existing = !replaceExisting ? existingMap.get(id) : undefined;
-        const record: CourseRecord = {
-          id,
-          ownerId: uid,
+    const uniqueSeeds = deduplicateSeedCourses(importedCourses);
+    const resolvedFacultyName =
+      facultyInfo?.facultyName?.trim() || profile?.facultyName || '';
+    const pensumCheckCopy: PensumCheckSnapshot = {
+      savedAt: new Date().toISOString(),
+      careerName: nextCareer,
+      facultyName: resolvedFacultyName,
+      courses: deduplicatePensumCopyCourses(
+        uniqueSeeds.map((seed) => ({
           code: seed.code.trim().toUpperCase().slice(0, 24),
           name: seed.name.trim().slice(0, 160),
           uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
@@ -896,28 +992,78 @@ function AuthenticatedWorkspace({
           difficultyReason: seed.difficultyReason,
           prerequisites: seed.prerequisites || [],
           blockOrder: seed.blockOrder ?? 1,
-          approved: existing ? existing.approved : false,
-          grade: existing ? existing.grade : 0,
-          approvedPeriod: existing ? existing.approvedPeriod : '',
-          campusSummary: existing?.campusSummary || '',
+        }))
+      ),
+    };
+
+    commitWorkspace((prev) => {
+      const dedupedPrev = deduplicateCoursesList(prev.courses);
+      const isCourseSyncedOrTaken = (c: CourseRecord) =>
+        c.approved ||
+        c.grade > 0 ||
+        Boolean(c.approvedPeriod && c.approvedPeriod.trim().length > 0) ||
+        Boolean(c.campusSummary && c.campusSummary.trim().length > 0);
+      const existingByKey = new Map<string, CourseRecord>();
+      for (const c of dedupedPrev) {
+        existingByKey.set(`ID:${c.id}`, c);
+        for (const k of getCourseDedupKeys(c.code, c.name)) {
+          if (!existingByKey.has(k)) existingByKey.set(k, c);
+        }
+      }
+
+      const nextCourses: CourseRecord[] = replaceExisting
+        ? dedupedPrev.filter(isCourseSyncedOrTaken)
+        : [...dedupedPrev];
+      for (const seed of uniqueSeeds) {
+        const defaultId = sanitizeDocId(seed.code);
+        const lookupKeys = [`ID:${defaultId}`, ...getCourseDedupKeys(seed.code, seed.name)];
+        let existing: CourseRecord | undefined;
+        for (const k of lookupKeys) {
+          if (existingByKey.has(k)) {
+            existing = existingByKey.get(k);
+            break;
+          }
+        }
+
+        const recordId = existing?.id || defaultId;
+        const preserveProgress =
+          !replaceExisting || Boolean(existing && isCourseSyncedOrTaken(existing));
+        const record: CourseRecord = {
+          id: recordId,
+          ownerId: uid,
+          code: existing?.approved ? existing.code : seed.code.trim().toUpperCase().slice(0, 24),
+          name: seed.name.trim().slice(0, 160),
+          uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
+          courseType: inferCourseType(seed.name, seed.courseType),
+          difficulty: seed.difficulty,
+          difficultyScore: seed.difficultyScore,
+          difficultyReason: seed.difficultyReason,
+          prerequisites: seed.prerequisites || [],
+          blockOrder: seed.blockOrder ?? 1,
+          approved: preserveProgress && existing ? existing.approved : false,
+          grade: preserveProgress && existing ? existing.grade : 0,
+          approvedPeriod: preserveProgress && existing ? existing.approvedPeriod : '',
+          campusSummary: preserveProgress && existing ? existing.campusSummary || '' : '',
+          instructorName: preserveProgress && existing ? existing.instructorName || '' : '',
         };
-        const idx = nextCourses.findIndex((c) => c.id === id);
+        const idx = nextCourses.findIndex((c) => c.id === recordId);
         if (idx >= 0) {
           nextCourses[idx] = record;
         } else {
           nextCourses.push(record);
         }
       }
-      nextCourses.sort((a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code));
+      const finalCourses = deduplicateCoursesList(nextCourses);
       return {
         ...prev,
-        courses: nextCourses,
+        courses: finalCourses,
         plans: replaceExisting ? [] : prev.plans,
+        pensumCheck: pensumCheckCopy,
         profile: {
           ...prev.profile,
           displayName,
           careerName: nextCareer,
-          facultyName: facultyInfo?.facultyName?.trim() || prev.profile.facultyName,
+          facultyName: resolvedFacultyName,
           facultyImageUrl:
             facultyInfo?.facultyImageUrl?.trim() ||
             prev.profile.facultyImageUrl ||
@@ -931,6 +1077,8 @@ function AuthenticatedWorkspace({
         },
       };
     });
+    setPensumCheckActivatedSeq((n) => n + 1);
+    setActiveTab('pensum');
   };
 
   const handleSaveGrade = async (
@@ -1339,36 +1487,29 @@ function AuthenticatedWorkspace({
       approved: boolean;
       grade: number;
       approvedPeriod: string;
+      instructorName?: string;
     }
   ) => {
     const id = courseId ? sanitizeDocId(courseId) : sanitizeDocId(data.code);
     commitWorkspace((prev) => {
+      const idx = prev.courses.findIndex((c) => c.id === id);
+      const existing = idx >= 0 ? prev.courses[idx] : undefined;
       const nextRec: CourseRecord = {
         id,
         ownerId: uid,
         ...data,
         code: data.code.trim().toUpperCase(),
-        campusSummary: '',
+        campusSummary: existing?.campusSummary || '',
+        instructorName:
+          data.instructorName !== undefined
+            ? data.instructorName.trim()
+            : existing?.instructorName || '',
       };
-      const idx = prev.courses.findIndex((c) => c.id === id);
       const nextCourses = [...prev.courses];
       if (idx >= 0) nextCourses[idx] = { ...nextCourses[idx], ...nextRec };
       else nextCourses.push(nextRec);
       return { ...prev, courses: nextCourses };
     });
-  };
-
-  const handleChangeDifficulty = async (
-    course: CourseRecord,
-    difficulty: DifficultyLevel
-  ) => {
-    const defaultScore = difficulty === 'facil' ? 2 : difficulty === 'dificil' ? 8 : 5;
-    commitWorkspace((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) =>
-        c.id === course.id ? { ...c, difficulty, difficultyScore: defaultScore } : c
-      ),
-    }));
   };
 
   const handleDeleteCourse = async (courseId: string) => {
@@ -1531,12 +1672,14 @@ function AuthenticatedWorkspace({
   }) => {
     const previousCarnetUrl = profileRef.current?.carnetImageUrl || '';
     commitWorkspace((prev) => {
+      const explicitCareer = input.careerName.trim();
+      const hasExplicitCareer = explicitCareer.length > 0 && explicitCareer !== 'Carrera UNAH';
       const targetPlan =
         (input.selectedPlanId && SAMPLE_PENSUMS.find((p) => p.id === input.selectedPlanId)) ||
         resolveBuiltInFacultyPlan(
-          input.careerName === 'Carrera UNAH' ? '' : input.careerName,
+          hasExplicitCareer ? explicitCareer : '',
           input.facultyName,
-          prev.courses
+          hasExplicitCareer ? undefined : prev.courses
         );
 
       const shouldAutoLink = input.autoLinkPlan !== false && Boolean(targetPlan);
@@ -1547,19 +1690,43 @@ function AuthenticatedWorkspace({
             }).courses
           : prev.courses;
 
-      const resolvedCareer =
-        input.careerName.trim() && input.careerName.trim() !== 'Carrera UNAH'
-          ? input.careerName.trim()
-          : targetPlan?.careerName || 'Carrera UNAH';
+      const resolvedCareer = hasExplicitCareer
+        ? explicitCareer
+        : targetPlan?.careerName || 'Carrera UNAH';
+      const resolvedFaculty =
+        input.facultyName.trim() || targetPlan?.faculty || prev.profile.facultyName;
+
+      const nextPensumCheck: PensumCheckSnapshot | null | undefined =
+        shouldAutoLink && targetPlan
+          ? {
+              savedAt: new Date().toISOString(),
+              careerName: resolvedCareer,
+              facultyName: resolvedFaculty,
+              courses: deduplicatePensumCopyCourses(
+                deduplicateSeedCourses(targetPlan.courses).map((seed) => ({
+                  code: seed.code.trim().toUpperCase().slice(0, 24),
+                  name: seed.name.trim().slice(0, 160),
+                  uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
+                  courseType: inferCourseType(seed.name, seed.courseType),
+                  difficulty: seed.difficulty,
+                  difficultyScore: seed.difficultyScore,
+                  difficultyReason: seed.difficultyReason,
+                  prerequisites: seed.prerequisites || [],
+                  blockOrder: seed.blockOrder ?? 1,
+                }))
+              ),
+            }
+          : undefined;
 
       return {
         ...prev,
         courses: nextCourses,
         ...(shouldAutoLink ? { plans: [] } : {}),
+        ...(nextPensumCheck ? { pensumCheck: nextPensumCheck } : {}),
         profile: {
           ...prev.profile,
           careerName: resolvedCareer,
-          facultyName: input.facultyName.trim() || targetPlan?.faculty || prev.profile.facultyName,
+          facultyName: resolvedFaculty,
           facultyImageUrl: input.facultyImageUrl,
           ...(input.careerLogoUrl !== undefined ? { careerLogoUrl: input.careerLogoUrl } : {}),
           ...(input.carnetImageUrl !== undefined ? { carnetImageUrl: input.carnetImageUrl } : {}),
@@ -1731,7 +1898,8 @@ function AuthenticatedWorkspace({
     courseId: string,
     campusSummary: string,
     grade?: number,
-    periodLabel?: string
+    periodLabel?: string,
+    instructorName?: string
   ) => {
     commitWorkspace((prev) => ({
       ...prev,
@@ -1747,6 +1915,9 @@ function AuthenticatedWorkspace({
           campusSummary: campusSummary.trim(),
           grade: clamped,
           approvedPeriod: periodLabel?.trim() || c.approvedPeriod || 'En curso (Campus Virtual)',
+          ...(instructorName && instructorName.trim()
+            ? { instructorName: instructorName.trim() }
+            : {}),
         };
       }),
     }));
@@ -2280,8 +2451,12 @@ function AuthenticatedWorkspace({
               isDark={isDark}
               voaeActivities={voaeActivities}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
-              onOpenCampusImport={() => setCampusImportOpen(true)}
+              onOpenCampusImport={() => {
+                setCampusImportDefaultTarget('in_progress');
+                setCampusImportOpen(true);
+              }}
               onOpenUnahLink={() => setUnahLinkTab('credentials')}
+              onSyncUnahNow={() => executeUnifiedBackgroundSync(true)}
               onOpenUnahQrLink={() => setUnahLinkTab('qr')}
               onOpenFacultyModal={() => setFacultyModalTab('unah')}
               onOpenCarnetModal={() => setFacultyModalTab('carnet')}
@@ -2304,11 +2479,13 @@ function AuthenticatedWorkspace({
                 setCourseFormOpen(true);
               }}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
-              onOpenCampusImport={() => setCampusImportOpen(true)}
+              onOpenCampusImport={() => {
+                setCampusImportDefaultTarget('approved');
+                setCampusImportOpen(true);
+              }}
               onOpenUnahLink={() => setUnahLinkTab('credentials')}
               onNavigateToInProgress={() => setActiveTab('in_progress')}
               onMarkInProgress={handleMarkCourseInProgress}
-              onChangeDifficulty={handleChangeDifficulty}
               onDeleteCourse={handleDeleteCourse}
             />
           ) : activeTab === 'in_progress' ? (
@@ -2324,8 +2501,12 @@ function AuthenticatedWorkspace({
                 setEditingCourse(c);
                 setCourseFormOpen(true);
               }}
-              onOpenCampusImport={() => setCampusImportOpen(true)}
+              onOpenCampusImport={() => {
+                setCampusImportDefaultTarget('in_progress');
+                setCampusImportOpen(true);
+              }}
               onOpenUnahLink={() => setUnahLinkTab('credentials')}
+              onSyncUnahNow={() => executeUnifiedBackgroundSync(true)}
               onLookupCampusCourse={(c) => setCampusLookupTarget(c)}
               onSaveQrProfileUrl={handleSaveQrProfileUrl}
               onSyncQrCourses={handleSyncQrCourses}
@@ -2339,6 +2520,8 @@ function AuthenticatedWorkspace({
               profile={profile}
               courses={courses}
               activeFacultyPlan={activeFacultyPlan}
+              pensumCheck={pensumCheck}
+              pensumCheckActivatedSeq={pensumCheckActivatedSeq}
               onOpenGradeModal={(c) => setGradeTarget(c)}
               onOpenCourseForm={(c) => {
                 setEditingCourse(c);
@@ -2346,9 +2529,13 @@ function AuthenticatedWorkspace({
               }}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
               onOpenFacultyModal={() => setFacultyModalTab('unah')}
-              onOpenCampusImport={() => setCampusImportOpen(true)}
+              onOpenCampusImport={() => {
+                setCampusImportDefaultTarget('approved');
+                setCampusImportOpen(true);
+              }}
               onOpenUnahLink={() => setUnahLinkTab('credentials')}
               onSyncMissingFacultyCourses={handleSyncMissingFacultyCourses}
+              onDeduplicateCourses={handleDeduplicateWorkspace}
             />
           ) : activeTab === 'trayectoria' ? (
             <TrayectoriaView
@@ -2388,7 +2575,6 @@ function AuthenticatedWorkspace({
             <CourseDifficultyView
               profile={profile}
               courses={courses}
-              onChangeDifficulty={handleChangeDifficulty}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
             />
           ) : (
@@ -2436,6 +2622,7 @@ function AuthenticatedWorkspace({
         isOpen={campusImportOpen}
         onClose={() => setCampusImportOpen(false)}
         existingCourses={courses}
+        defaultTargetMode={campusImportDefaultTarget}
         defaultAccountNumber={profile?.studentAccountNumber}
         defaultInstitutionalEmail={profile?.institutionalEmail}
         getAuthHeaders={getAuthHeaders}

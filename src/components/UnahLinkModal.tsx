@@ -30,6 +30,7 @@ export interface SyncCoursePayload {
   difficultyReason: string;
   matchedExistingCode: string;
   campusSummary?: string;
+  instructorName?: string;
 }
 
 export interface UnifiedSyncCompletedPayload {

@@ -13,7 +13,11 @@ import {
   searchCareersInFaculty,
   type UnahCareerItem,
 } from '../data/careerLogos';
-import { getFacultyPlansForFaculty, SAMPLE_PENSUMS } from '../data/samplePensums';
+import {
+  getFacultyPlansForFaculty,
+  resolveBuiltInFacultyPlan,
+  SAMPLE_PENSUMS,
+} from '../data/samplePensums';
 import {
   searchUnahFaculties,
   type UnahFacultyOption,
@@ -212,7 +216,7 @@ export function UnahFacultySearchPanel({
                 Buscar tu carrera en {selectedFacultyName}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Al seleccionar una carrera se colocará automáticamente su logo correspondiente.
+                Al seleccionar una carrera se cargan automáticamente sus clases y su logo correspondiente.
               </p>
             </div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -255,9 +259,9 @@ export function UnahFacultySearchPanel({
                 const isSelected =
                   effectiveCareerName === career.name.toLowerCase() &&
                   selectedFacultyImageUrl === career.logoUrl;
-                const linkedPlan = career.planId
-                  ? SAMPLE_PENSUMS.find((p) => p.id === career.planId)
-                  : undefined;
+                const linkedPlan =
+                  (career.planId ? SAMPLE_PENSUMS.find((p) => p.id === career.planId) : undefined) ||
+                  resolveBuiltInFacultyPlan(career.name, career.facultyName);
 
                 return (
                   <button

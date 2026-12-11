@@ -100,6 +100,13 @@ export function FacultyImageModal({
   });
   const [autoLinkPlan, setAutoLinkPlan] = useState<boolean>(true);
   const [showPlanCoursesPreview, setShowPlanCoursesPreview] = useState<boolean>(false);
+  const [autoLoadingCareer, setAutoLoadingCareer] = useState<boolean>(false);
+  const [autoLoadedSummary, setAutoLoadedSummary] = useState<{
+    careerName: string;
+    planId: string;
+    count: number;
+    totalUv: number;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,7 +144,46 @@ export function FacultyImageModal({
     (matchedCatalogCareer?.planId
       ? SAMPLE_PENSUMS.find((p) => p.id === matchedCatalogCareer.planId)
       : undefined) ||
-    (!matchedCatalogCareer ? facultyPlans[0] || resolveBuiltInFacultyPlan(careerName, facultyName) : null);
+    resolveBuiltInFacultyPlan(careerName, facultyName) ||
+    (!matchedCatalogCareer ? facultyPlans[0] : null);
+
+  const triggerAutoLoadPlan = async (params: {
+    nextCareerName: string;
+    nextFacultyName: string;
+    nextLogoUrl: string;
+    nextPlan: SamplePensum | null | undefined;
+  }) => {
+    if (!params.nextPlan) return;
+    setAutoLoadingCareer(true);
+    setError(null);
+    try {
+      const cleanCareer = params.nextCareerName.trim() || params.nextPlan.careerName;
+      const cleanFaculty = params.nextFacultyName.trim() || params.nextPlan.faculty;
+      await onSave({
+        careerName: cleanCareer,
+        facultyName: cleanFaculty,
+        facultyImageUrl: params.nextLogoUrl,
+        careerLogoUrl: params.nextLogoUrl,
+        carnetImageUrl: carnetImageUrl.trim(),
+        selectedPlanId: params.nextPlan.id,
+        autoLinkPlan: true,
+      });
+      setAutoLoadedSummary({
+        careerName: cleanCareer,
+        planId: params.nextPlan.id,
+        count: params.nextPlan.courses.length,
+        totalUv: params.nextPlan.totalUv,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron cargar automáticamente las clases de la carrera.'
+      );
+    } finally {
+      setAutoLoadingCareer(false);
+    }
+  };
 
   const applyCareerSelection = (career: UnahCareerItem) => {
     setError(null);
@@ -147,8 +193,19 @@ export function FacultyImageModal({
     setFacultyImageUrl(career.logoUrl);
     setHasCustomLogoOverride(false);
     setUrlInput('');
-    setSelectedPlanId(career.planId || '');
+    const matchedPlan =
+      (career.planId ? SAMPLE_PENSUMS.find((p) => p.id === career.planId) : undefined) ||
+      resolveBuiltInFacultyPlan(career.name, career.facultyName);
+    setSelectedPlanId(matchedPlan?.id || career.planId || '');
     setAutoLinkPlan(true);
+    if (matchedPlan) {
+      void triggerAutoLoadPlan({
+        nextCareerName: career.name,
+        nextFacultyName: career.facultyName,
+        nextLogoUrl: career.logoUrl,
+        nextPlan: matchedPlan,
+      });
+    }
   };
 
   const applyFacultySelection = (nextFaculty: string, explicitLogoUrl?: string) => {
@@ -172,17 +229,31 @@ export function FacultyImageModal({
         careerName.trim() === 'Carrera UNAH' ||
         !currentCareerInFaculty;
 
+      const resolvedName = shouldReplaceCareerName ? preferredCareer.name : careerName;
       if (shouldReplaceCareerName) {
         setCareerName(preferredCareer.name);
       }
-      setSelectedPlanId(preferredCareer.planId || '');
+      const matchedPlan =
+        (preferredCareer.planId
+          ? SAMPLE_PENSUMS.find((p) => p.id === preferredCareer.planId)
+          : undefined) || resolveBuiltInFacultyPlan(resolvedName, nextFaculty);
+      setSelectedPlanId(matchedPlan?.id || preferredCareer.planId || '');
       setAutoLinkPlan(true);
 
       const nextAutoLogo = preferredCareer.logoUrl;
+      const effectiveLogo = hasCustomLogoOverride ? facultyImageUrl : nextAutoLogo;
       if (!hasCustomLogoOverride) {
         setCareerLogoUrl(nextAutoLogo);
         setFacultyImageUrl(nextAutoLogo);
         setUrlInput('');
+      }
+      if (careersInFaculty.length === 1 && matchedPlan) {
+        void triggerAutoLoadPlan({
+          nextCareerName: resolvedName,
+          nextFacultyName: nextFaculty,
+          nextLogoUrl: effectiveLogo,
+          nextPlan: matchedPlan,
+        });
       }
       return;
     }
@@ -202,10 +273,19 @@ export function FacultyImageModal({
 
     const visual = resolveCareerVisualIdentity(preferred?.careerName || careerName, nextFaculty, explicitLogoUrl);
     const nextLogo = explicitLogoUrl || visual.autoCareerLogoUrl || visual.logoUrl;
+    const effectiveLogo = hasCustomLogoOverride ? facultyImageUrl : nextLogo;
     if (!hasCustomLogoOverride) {
       setCareerLogoUrl(nextLogo);
       setFacultyImageUrl(nextLogo);
       setUrlInput(nextLogo.startsWith('https://') ? nextLogo : '');
+    }
+    if (plans.length === 1 && preferred) {
+      void triggerAutoLoadPlan({
+        nextCareerName: preferred.careerName,
+        nextFacultyName: nextFaculty,
+        nextLogoUrl: effectiveLogo,
+        nextPlan: preferred,
+      });
     }
   };
 
@@ -216,12 +296,25 @@ export function FacultyImageModal({
     const directMatch = findCareerCatalogMatch(trimmed, facultyName);
     if (
       directMatch &&
-      directMatch.name.toLowerCase() === trimmed.toLowerCase() &&
-      !hasCustomLogoOverride
+      directMatch.name.toLowerCase() === trimmed.toLowerCase()
     ) {
-      setCareerLogoUrl(directMatch.logoUrl);
-      setFacultyImageUrl(directMatch.logoUrl);
-      setSelectedPlanId(directMatch.planId || '');
+      const nextLogo = hasCustomLogoOverride ? facultyImageUrl : directMatch.logoUrl;
+      if (!hasCustomLogoOverride) {
+        setCareerLogoUrl(directMatch.logoUrl);
+        setFacultyImageUrl(directMatch.logoUrl);
+      }
+      const matchedPlan =
+        (directMatch.planId ? SAMPLE_PENSUMS.find((p) => p.id === directMatch.planId) : undefined) ||
+        resolveBuiltInFacultyPlan(directMatch.name, directMatch.facultyName);
+      setSelectedPlanId(matchedPlan?.id || directMatch.planId || '');
+      if (matchedPlan && autoLoadedSummary?.planId !== matchedPlan.id) {
+        void triggerAutoLoadPlan({
+          nextCareerName: directMatch.name,
+          nextFacultyName: directMatch.facultyName || facultyName,
+          nextLogoUrl: nextLogo,
+          nextPlan: matchedPlan,
+        });
+      }
     }
   };
 
@@ -516,7 +609,7 @@ export function FacultyImageModal({
                     2. Buscar tu carrera en {facultyName || 'la facultad seleccionada'}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Selecciona tu carrera para colocar automáticamente su logo oficial en tu perfil.
+                    Al seleccionar tu carrera se cargan automáticamente todas sus clases y su logo oficial.
                   </p>
                 </div>
                 <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
@@ -558,9 +651,10 @@ export function FacultyImageModal({
                   {filteredFacultyCareers.map((career) => {
                     const isSelected =
                       careerName.trim().toLowerCase() === career.name.toLowerCase();
-                    const linkedPlan = career.planId
-                      ? SAMPLE_PENSUMS.find((p) => p.id === career.planId)
-                      : undefined;
+                    const linkedPlan =
+                      (career.planId
+                        ? SAMPLE_PENSUMS.find((p) => p.id === career.planId)
+                        : undefined) || resolveBuiltInFacultyPlan(career.name, career.facultyName);
 
                     return (
                       <button
@@ -608,7 +702,7 @@ export function FacultyImageModal({
                     Clases de la carrera · {resolvedFallbackPlan.careerName}
                   </p>
                   <p className="text-[11px] text-sky-800/90 dark:text-sky-300/90 tabular-nums">
-                    {resolvedFallbackPlan.courses.length} unidades curriculares · {resolvedFallbackPlan.totalUv} UV · Se colocan automáticamente al guardar
+                    {resolvedFallbackPlan.courses.length} unidades curriculares · {resolvedFallbackPlan.totalUv} UV · Se cargan automáticamente al seleccionar la carrera
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -639,10 +733,17 @@ export function FacultyImageModal({
                             setCareerName(chosen.careerName);
                             setAutoLinkPlan(true);
                             const visual = resolveCareerVisualIdentity(chosen.careerName, chosen.faculty);
+                            const nextLogo = hasCustomLogoOverride ? facultyImageUrl : visual.autoCareerLogoUrl;
                             if (!hasCustomLogoOverride) {
                               setCareerLogoUrl(visual.autoCareerLogoUrl);
                               setFacultyImageUrl(visual.autoCareerLogoUrl);
                             }
+                            void triggerAutoLoadPlan({
+                              nextCareerName: chosen.careerName,
+                              nextFacultyName: chosen.faculty || facultyName,
+                              nextLogoUrl: nextLogo,
+                              nextPlan: chosen,
+                            });
                           }
                         }
                       }}
@@ -658,6 +759,20 @@ export function FacultyImageModal({
                   )}
                 </div>
               </div>
+
+              {autoLoadingCareer ? (
+                <div className="flex items-center gap-2 text-xs font-semibold text-sky-800 dark:text-sky-200 bg-white/80 dark:bg-slate-900/70 border border-sky-200 dark:border-sky-800 rounded-lg px-3 py-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>Cargando automáticamente las clases de la carrera seleccionada...</span>
+                </div>
+              ) : autoLoadedSummary && autoLoadedSummary.planId === resolvedFallbackPlan.id ? (
+                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-3 py-2">
+                  <Check className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    Se cargaron automáticamente {autoLoadedSummary.count} clases ({autoLoadedSummary.totalUv} UV) de {autoLoadedSummary.careerName} en tu pensum.
+                  </span>
+                </div>
+              ) : null}
 
               {showPlanCoursesPreview && (
                 <div className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/60 rounded-lg max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-[11px]">
@@ -693,7 +808,7 @@ export function FacultyImageModal({
                   className="rounded border-sky-400 text-sky-600 focus:ring-sky-500"
                 />
                 <span>
-                  Colocar automáticamente todas las clases de la carrera seleccionada al guardar (conserva tus clases aprobadas y en curso).
+                  Mantener sincronizadas automáticamente las clases de la carrera seleccionada (conserva tus clases aprobadas y en curso).
                 </span>
               </label>
             </div>
@@ -953,13 +1068,17 @@ export function FacultyImageModal({
             </button>
             <button
               type="submit"
-              disabled={saving || processingImage}
+              disabled={saving || processingImage || autoLoadingCareer}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-              {autoLinkPlan && resolvedFallbackPlan
-                ? `Guardar y Colocar ${resolvedFallbackPlan.courses.length} Clases`
-                : 'Guardar Facultad y Credencial'}
+              {autoLoadedSummary &&
+              resolvedFallbackPlan &&
+              autoLoadedSummary.planId === resolvedFallbackPlan.id
+                ? 'Listo y Cerrar'
+                : autoLinkPlan && resolvedFallbackPlan
+                  ? `Guardar y Colocar ${resolvedFallbackPlan.courses.length} Clases`
+                  : 'Guardar Facultad y Credencial'}
             </button>
           </div>
         </form>
