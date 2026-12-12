@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { CourseRecord } from '../types/academic';
 
 interface UvCircularProgressProps {
@@ -22,7 +23,20 @@ export function UvCircularProgress({
   const strokeWidth = 12;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (Math.min(100, percent) / 100) * circumference;
+  const targetDashoffset = circumference - (Math.min(100, percent) / 100) * circumference;
+
+  const [ringMounted, setRingMounted] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+
+  useEffect(() => {
+    if (ringMounted) return;
+    const rafId = window.requestAnimationFrame(() => setRingMounted(true));
+    return () => window.cancelAnimationFrame(rafId);
+  }, [ringMounted]);
+
+  const strokeDashoffset = ringMounted ? targetDashoffset : circumference;
 
   const approvedCourses = courses.filter((c) => c.approved && c.grade >= 65);
   const easyUvApproved = approvedCourses
@@ -38,7 +52,7 @@ export function UvCircularProgress({
   return (
     <section
       aria-label="Progreso circular de Unidades Valorativas"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6"
+      className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6"
     >
       <div className="flex flex-col md:flex-row md:items-center gap-8">
         <div className="flex items-center gap-6 shrink-0">
@@ -74,7 +88,7 @@ export function UvCircularProgress({
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={strokeDashoffset}
-                className="transition-[stroke-dashoffset] duration-500 ease-out"
+                className="transition-[stroke-dashoffset] duration-700 ease-out"
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">

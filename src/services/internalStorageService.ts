@@ -776,7 +776,7 @@ export function computeFacultyCoursesCoverage(
     effectiveCourses,
     missingSeeds,
     missingCount: missingSeeds.length,
-    planCourseCount: plan.courses.length,
+    planCourseCount: deduplicateSeedCourses(plan.courses).length,
     planTotalUv: plan.totalUv,
   };
 }
@@ -784,16 +784,24 @@ export function computeFacultyCoursesCoverage(
 const CANONICAL_EQUIVALENT_MAP: Record<string, string> = {
   EG011: 'EQ:ESPANOL_GEN',
   EG101: 'EQ:ESPANOL_GEN',
+  ES101: 'EQ:ESPANOL_GEN',
   FF101: 'EQ:FILOSOFIA_GEN',
   FI101: 'EQ:FILOSOFIA_GEN',
+  FL101: 'EQ:FILOSOFIA_GEN',
   SC101: 'EQ:SOCIOLOGIA_GEN',
   CS101: 'EQ:SOCIOLOGIA_GEN',
+  SO101: 'EQ:SOCIOLOGIA_GEN',
   HH101: 'EQ:HISTORIA_HON',
   HI101: 'EQ:HISTORIA_HON',
 };
 
 export function normalizeCodeForDedup(raw?: string): string {
-  const cleaned = String(raw ?? '')
+  const withoutSection = String(raw ?? '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\bsec(?:ci[oó]n)?\s*[:#-]?\s*[a-z0-9-]+\b/gi, ' ')
+    .trim()
+    .replace(/^([A-Z]{1,5}\s*-?\s*\d{2,4}[A-Z]?)[-_/\s]+(?:0\d{2,3}|\d{4}|[A-Z]\d?)$/i, '$1');
+  const cleaned = withoutSection
     .replace(/[^A-Z0-9]/gi, '')
     .toUpperCase();
   return cleaned.replace(/^([A-Z]+)0+(\d{3,})$/, '$1$2');
@@ -814,9 +822,20 @@ export function normalizeTitleForDedup(raw?: string): string {
     '3': 'iii',
     '4': 'iv',
     '5': 'v',
+    '6': 'vi',
+    '7': 'vii',
+    '8': 'viii',
+    '9': 'ix',
+    '10': 'x',
   };
-  s = s.replace(/\b([1-5])\b/g, (_, d) => numMap[d] || d);
-  s = s.replace(/\bmatematicas\b/g, 'matematica');
+  s = s.replace(/\b(10|[1-9])\b/g, (_, d) => numMap[d] || d);
+  s = s
+    .replace(/\bmatematicas\b/g, 'matematica')
+    .replace(/\bestadisticas\b/g, 'estadistica')
+    .replace(/\blab\b/g, 'laboratorio')
+    .replace(/\bing\b/g, 'ingenieria')
+    .replace(/\badmon\b/g, 'administracion')
+    .replace(/\bintro\b/g, 'introduccion');
   s = s.replace(/^idioma\s+/, '');
   s = s.replace(/\s+general(?:\s+(i|ii|iii))?$/, (_, r) => (r ? ` ${r}` : ''));
   return s.replace(/\s+/g, ' ').trim();
@@ -833,7 +852,9 @@ export function getCourseDedupKeys(code?: string, name?: string): string[] {
   const normTitle = normalizeTitleForDedup(name);
   if (
     normTitle.length >= 5 &&
-    !/^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|\d+|[a-z]))?$/i.test(normTitle)
+    !/^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|\d+|[a-z]))?$/i.test(
+      normTitle
+    )
   ) {
     keys.push(`TITLE:${normTitle}`);
   }

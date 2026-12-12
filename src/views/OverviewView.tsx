@@ -230,7 +230,7 @@ export function OverviewView({
         onClick={() => setCarnetLightboxOpen(false)}
       >
         <div
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-xl"
+          className="dash-scale-in bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-xl"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-3">
@@ -288,7 +288,7 @@ export function OverviewView({
   if (courses.length === 0) {
     return (
       <div className="space-y-6 max-w-3xl mx-auto my-6">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 sm:p-10 text-center space-y-5">
+        <div className="dash-enter dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 sm:p-10 text-center space-y-5">
           <img
             src="/assets/aistudio/UNAH-escudo_0e4d8520.png"
             alt="Escudo UNAH"
@@ -307,9 +307,9 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={onOpenUnahQrLink}
-                className="group inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors shadow-sm cursor-pointer"
+                className="group inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-sky-700 dark:text-sky-200 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-all active:scale-[0.985] cursor-pointer"
               >
-                <QrCode className="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
+                <QrCode className="w-4 h-4 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-6" />
                 Escanear / Subir Código QR
               </button>
             )}
@@ -349,7 +349,7 @@ export function OverviewView({
         </div>
 
         {/* Credencial Estudiantil (Auto + Manual Option 2) even before pensum upload */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
+        <div className="dash-enter dash-delay-2 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
           <button
             type="button"
             onClick={() => {
@@ -477,9 +477,9 @@ export function OverviewView({
   return (
     <div className="space-y-8">
       {/* Faculty & Student Credential (Carnet) Split Identity Header */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+      <section className="dash-enter grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Facultad + Carrera */}
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="dash-card-hover lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <FacultyEmblem
               imageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl}
@@ -570,9 +570,9 @@ export function OverviewView({
                   <button
                     type="button"
                     onClick={onOpenUnahQrLink}
-                    className="group inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors whitespace-nowrap shadow-xs cursor-pointer"
+                    className="group inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-all active:scale-[0.985] whitespace-nowrap cursor-pointer"
                   >
-                    <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
+                    <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-6" />
                     Código QR UNAH
                   </button>
                 )}
@@ -605,7 +605,7 @@ export function OverviewView({
         </div>
 
         {/* Credencial / Carnet Universitario right next to Facultad */}
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
+        <div className="dash-card-hover lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
           <button
             type="button"
             onClick={() => {
@@ -742,11 +742,11 @@ export function OverviewView({
       </section>
 
       {/* Quick Workspace Shortcuts */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <section className="dash-enter dash-delay-1 grid grid-cols-2 sm:grid-cols-4 gap-3">
         <button
           type="button"
           onClick={() => onNavigate('pensum')}
-          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+          className="group dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left flex items-center gap-3 active:scale-[0.985] cursor-pointer"
         >
           <FileSpreadsheet className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6" />
           <div className="min-w-0">
@@ -760,7 +760,7 @@ export function OverviewView({
         <button
           type="button"
           onClick={() => onNavigate('trayectoria')}
-          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+          className="group dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left flex items-center gap-3 active:scale-[0.985] cursor-pointer"
         >
           <Compass className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-45" />
           <div className="min-w-0">
@@ -774,7 +774,7 @@ export function OverviewView({
         <button
           type="button"
           onClick={() => onNavigate('in_progress')}
-          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+          className="group dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left flex items-center gap-3 active:scale-[0.985] cursor-pointer"
         >
           <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-translate-y-0.5" />
           <div className="min-w-0">
@@ -788,7 +788,7 @@ export function OverviewView({
         <button
           type="button"
           onClick={() => onNavigate('ayuda')}
-          className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left transition-colors flex items-center gap-3 cursor-pointer"
+          className="group dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left flex items-center gap-3 active:scale-[0.985] cursor-pointer"
         >
           <HelpCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-12" />
           <div className="min-w-0">
@@ -802,7 +802,7 @@ export function OverviewView({
 
       {/* 4-Column Academic KPI Strip */}
       <section aria-label="Resumen Académico UNAH" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+        <div className="dash-enter dash-delay-1 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Índice Académico Ponderado</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.approvedUv > 0 ? `${stats.weightedAverage.toFixed(1)}%` : '—'}
@@ -812,7 +812,7 @@ export function OverviewView({
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+        <div className="dash-enter dash-delay-2 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unidades Aprobadas</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.approvedCourses}
@@ -823,7 +823,7 @@ export function OverviewView({
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+        <div className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unidades Valorativas (UV)</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.approvedUv}
@@ -834,14 +834,14 @@ export function OverviewView({
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+        <div className="dash-enter dash-delay-4 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Avance de Carrera</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {stats.progressPercent.toFixed(1)}%
           </p>
           <div className="mt-2.5 h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
             <div
-              className="h-full bg-amber-500 rounded-full transition-all duration-300"
+              className="dash-bar-fill h-full bg-amber-500 rounded-full transition-all duration-500 ease-out"
               style={{ width: `${Math.min(100, stats.progressPercent)}%` }}
             />
           </div>
@@ -878,7 +878,7 @@ export function OverviewView({
         const totalArt = hrs.cientifico + hrs.cultural + hrs.deportivo + hrs.social;
         const pctArt = Math.min(100, (totalArt / 60) * 100);
         return (
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <section className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0 flex-1">
               <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center shrink-0">
                 <Award className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -900,7 +900,7 @@ export function OverviewView({
                 </div>
                 <div className="h-1.5 w-full max-w-md bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${
+                    className={`dash-bar-fill h-full rounded-full transition-all duration-500 ease-out ${
                       totalArt >= 60 ? 'bg-emerald-500' : 'bg-amber-500'
                     }`}
                     style={{ width: `${pctArt}%` }}
@@ -933,7 +933,7 @@ export function OverviewView({
       />
 
       {/* Difficulty Classification Overview */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+      <section className="dash-enter dash-delay-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
@@ -947,7 +947,7 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('difficulty')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-all active:scale-[0.985] whitespace-nowrap"
             >
               <BarChart3 className="w-4 h-4 text-sky-600 dark:text-sky-400" />
               Dificultad de Clase
@@ -955,7 +955,7 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('plan')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-all active:scale-[0.985] whitespace-nowrap"
             >
               <CalendarRange className="w-4 h-4" />
               Planificar Períodos
@@ -964,7 +964,7 @@ export function OverviewView({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
+          <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex items-center justify-between">
               <DifficultyText difficulty="facil" />
               <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
@@ -980,7 +980,7 @@ export function OverviewView({
             </p>
           </div>
 
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
+          <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex items-center justify-between">
               <DifficultyText difficulty="media" />
               <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
@@ -996,7 +996,7 @@ export function OverviewView({
             </p>
           </div>
 
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
+          <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex items-center justify-between">
               <DifficultyText difficulty="dificil" />
               <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
@@ -1016,7 +1016,7 @@ export function OverviewView({
 
       {/* Two-Column Split: Eligible Next Courses + Next Planned Period */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between">
+        <section className="dash-enter dash-delay-6 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -1047,7 +1047,7 @@ export function OverviewView({
                 {eligiblePending.map((course) => (
                   <div
                     key={course.id}
-                    className="py-3 flex items-center justify-between gap-3"
+                    className="py-3 px-2 -mx-2 rounded-lg hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-xs flex-wrap">
@@ -1083,7 +1083,7 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-5">
+        <section className="dash-enter dash-delay-6 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-5">
           {nextPlanPeriod ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">

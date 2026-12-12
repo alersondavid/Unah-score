@@ -169,6 +169,11 @@ export function PensumUploadModal({
       return;
     }
 
+    if (mode === 'file' && selectedFile && selectedFile.size > 15 * 1024 * 1024) {
+      setError('El archivo supera el límite de 15 MB. Comprímelo o usa el enlace web / texto del pensum.');
+      return;
+    }
+
     setAnalyzing(true);
     try {
       let fileBase64: string | undefined;
@@ -197,20 +202,49 @@ export function PensumUploadModal({
         }),
       });
 
-      const data = await response.json();
+      const rawResponseText = await response.text();
+      let data: {
+        error?: string;
+        careerName?: string;
+        facultyName?: string;
+        courses?: SampleCourseSeed[];
+      } = {};
+      try {
+        data = rawResponseText ? JSON.parse(rawResponseText) : {};
+      } catch {
+        throw new Error(
+          response.status === 413
+            ? 'El archivo es demasiado pesado para procesarse. Usa un PDF más liviano o pega el texto del pensum.'
+            : 'El servidor devolvió una respuesta no válida al analizar el pensum. Intenta con otro formato o pega el listado de clases.'
+        );
+      }
+
       if (!response.ok) {
         throw new Error(data.error || 'Error al analizar el pensum.');
       }
 
       const resolvedCareer = data.careerName || careerHint || 'Carrera UNAH';
       const resolvedFaculty = String(data.facultyName || '').trim();
-      setDetectedCareer(resolvedCareer);
+      const rawCourses = Array.isArray(data.courses) ? data.courses : [];
       const normalizedCourses: SampleCourseSeed[] = deduplicateSeedCourses(
-        (data.courses || []).map((c: SampleCourseSeed) => ({
+        rawCourses.map((c: SampleCourseSeed) => ({
           ...c,
           courseType: inferCourseType(c.name, c.courseType),
+          prerequisites: Array.from(
+            new Set(
+              (c.prerequisites || [])
+                .map((p) => String(p ?? '').trim().toUpperCase())
+                .filter(Boolean)
+            )
+          ),
         }))
       );
+      if (normalizedCourses.length === 0) {
+        throw new Error(
+          'No se detectaron asignaturas válidas en el documento. Verifica que el archivo o enlace contenga el listado oficial de clases.'
+        );
+      }
+      setDetectedCareer(resolvedCareer);
       setPreviewCourses(normalizedCourses);
       void autoMatchFacultyForCareer(resolvedCareer, resolvedFaculty || undefined);
     } catch (err) {
@@ -228,6 +262,7 @@ export function PensumUploadModal({
       facultyImageUrl?: string;
     }
   ) => {
+    if (saving || analyzing) return;
     const careerLabel = overrides?.careerName?.trim() || plan.careerName;
     const facultyLabel = overrides?.facultyName?.trim() || plan.faculty;
     const visual = resolveCareerVisualIdentity(
@@ -237,7 +272,12 @@ export function PensumUploadModal({
     );
     const finalLogo =
       overrides?.facultyImageUrl?.trim() || visual.autoCareerLogoUrl || visual.logoUrl;
-    const cleanSeeds = deduplicateSeedCourses(plan.courses.map((c) => ({ ...c })));
+    const cleanSeeds = deduplicateSeedCourses(
+      plan.courses.map((c) => ({
+        ...c,
+        prerequisites: Array.from(new Set((c.prerequisites || []).map((p) => String(p).trim().toUpperCase()).filter(Boolean))),
+      }))
+    );
 
     setSaving(true);
     setError(null);
@@ -265,6 +305,7 @@ export function PensumUploadModal({
   };
 
   const handleSelectTemplate = (templateId: string) => {
+    if (saving || analyzing) return;
     const found = SAMPLE_PENSUMS.find((t) => t.id === templateId);
     if (!found) return;
     setError(null);
@@ -300,6 +341,7 @@ export function PensumUploadModal({
   };
 
   const handleConfirmSave = async () => {
+    if (saving || analyzing) return;
     if (!previewCourses || previewCourses.length === 0) return;
     setSaving(true);
     setError(null);
@@ -500,7 +542,7 @@ export function PensumUploadModal({
                         (selectedCareerPlanId && SAMPLE_PENSUMS.find((p) => p.id === selectedCareerPlanId)) ||
                         resolveBuiltInFacultyPlan(careerHint, selectedFacultyName);
                       return activePlan
-                        ? `Cargar ${activePlan.courses.length} Clases de esta Carrera`
+                        ? `Cargar ${deduplicateSeedCourses(activePlan.courses).length} Clases de esta Carrera`
                         : 'Continuar al Pensum';
                     })()}
                     onActionAfterSelect={() => {
@@ -617,6 +659,7 @@ export function PensumUploadModal({
                       return hay.includes(q);
                     }).map((tpl) => {
                       const visual = resolveCareerVisualIdentity(tpl.careerName, tpl.faculty);
+                      const dedupedCount = deduplicateSeedCourses(tpl.courses).length;
                       return (
                         <div
                           key={tpl.id}
@@ -639,7 +682,7 @@ export function PensumUploadModal({
                                 {tpl.careerName}
                               </h3>
                               <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                                {tpl.courses.length} unidades curriculares · {tpl.totalUv} UV
+                                {dedupedCount} unidades curriculares · {tpl.totalUv} UV
                               </p>
                             </div>
                           </div>
@@ -651,7 +694,7 @@ export function PensumUploadModal({
                           >
                             {previewBeforeLoad
                               ? 'Revisar y Vincular Plan'
-                              : `Seleccionar y Cargar ${tpl.courses.length} Clases`}
+                              : `Seleccionar y Cargar ${dedupedCount} Clases`}
                           </button>
                         </div>
                       );

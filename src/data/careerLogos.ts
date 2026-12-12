@@ -217,6 +217,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'IA',
     accentColor: '#15803d',
     keywords: ['agronomica', 'agronomia', 'agricola'],
+    planId: 'ing-agronomica-unah',
     logoUrl:
       'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Agronomica.jpg',
   },
@@ -228,6 +229,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'IAG',
     accentColor: '#ca8a04',
     keywords: ['agroindustrial', 'agroindustria'],
+    planId: 'ing-agroindustrial-unah',
     logoUrl:
       'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Agroindustrial.jpg',
   },
@@ -239,6 +241,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'IF',
     accentColor: '#166534',
     keywords: ['forestal', 'bosques', 'silvicultura'],
+    planId: 'ing-forestal-unah',
     logoUrl:
       'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw3XQ/Logo-Ingenieria-Forestal2.jpg',
   },
@@ -250,6 +253,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'ICA',
     accentColor: '#0369a1',
     keywords: ['acuicolas', 'marinos costeros', 'acuicultura'],
+    planId: 'ing-acuicola-unah',
     logoUrl:
       'https://ingenieria.unah.edu.hn/assets/Ingenieria/portafolio/5657/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ4Iiw5XQ/Logo-Ciencias-Acuicolas.jpg',
   },
@@ -330,6 +334,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'AP',
     accentColor: '#1d4ed8',
     keywords: ['administracion publica', 'sector publico', 'ap'],
+    planId: 'admon-publica-unah',
     logoUrl:
       'https://cienciaseconomicas.unah.edu.hn/assets/Ciencias-Economicas/paginas/departamento-de-administracion-publica/_resampled/ResizedImageWzI1OSwyNTVd/logo-administracion-publica-2024.jpg',
   },
@@ -557,6 +562,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'FIL',
     accentColor: '#334155',
     keywords: ['filosofia', 'licenciatura en filosofia', 'etica'],
+    planId: 'filosofia-unah',
     logoUrl:
       'https://filosofia.unah.edu.hn/assets/Uploads/_resampled/CroppedFocusedImageWyIxMTAiLCIxMTAiLCJ4IiwwXQ/logo-filosofia.png',
   },
@@ -712,6 +718,7 @@ const CAREER_SEEDS: UnahCareerItem[] = [
     badgeCode: 'DL',
     accentColor: '#0f766e',
     keywords: ['desarrollo local', 'desarrollo municipal'],
+    planId: 'desarrollo-local-unah',
     logoUrl:
       'https://cienciassociales.unah.edu.hn/assets/cienciassociales/portafolio/10464/_resampled/CroppedFocusedImageWyI0MDAiLCIzMDAiLCJ5IiwyXQ/Imagen20.jpg',
   },

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -34,6 +34,7 @@ import {
   SAMPLE_PENSUMS,
   type SamplePensum,
 } from '../data/samplePensums';
+import { deduplicateSeedCourses } from '../services/internalStorageService';
 import type { UserProfile } from '../types/academic';
 import { compressImageFileToDataUrl } from '../utils/imageCompression';
 import { FacultyEmblem } from './FacultyEmblem';
@@ -107,6 +108,8 @@ export function FacultyImageModal({
     count: number;
     totalUv: number;
   } | null>(null);
+  const [hasPendingMediaChanges, setHasPendingMediaChanges] = useState<boolean>(false);
+  const autoLoadSeqRef = useRef<number>(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,6 +157,7 @@ export function FacultyImageModal({
     nextPlan: SamplePensum | null | undefined;
   }) => {
     if (!params.nextPlan) return;
+    const seq = ++autoLoadSeqRef.current;
     setAutoLoadingCareer(true);
     setError(null);
     try {
@@ -168,20 +172,26 @@ export function FacultyImageModal({
         selectedPlanId: params.nextPlan.id,
         autoLinkPlan: true,
       });
+      if (seq !== autoLoadSeqRef.current) return;
+      const dedupCount = deduplicateSeedCourses(params.nextPlan.courses).length;
       setAutoLoadedSummary({
         careerName: cleanCareer,
         planId: params.nextPlan.id,
-        count: params.nextPlan.courses.length,
+        count: dedupCount,
         totalUv: params.nextPlan.totalUv,
       });
+      setHasPendingMediaChanges(false);
     } catch (err) {
+      if (seq !== autoLoadSeqRef.current) return;
       setError(
         err instanceof Error
           ? err.message
           : 'No se pudieron cargar automáticamente las clases de la carrera.'
       );
     } finally {
-      setAutoLoadingCareer(false);
+      if (seq === autoLoadSeqRef.current) {
+        setAutoLoadingCareer(false);
+      }
     }
   };
 
@@ -325,6 +335,7 @@ export function FacultyImageModal({
     setFacultyImageUrl(nextLogo);
     setUrlInput(nextLogo.startsWith('https://') ? nextLogo : '');
     setHasCustomLogoOverride(false);
+    setHasPendingMediaChanges(true);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, target: 'faculty' | 'carnet') => {
@@ -338,6 +349,7 @@ export function FacultyImageModal({
       if (target === 'carnet') {
         setCarnetImageUrl(compressed);
         setCarnetUrlInput('');
+        setHasPendingMediaChanges(true);
         setCarnetStatusNote({
           found: true,
           text: 'Imagen de credencial cargada. Haz clic en "Guardar Facultad y Credencial" para aplicarla.',
@@ -346,6 +358,7 @@ export function FacultyImageModal({
         setFacultyImageUrl(compressed);
         setCareerLogoUrl(compressed);
         setHasCustomLogoOverride(true);
+        setHasPendingMediaChanges(true);
         setUrlInput('');
       }
     } catch (err) {
@@ -362,6 +375,7 @@ export function FacultyImageModal({
     const trimmed = nextUrl.trim();
     if (!trimmed) {
       setHasCustomLogoOverride(false);
+      setHasPendingMediaChanges(true);
       const fallbackAuto = matchedCatalogCareer?.logoUrl || '';
       setFacultyImageUrl(fallbackAuto);
       setCareerLogoUrl(fallbackAuto);
@@ -371,6 +385,7 @@ export function FacultyImageModal({
     setFacultyImageUrl(trimmed);
     setCareerLogoUrl(trimmed);
     setHasCustomLogoOverride(true);
+    setHasPendingMediaChanges(true);
   };
 
   const handleApplyCarnetUrl = (nextUrl: string) => {
@@ -381,11 +396,13 @@ export function FacultyImageModal({
     if (!trimmed) {
       if (carnetImageUrl.startsWith('https://')) {
         setCarnetImageUrl('');
+        setHasPendingMediaChanges(true);
       }
       return;
     }
     if (!/^https:\/\/.+/i.test(trimmed)) return;
     setCarnetImageUrl(trimmed);
+    setHasPendingMediaChanges(true);
   };
 
   const handleAutoSyncCarnetClick = async () => {
@@ -408,7 +425,18 @@ export function FacultyImageModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || autoLoadingCareer) return;
     setError(null);
+
+    if (
+      autoLoadedSummary &&
+      resolvedFallbackPlan &&
+      autoLoadedSummary.planId === resolvedFallbackPlan.id &&
+      !hasPendingMediaChanges
+    ) {
+      onClose();
+      return;
+    }
 
     if (imageSourceMode === 'url' && urlInput.trim() && !/^https:\/\/.+/i.test(urlInput.trim())) {
       setError('El enlace de imagen de facultad debe comenzar con https://');
@@ -680,7 +708,7 @@ export function FacultyImageModal({
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                             Código {career.badgeCode}
-                            {linkedPlan ? ` · ${linkedPlan.courses.length} clases · ${linkedPlan.totalUv} UV` : ''}
+                            {linkedPlan ? ` · ${deduplicateSeedCourses(linkedPlan.courses).length} clases · ${linkedPlan.totalUv} UV` : ''}
                           </p>
                         </div>
                         {isSelected && (
@@ -694,7 +722,9 @@ export function FacultyImageModal({
             </div>
           )}
 
-          {resolvedFallbackPlan && (
+          {resolvedFallbackPlan && (() => {
+            const resolvedPlanDedupedCourses = deduplicateSeedCourses(resolvedFallbackPlan.courses);
+            return (
             <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -702,7 +732,7 @@ export function FacultyImageModal({
                     Clases de la carrera · {resolvedFallbackPlan.careerName}
                   </p>
                   <p className="text-[11px] text-sky-800/90 dark:text-sky-300/90 tabular-nums">
-                    {resolvedFallbackPlan.courses.length} unidades curriculares · {resolvedFallbackPlan.totalUv} UV · Se cargan automáticamente al seleccionar la carrera
+                    {resolvedPlanDedupedCourses.length} unidades curriculares · {resolvedFallbackPlan.totalUv} UV · Se cargan automáticamente al seleccionar la carrera
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -712,7 +742,7 @@ export function FacultyImageModal({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200 bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-700 hover:bg-sky-50 dark:hover:bg-slate-800 rounded-lg"
                   >
                     <BookOpen className="w-3.5 h-3.5" />
-                    Ver clases ({resolvedFallbackPlan.courses.length})
+                    Ver clases ({resolvedPlanDedupedCourses.length})
                     {showPlanCoursesPreview ? (
                       <ChevronUp className="w-3.5 h-3.5" />
                     ) : (
@@ -776,7 +806,7 @@ export function FacultyImageModal({
 
               {showPlanCoursesPreview && (
                 <div className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/60 rounded-lg max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-[11px]">
-                  {resolvedFallbackPlan.courses.map((course) => (
+                  {resolvedPlanDedupedCourses.map((course) => (
                     <div
                       key={course.code}
                       className="px-3 py-1.5 flex items-center justify-between gap-3"
@@ -804,7 +834,10 @@ export function FacultyImageModal({
                 <input
                   type="checkbox"
                   checked={autoLinkPlan}
-                  onChange={(e) => setAutoLinkPlan(e.target.checked)}
+                  onChange={(e) => {
+                    setAutoLinkPlan(e.target.checked);
+                    setHasPendingMediaChanges(true);
+                  }}
                   className="rounded border-sky-400 text-sky-600 focus:ring-sky-500"
                 />
                 <span>
@@ -812,7 +845,8 @@ export function FacultyImageModal({
                 </span>
               </label>
             </div>
-          )}
+            );
+          })()}
 
           <div className="space-y-3 pt-1">
             <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
@@ -919,6 +953,7 @@ export function FacultyImageModal({
                           setCarnetImageUrl('');
                           setCarnetUrlInput('');
                           setCarnetStatusNote(null);
+                          setHasPendingMediaChanges(true);
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-md"
                       >
@@ -1074,10 +1109,11 @@ export function FacultyImageModal({
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
               {autoLoadedSummary &&
               resolvedFallbackPlan &&
-              autoLoadedSummary.planId === resolvedFallbackPlan.id
+              autoLoadedSummary.planId === resolvedFallbackPlan.id &&
+              !hasPendingMediaChanges
                 ? 'Listo y Cerrar'
                 : autoLinkPlan && resolvedFallbackPlan
-                  ? `Guardar y Colocar ${resolvedFallbackPlan.courses.length} Clases`
+                  ? `Guardar y Colocar ${deduplicateSeedCourses(resolvedFallbackPlan.courses).length} Clases`
                   : 'Guardar Facultad y Credencial'}
             </button>
           </div>

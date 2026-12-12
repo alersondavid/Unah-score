@@ -44,3 +44,106 @@
 .animate-unah-loading-bar {
   animation: unah-loading-bar 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
+
+@keyframes dash-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dash-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dash-bar-reveal {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.dash-enter {
+  animation: dash-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dash-scale-in {
+  animation: dash-scale-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dash-bar-fill {
+  transform-origin: left center;
+  animation: dash-bar-reveal 560ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.dash-delay-1 {
+  animation-delay: 50ms;
+}
+
+.dash-delay-2 {
+  animation-delay: 100ms;
+}
+
+.dash-delay-3 {
+  animation-delay: 150ms;
+}
+
+.dash-delay-4 {
+  animation-delay: 200ms;
+}
+
+.dash-delay-5 {
+  animation-delay: 240ms;
+}
+
+.dash-delay-6 {
+  animation-delay: 280ms;
+}
+
+.dash-card-hover {
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+@media (hover: hover) {
+  .dash-card-hover:hover {
+    transform: translate3d(0, -2px, 0);
+    box-shadow: 0 10px 24px -14px rgba(15, 23, 42, 0.16);
+  }
+
+  .dark .dash-card-hover:hover {
+    box-shadow: 0 12px 26px -14px rgba(2, 6, 23, 0.65);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-enter,
+  .dash-scale-in,
+  .dash-bar-fill,
+  .animate-unah-loading-bar {
+    animation: none !important;
+  }
+
+  .dash-card-hover {
+    transition: border-color 150ms ease !important;
+  }
+
+  .dash-card-hover:hover {
+    transform: none !important;
+  }
+}

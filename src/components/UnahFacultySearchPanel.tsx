@@ -18,6 +18,7 @@ import {
   resolveBuiltInFacultyPlan,
   SAMPLE_PENSUMS,
 } from '../data/samplePensums';
+import { deduplicateSeedCourses } from '../services/internalStorageService';
 import {
   searchUnahFaculties,
   type UnahFacultyOption,
@@ -287,7 +288,7 @@ export function UnahFacultySearchPanel({
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                         Código {career.badgeCode}
-                        {linkedPlan ? ` · ${linkedPlan.courses.length} clases` : ''}
+                        {linkedPlan ? ` · ${deduplicateSeedCourses(linkedPlan.courses).length} clases` : ''}
                       </p>
                     </div>
                     {isSelected && (

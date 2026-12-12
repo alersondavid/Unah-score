@@ -836,31 +836,88 @@ function AuthenticatedWorkspace({
       currentProfile?.facultyName || plan.faculty
     );
 
-    if (cov.missingCount > 0 || needsPrereqRefresh || shouldUpgradeLegacyLogo) {
-      commitWorkspace((prev) => ({
-        ...prev,
-        ...(cov.missingCount > 0 || needsPrereqRefresh
+    const uniquePlanSeeds = deduplicateSeedCourses(plan.courses);
+    const currentPensumCheck = pensumCheckRef.current;
+    const normalizeCheckCareer = (v: string) =>
+      v
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    const checkCareerNorm = normalizeCheckCareer(currentPensumCheck?.careerName || '');
+    const resolvedNorm = normalizeCheckCareer(resolvedCareerName);
+    const planCareerNorm = normalizeCheckCareer(plan.careerName);
+    const isSameCheckCareer =
+      Boolean(checkCareerNorm) &&
+      (checkCareerNorm === resolvedNorm ||
+        checkCareerNorm === planCareerNorm ||
+        resolvedNorm.includes(checkCareerNorm) ||
+        checkCareerNorm.includes(resolvedNorm) ||
+        planCareerNorm.includes(checkCareerNorm) ||
+        checkCareerNorm.includes(planCareerNorm));
+    const shouldRefreshPensumCheck =
+      !currentPensumCheck ||
+      currentPensumCheck.courses.length === 0 ||
+      (isSameCheckCareer && currentPensumCheck.courses.length < uniquePlanSeeds.length);
+
+    if (
+      cov.missingCount > 0 ||
+      needsPrereqRefresh ||
+      shouldUpgradeLegacyLogo ||
+      shouldRefreshPensumCheck
+    ) {
+      commitWorkspace((prev) => {
+        const prevCheck = prev.pensumCheck;
+        const nextCheck: PensumCheckSnapshot | undefined = shouldRefreshPensumCheck
           ? {
-              courses: mergeFacultyPlanIntoCourses(uid, prev.courses, plan, {
-                replaceNonSynced: false,
-              }).courses,
+              savedAt: new Date().toISOString(),
+              careerName:
+                prev.profile.careerName && prev.profile.careerName !== 'Carrera UNAH'
+                  ? prev.profile.careerName
+                  : plan.careerName,
+              facultyName: prev.profile.facultyName || plan.faculty,
+              courses: deduplicatePensumCopyCourses(
+                uniquePlanSeeds.map((seed) => ({
+                  code: seed.code.trim().toUpperCase().slice(0, 24),
+                  name: seed.name.trim().slice(0, 160),
+                  uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
+                  courseType: inferCourseType(seed.name, seed.courseType),
+                  difficulty: seed.difficulty,
+                  difficultyScore: seed.difficultyScore,
+                  difficultyReason: seed.difficultyReason,
+                  prerequisites: seed.prerequisites || [],
+                  blockOrder: seed.blockOrder ?? 1,
+                }))
+              ),
             }
-          : {}),
-        profile: {
-          ...prev.profile,
-          careerName:
-            prev.profile.careerName && prev.profile.careerName !== 'Carrera UNAH'
-              ? prev.profile.careerName
-              : plan.careerName,
-          facultyName: prev.profile.facultyName || plan.faculty,
-          ...(shouldUpgradeLegacyLogo && upgradedVisual.autoCareerLogoUrl
+          : prevCheck ?? undefined;
+
+        return {
+          ...prev,
+          ...(cov.missingCount > 0 || needsPrereqRefresh
             ? {
-                facultyImageUrl: upgradedVisual.autoCareerLogoUrl,
-                careerLogoUrl: upgradedVisual.autoCareerLogoUrl,
+                courses: mergeFacultyPlanIntoCourses(uid, prev.courses, plan, {
+                  replaceNonSynced: false,
+                }).courses,
               }
             : {}),
-        },
-      }));
+          ...(nextCheck ? { pensumCheck: nextCheck } : {}),
+          profile: {
+            ...prev.profile,
+            careerName:
+              prev.profile.careerName && prev.profile.careerName !== 'Carrera UNAH'
+                ? prev.profile.careerName
+                : plan.careerName,
+            facultyName: prev.profile.facultyName || plan.faculty,
+            ...(shouldUpgradeLegacyLogo && upgradedVisual.autoCareerLogoUrl
+              ? {
+                  facultyImageUrl: upgradedVisual.autoCareerLogoUrl,
+                  careerLogoUrl: upgradedVisual.autoCareerLogoUrl,
+                }
+              : {}),
+          },
+        };
+      });
     }
   }, [profileReady, uid, commitWorkspace]);
 
@@ -900,19 +957,44 @@ function AuthenticatedWorkspace({
   const handleDeduplicateWorkspace = useCallback((): { removedCount: number } => {
     const rawCourseCount = coursesRef.current.length;
     const rawCheckCount = pensumCheckRef.current?.courses.length ?? 0;
-    const { courses: cleaned } = deduplicateCoursesWithRemap(coursesRef.current);
-    const cleanedCheck = pensumCheckRef.current
+    const { courses: previewCleaned } = deduplicateCoursesWithRemap(coursesRef.current);
+    const cleanedCheckPreview = pensumCheckRef.current
       ? deduplicatePensumCopyCourses(pensumCheckRef.current.courses)
       : [];
     const removedCount =
-      Math.max(0, rawCourseCount - cleaned.length) +
-      Math.max(0, rawCheckCount - cleanedCheck.length);
+      Math.max(0, rawCourseCount - previewCleaned.length) +
+      Math.max(0, rawCheckCount - cleanedCheckPreview.length);
 
-    commitWorkspace((prev) => ({
-      ...prev,
-      courses: prev.courses,
-      pensumCheck: prev.pensumCheck,
-    }));
+    commitWorkspace((prev) => {
+      const { courses: dedupedCourses, idRemap } = deduplicateCoursesWithRemap(prev.courses);
+      const sortedCourses = [...dedupedCourses].sort(
+        (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
+      );
+      const validIds = new Set(sortedCourses.map((c) => c.id));
+      const remappedPlans = prev.plans.map((plan) => ({
+        ...plan,
+        courseIds: Array.from(
+          new Set(
+            plan.courseIds
+              .map((cid) => idRemap.get(cid) || cid)
+              .filter((cid) => validIds.has(cid))
+          )
+        ),
+      }));
+      const dedupedCheck = prev.pensumCheck
+        ? {
+            ...prev.pensumCheck,
+            courses: deduplicatePensumCopyCourses(prev.pensumCheck.courses),
+          }
+        : null;
+
+      return {
+        ...prev,
+        courses: sortedCourses,
+        plans: remappedPlans,
+        pensumCheck: dedupedCheck,
+      };
+    });
 
     return { removedCount };
   }, [commitWorkspace]);
@@ -1028,6 +1110,13 @@ function AuthenticatedWorkspace({
         const recordId = existing?.id || defaultId;
         const preserveProgress =
           !replaceExisting || Boolean(existing && isCourseSyncedOrTaken(existing));
+        const cleanPrereqs = Array.from(
+          new Set(
+            (seed.prerequisites || [])
+              .map((p) => String(p ?? '').trim().toUpperCase())
+              .filter(Boolean)
+          )
+        );
         const record: CourseRecord = {
           id: recordId,
           ownerId: uid,
@@ -1038,7 +1127,7 @@ function AuthenticatedWorkspace({
           difficulty: seed.difficulty,
           difficultyScore: seed.difficultyScore,
           difficultyReason: seed.difficultyReason,
-          prerequisites: seed.prerequisites || [],
+          prerequisites: cleanPrereqs,
           blockOrder: seed.blockOrder ?? 1,
           approved: preserveProgress && existing ? existing.approved : false,
           grade: preserveProgress && existing ? existing.grade : 0,
@@ -1052,12 +1141,32 @@ function AuthenticatedWorkspace({
         } else {
           nextCourses.push(record);
         }
+        existingByKey.set(`ID:${record.id}`, record);
+        for (const k of getCourseDedupKeys(record.code, record.name)) {
+          existingByKey.set(k, record);
+        }
       }
-      const finalCourses = deduplicateCoursesList(nextCourses);
+      const { courses: dedupedCourses, idRemap } = deduplicateCoursesWithRemap(nextCourses);
+      const finalCourses = [...dedupedCourses].sort(
+        (a, b) => a.blockOrder - b.blockOrder || a.code.localeCompare(b.code)
+      );
+      const validIds = new Set(finalCourses.map((c) => c.id));
+      const remappedPlans = replaceExisting
+        ? []
+        : prev.plans.map((plan) => ({
+            ...plan,
+            courseIds: Array.from(
+              new Set(
+                plan.courseIds
+                  .map((cid) => idRemap.get(cid) || cid)
+                  .filter((cid) => validIds.has(cid))
+              )
+            ),
+          }));
       return {
         ...prev,
         courses: finalCourses,
-        plans: replaceExisting ? [] : prev.plans,
+        plans: remappedPlans,
         pensumCheck: pensumCheckCopy,
         profile: {
           ...prev.profile,
@@ -1682,17 +1791,34 @@ function AuthenticatedWorkspace({
           hasExplicitCareer ? undefined : prev.courses
         );
 
+      const prevPlan = resolveBuiltInFacultyPlan(
+        prev.profile.careerName,
+        prev.profile.facultyName,
+        prev.courses
+      );
+      const prevCareerClean = (prev.profile.careerName || '').trim().toLowerCase();
+      const resolvedCareer = hasExplicitCareer
+        ? explicitCareer
+        : targetPlan?.careerName || 'Carrera UNAH';
+      const resolvedCareerClean = resolvedCareer.trim().toLowerCase();
+      const isSwitchingCareer = Boolean(
+        targetPlan &&
+          prev.courses.length > 0 &&
+          ((prevPlan && prevPlan.id !== targetPlan.id) ||
+            (!prevPlan &&
+              prevCareerClean.length > 0 &&
+              prevCareerClean !== 'carrera unah' &&
+              resolvedCareerClean !== prevCareerClean))
+      );
+
       const shouldAutoLink = input.autoLinkPlan !== false && Boolean(targetPlan);
       const nextCourses =
         shouldAutoLink && targetPlan
           ? mergeFacultyPlanIntoCourses(uid, prev.courses, targetPlan, {
-              replaceNonSynced: true,
+              replaceNonSynced: prev.courses.length === 0 || isSwitchingCareer,
             }).courses
           : prev.courses;
 
-      const resolvedCareer = hasExplicitCareer
-        ? explicitCareer
-        : targetPlan?.careerName || 'Carrera UNAH';
       const resolvedFaculty =
         input.facultyName.trim() || targetPlan?.faculty || prev.profile.facultyName;
 
@@ -1721,7 +1847,7 @@ function AuthenticatedWorkspace({
       return {
         ...prev,
         courses: nextCourses,
-        ...(shouldAutoLink ? { plans: [] } : {}),
+        ...(isSwitchingCareer ? { plans: [] } : {}),
         ...(nextPensumCheck ? { pensumCheck: nextPensumCheck } : {}),
         profile: {
           ...prev.profile,
@@ -2322,7 +2448,7 @@ function AuthenticatedWorkspace({
               type="button"
               onClick={() => setUnahLinkTab('qr')}
               title="Abrir escáner y lector de Código QR UNAH"
-              className="group inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="group inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-6" />
               <span className="hidden sm:inline">Código QR</span>
@@ -2608,15 +2734,17 @@ function AuthenticatedWorkspace({
       </div>
 
       {/* Modals */}
-      <PensumUploadModal
-        isOpen={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        hasExistingCourses={courses.length > 0}
-        initialCareerName={profile?.careerName}
-        initialFacultyName={profile?.facultyName}
-        initialFacultyImageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl}
-        onSaveCourses={handleSaveImportedPensum}
-      />
+      {uploadModalOpen && (
+        <PensumUploadModal
+          isOpen={uploadModalOpen}
+          onClose={() => setUploadModalOpen(false)}
+          hasExistingCourses={courses.length > 0}
+          initialCareerName={profile?.careerName}
+          initialFacultyName={profile?.facultyName}
+          initialFacultyImageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl}
+          onSaveCourses={handleSaveImportedPensum}
+        />
+      )}
 
       <CampusImportModal
         isOpen={campusImportOpen}

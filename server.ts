@@ -5078,10 +5078,13 @@ function sanitizeAnalyzedCourse(raw: Record<string, unknown>, idx: number): Anal
     .slice(0, 280);
 
   const rawPrereqs = Array.isArray(raw.prerequisites) ? raw.prerequisites : [];
-  const prerequisites = rawPrereqs
-    .map((p) => String(p ?? '').trim().toUpperCase().slice(0, 24))
-    .filter((p) => p.length >= 2 && p !== 'NINGUNO' && p !== 'N/A' && p !== 'NONE' && p !== '-')
-    .slice(0, 10);
+  const prerequisites = Array.from(
+    new Set(
+      rawPrereqs
+        .map((p) => String(p ?? '').trim().toUpperCase().slice(0, 24))
+        .filter((p) => p.length >= 2 && p !== 'NINGUNO' && p !== 'N/A' && p !== 'NONE' && p !== '-')
+    )
+  ).slice(0, 10);
 
   const rawBlock = Math.round(Number(raw.blockOrder) || Math.floor(idx / 5) + 1);
   const blockOrder = Math.min(20, Math.max(0, rawBlock));
@@ -7361,16 +7364,24 @@ async function startServer() {
   const SERVER_CANONICAL_EQ: Record<string, string> = {
     EG011: 'EQ:ESPANOL_GEN',
     EG101: 'EQ:ESPANOL_GEN',
+    ES101: 'EQ:ESPANOL_GEN',
     FF101: 'EQ:FILOSOFIA_GEN',
     FI101: 'EQ:FILOSOFIA_GEN',
+    FL101: 'EQ:FILOSOFIA_GEN',
     SC101: 'EQ:SOCIOLOGIA_GEN',
     CS101: 'EQ:SOCIOLOGIA_GEN',
+    SO101: 'EQ:SOCIOLOGIA_GEN',
     HH101: 'EQ:HISTORIA_HON',
     HI101: 'EQ:HISTORIA_HON',
   };
 
   const normalizeDedupCodeServer = (raw: unknown): string => {
-    const cleaned = String(raw ?? '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const withoutSection = String(raw ?? '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\bsec(?:ci[oó]n)?\s*[:#-]?\s*[a-z0-9-]+\b/gi, ' ')
+      .trim()
+      .replace(/^([A-Z]{1,5}\s*-?\s*\d{2,4}[A-Z]?)[-_/\s]+(?:0\d{2,3}|\d{4}|[A-Z]\d?)$/i, '$1');
+    const cleaned = withoutSection.replace(/[^A-Z0-9]/gi, '').toUpperCase();
     return cleaned.replace(/^([A-Z]+)0+(\d{3,})$/, '$1$2');
   };
 
@@ -7389,9 +7400,20 @@ async function startServer() {
       '3': 'iii',
       '4': 'iv',
       '5': 'v',
+      '6': 'vi',
+      '7': 'vii',
+      '8': 'viii',
+      '9': 'ix',
+      '10': 'x',
     };
-    s = s.replace(/\b([1-5])\b/g, (_, d) => numMap[d] || d);
-    s = s.replace(/\bmatematicas\b/g, 'matematica');
+    s = s.replace(/\b(10|[1-9])\b/g, (_, d) => numMap[d] || d);
+    s = s
+      .replace(/\bmatematicas\b/g, 'matematica')
+      .replace(/\bestadisticas\b/g, 'estadistica')
+      .replace(/\blab\b/g, 'laboratorio')
+      .replace(/\bing\b/g, 'ingenieria')
+      .replace(/\badmon\b/g, 'administracion')
+      .replace(/\bintro\b/g, 'introduccion');
     s = s.replace(/^idioma\s+/, '');
     s = s.replace(/\s+general(?:\s+(i|ii|iii))?$/, (_, r) => (r ? ` ${r}` : ''));
     return s.replace(/\s+/g, ' ').trim();
@@ -7408,7 +7430,7 @@ async function startServer() {
     const nt = normalizeDedupTitleServer(nameVal);
     if (
       nt.length >= 5 &&
-      !/^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|\d+|[a-z]))?$/i.test(nt)
+      !/^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|\d+|[a-z]))?$/i.test(nt)
     ) {
       ks.push(`TITLE:${nt}`);
     }
@@ -9748,12 +9770,34 @@ Extrae TODAS las asignaturas, talleres, prácticas y unipersonales sin omitir ni
     careerHint: string | undefined,
     res: Response
   ) {
-    const rawJson = (rawTextOutput ?? '{}').trim();
-    const parsed = JSON.parse(rawJson) as {
+    let rawJson = (rawTextOutput ?? '{}')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+
+    let parsed: {
       careerName?: string;
       facultyName?: string;
       courses?: Array<Record<string, unknown>>;
     };
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      const startIdx = rawJson.indexOf('{');
+      const endIdx = rawJson.lastIndexOf('}');
+      if (startIdx >= 0 && endIdx > startIdx) {
+        rawJson = rawJson.slice(startIdx, endIdx + 1);
+      }
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        return res.status(422).json({
+          error:
+            'No se pudo interpretar automáticamente el pensum enviado. Verifica que el PDF, archivo o texto contenga la tabla de clases legible.',
+        });
+      }
+    }
 
     const sanitizedCourses = (parsed.courses ?? [])
       .map((c, idx) => sanitizeAnalyzedCourse(c, idx))

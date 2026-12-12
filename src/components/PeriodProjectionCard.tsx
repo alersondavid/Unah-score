@@ -73,7 +73,7 @@ export function PeriodProjectionCard({
   return (
     <section
       aria-label="Cálculo automático del período en curso desde Campus Virtual"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+      className="dash-enter dash-delay-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
@@ -139,7 +139,7 @@ export function PeriodProjectionCard({
 
       {/* Live Projected Indices Strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
+        <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Promedio Campus · {projected.activePeriodLabel}
           </p>
@@ -153,7 +153,7 @@ export function PeriodProjectionCard({
           </p>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
+        <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Índice General Proyectado
           </p>
@@ -180,7 +180,7 @@ export function PeriodProjectionCard({
           </p>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
+        <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Esperando Aprobación (Meta ≥65%)
           </p>
@@ -220,7 +220,7 @@ export function PeriodProjectionCard({
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {projected.inProgressCourses.map((course) => (
-                <tr key={course.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <tr key={course.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                   <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     {course.code}
                   </td>

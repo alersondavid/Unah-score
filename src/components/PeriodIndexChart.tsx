@@ -57,6 +57,18 @@ export function PeriodIndexChart({
   onNavigateToGrades,
 }: PeriodIndexChartProps) {
   const [chartMode, setChartMode] = useState<ChartMode>('full_year');
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (ev: MediaQueryListEvent) => setPrefersReducedMotion(ev.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const { data, hasProjected, years, yearlyArchiveData } = useMemo(() => {
     const approved = courses.filter((c) => c.approved && c.grade >= 65);
@@ -277,7 +289,7 @@ export function PeriodIndexChart({
   return (
     <section
       aria-label="Historial de índices académicos por año completo y períodos PAC"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+      className="dash-enter dash-delay-4 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -455,10 +467,10 @@ export function PeriodIndexChart({
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar dataKey="pac1" name="I PAC" fill="#0ea5e9" radius={[5, 5, 0, 0]} maxBarSize={32} />
-                    <Bar dataKey="pac2" name="II PAC" fill="#6366f1" radius={[5, 5, 0, 0]} maxBarSize={32} />
-                    <Bar dataKey="pac3" name="III PAC" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={32} />
-                    <Bar dataKey="annualIndex" name="Índice Anual" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={32} />
+                    <Bar dataKey="pac1" name="I PAC" fill="#0ea5e9" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={550} animationEasing="ease-out" />
+                    <Bar dataKey="pac2" name="II PAC" fill="#6366f1" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={600} animationEasing="ease-out" />
+                    <Bar dataKey="pac3" name="III PAC" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={650} animationEasing="ease-out" />
+                    <Bar dataKey="annualIndex" name="Índice Anual" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={700} animationEasing="ease-out" />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -473,7 +485,7 @@ export function PeriodIndexChart({
                       setSelectedYear(Number(row.year));
                       setChartMode('full_year');
                     }}
-                    className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-sky-300 dark:hover:border-sky-700 p-3.5 transition-colors space-y-2"
+                    className="dash-card-hover text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-sky-300 dark:hover:border-sky-700 p-3.5 active:scale-[0.985] space-y-2 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
@@ -585,7 +597,14 @@ export function PeriodIndexChart({
                             );
                           }}
                         />
-                        <Bar dataKey="periodIndex" radius={[6, 6, 0, 0]} maxBarSize={64}>
+                        <Bar
+                          dataKey="periodIndex"
+                          radius={[6, 6, 0, 0]}
+                          maxBarSize={64}
+                          isAnimationActive={!prefersReducedMotion}
+                          animationDuration={550}
+                          animationEasing="ease-out"
+                        >
                           {activePoints.map((entry, idx) => {
                             const lastOfficialIdx = hasProjected
                               ? activePoints.length - 2

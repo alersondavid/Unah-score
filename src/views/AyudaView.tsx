@@ -770,8 +770,8 @@ export function AyudaView({
               <div className="my-auto space-y-3">
                 <div className="p-3.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-amber-100 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 flex items-center justify-center relative shrink-0">
-                      <QrCode className="w-5 h-5 text-amber-700 dark:text-amber-400" />
+                    <div className="w-10 h-10 rounded-lg bg-sky-100 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center relative shrink-0">
+                      <QrCode className="w-5 h-5 text-sky-700 dark:text-sky-300" />
                       <span className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-sky-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
                         1
                       </span>
@@ -785,7 +785,7 @@ export function AyudaView({
                       </p>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded bg-amber-400 text-slate-950 text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-[11px] font-semibold">
                     Código QR
                   </span>
                 </div>
@@ -793,7 +793,7 @@ export function AyudaView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
-                      <span className="w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[10px] font-mono font-bold inline-flex items-center justify-center">
+                      <span className="w-4 h-4 rounded-full bg-sky-600 text-white text-[10px] font-mono font-bold inline-flex items-center justify-center">
                         2
                       </span>
                       <span>Foto y Datos</span>
