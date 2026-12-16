@@ -261,10 +261,17 @@ async function requireAuthenticatedUser(req: Request, res: Response): Promise<Ve
 
 // ---------- Server-Side AES-256-GCM Credential Vault ----------
 
-const VAULT_DIR = path.resolve(__dirname, '.unah-vault');
+const IS_VERCEL_RUNTIME = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const VAULT_DIR = IS_VERCEL_RUNTIME
+  ? path.resolve('/tmp', '.unah-vault')
+  : path.resolve(__dirname, '.unah-vault');
 const VAULT_KEY_PATH = path.join(VAULT_DIR, '.vault.key');
 
 async function getVaultSecretKey(): Promise<Buffer> {
+  const envSecret = String(process.env.VAULT_SECRET || '').trim();
+  if (envSecret.length >= 16) {
+    return crypto.createHash('sha256').update(envSecret).digest();
+  }
   await fsPromises.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
   try {
     const existing = (await fsPromises.readFile(VAULT_KEY_PATH, 'utf-8')).trim();
@@ -5108,7 +5115,7 @@ function sanitizeAnalyzedCourse(raw: Record<string, unknown>, idx: number): Anal
   };
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '25mb' }));
@@ -7586,6 +7593,7 @@ async function startServer() {
       courses?: unknown[];
       plans?: unknown[];
       voaeActivities?: unknown[];
+      accountStatement?: unknown[];
       pensumCheck?: Record<string, unknown> | null;
     };
 
@@ -7596,6 +7604,8 @@ async function startServer() {
     const rawCourses = Array.isArray(body.courses) ? body.courses.slice(0, 350) : [];
     const rawPlans = Array.isArray(body.plans) ? body.plans.slice(0, 60) : [];
     const rawVoae = Array.isArray(body.voaeActivities) ? body.voaeActivities.slice(0, 120) : [];
+    const hasAccountStatementField = Array.isArray(body.accountStatement);
+    const rawAccountStatement = hasAccountStatementField ? (body.accountStatement as unknown[]).slice(0, 250) : [];
     const rawCheck = body.pensumCheck && typeof body.pensumCheck === 'object' ? body.pensumCheck : null;
 
     const p = body.profile;
@@ -7783,6 +7793,62 @@ async function startServer() {
           status: String(a.status ?? '').trim().slice(0, 48),
           date: String(a.date ?? '').trim().slice(0, 32),
         })),
+      accountStatement: hasAccountStatementField
+        ? rawAccountStatement
+            .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+            .map((entry, idx) => {
+              const amountNum = Number(entry.amount);
+              const safeAmount = Number.isFinite(amountNum)
+                ? Math.min(500000, Math.max(0, Math.round(amountNum * 100) / 100))
+                : 0;
+              const cleanCodes = Array.isArray(entry.courseCodes)
+                ? Array.from(
+                    new Set(
+                      entry.courseCodes
+                        .map((code) => String(code ?? '').trim().toUpperCase().slice(0, 24))
+                        .filter(Boolean)
+                    )
+                  ).slice(0, 20)
+                : [];
+              return {
+                id: String(entry.id ?? `EC-${idx}`).slice(0, 64),
+                ownerId: authUser.uid,
+                period: String(entry.period ?? '').trim().slice(0, 48) || 'Período Actual',
+                concept: String(entry.concept ?? '').trim().slice(0, 160) || 'Matrícula de clases',
+                movementType:
+                  entry.movementType === 'laboratorio' ||
+                  entry.movementType === 'reposicion' ||
+                  entry.movementType === 'reposicion_actividad' ||
+                  entry.movementType === 'actividad' ||
+                  entry.movementType === 'adicion_cancelacion' ||
+                  entry.movementType === 'abono' ||
+                  entry.movementType === 'otro'
+                    ? entry.movementType
+                    : 'matricula',
+                amount: safeAmount,
+                status:
+                  entry.status === 'pendiente' || entry.status === 'exonerado'
+                    ? entry.status
+                    : 'pagado',
+                courseCodes: cleanCodes,
+                courseCount: Math.min(
+                  30,
+                  Math.max(cleanCodes.length, Math.round(Number(entry.courseCount) || 0))
+                ),
+                totalUv: Math.min(120, Math.max(0, Math.round(Number(entry.totalUv) || 0))),
+                receiptNumber: String(entry.receiptNumber ?? '').trim().slice(0, 64),
+                paymentBank: String(entry.paymentBank ?? '').trim().slice(0, 64),
+                date: String(entry.date ?? '').trim().slice(0, 32),
+                notes: String(entry.notes ?? '').trim().slice(0, 300),
+                createdAt:
+                  String(entry.createdAt ?? '').trim().slice(0, 64) || new Date().toISOString(),
+              };
+            })
+        : existingWorkspace &&
+            typeof existingWorkspace === 'object' &&
+            Array.isArray((existingWorkspace as { accountStatement?: unknown[] }).accountStatement)
+          ? (existingWorkspace as { accountStatement: unknown[] }).accountStatement
+          : [],
       pensumCheck: sanitizedPensumCheck,
       updatedAt: new Date().toISOString(),
     };
@@ -10510,6 +10576,11 @@ Reglas:
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -10553,4 +10624,6 @@ Reglas:
   });
 }
 
-startServer();
+if (!IS_VERCEL_RUNTIME) {
+  void startServer();
+}

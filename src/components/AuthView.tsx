@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Art140Areas, CourseType, DifficultyLevel } from '../types/academic';
+import { unlockHarpAudio } from '../utils/harpSound';
 import { decodeQrImageFile } from '../utils/qrImageDecoder';
 
 export interface UnifiedSyncCoursePayload {
@@ -158,6 +159,7 @@ export function AuthView({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    unlockHarpAudio();
     setError(null);
     setNotice(null);
 

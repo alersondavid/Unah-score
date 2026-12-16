@@ -4,10 +4,13 @@ import {
   formatInstructorAsLic,
   inferCourseType,
   sanitizeDocId,
+  type AccountStatementEntry,
   type Art140Areas,
   type CourseRecord,
   type CourseType,
   type DifficultyLevel,
+  type EnrollmentMovementType,
+  type EnrollmentPaymentStatus,
   type PensumCheckCourseCopy,
   type PensumCheckSnapshot,
   type StudyPlanPeriod,
@@ -29,6 +32,7 @@ export interface InternalWorkspaceSnapshot {
   courses: CourseRecord[];
   plans: StudyPlanPeriod[];
   voaeActivities: VoaeActivityRecord[];
+  accountStatement: AccountStatementEntry[];
   pensumCheck?: PensumCheckSnapshot | null;
   updatedAt?: string;
 }
@@ -361,11 +365,74 @@ export function normalizeWorkspaceSnapshot(
         }
       : null;
 
+  const rawAccountStatement = Array.isArray(raw?.accountStatement) ? raw.accountStatement : [];
+  const accountStatement: AccountStatementEntry[] = rawAccountStatement
+    .filter((entry): entry is AccountStatementEntry => Boolean(entry && typeof entry === 'object'))
+    .map((entry, idx) => {
+      const mType: EnrollmentMovementType =
+        entry.movementType === 'laboratorio' ||
+        entry.movementType === 'reposicion' ||
+        entry.movementType === 'reposicion_actividad' ||
+        entry.movementType === 'actividad' ||
+        entry.movementType === 'adicion_cancelacion' ||
+        entry.movementType === 'abono' ||
+        entry.movementType === 'otro'
+          ? entry.movementType
+          : 'matricula';
+      const pStatus: EnrollmentPaymentStatus =
+        entry.status === 'pendiente' || entry.status === 'exonerado' ? entry.status : 'pagado';
+      const cleanCodes = Array.isArray(entry.courseCodes)
+        ? Array.from(
+            new Set(
+              entry.courseCodes
+                .map((code) => String(code ?? '').trim().toUpperCase().slice(0, 24))
+                .filter(Boolean)
+            )
+          ).slice(0, 20)
+        : [];
+      const amountNum = Number(entry.amount);
+      const safeAmount = Number.isFinite(amountNum)
+        ? Math.min(500000, Math.max(0, Math.round(amountNum * 100) / 100))
+        : 0;
+      const safeCount = Math.min(
+        30,
+        Math.max(cleanCodes.length, Math.round(Number(entry.courseCount) || 0))
+      );
+      const safeUv = Math.min(120, Math.max(0, Math.round(Number(entry.totalUv) || 0)));
+      const cleanDate = String(entry.date ?? '').trim().slice(0, 32);
+      const cleanCreatedAt =
+        String(entry.createdAt ?? '').trim().slice(0, 64) || new Date().toISOString();
+
+      return {
+        id: String(entry.id || sanitizeDocId(`EC-${entry.period || 'PAC'}-${idx}`)),
+        ownerId: uid,
+        period: String(entry.period ?? '').trim().slice(0, 48) || 'Período Actual',
+        concept: String(entry.concept ?? '').trim().slice(0, 160) || 'Matrícula de clases',
+        movementType: mType,
+        amount: safeAmount,
+        status: pStatus,
+        courseCodes: cleanCodes,
+        courseCount: safeCount,
+        totalUv: safeUv,
+        receiptNumber: String(entry.receiptNumber ?? '').trim().slice(0, 64),
+        paymentBank: String(entry.paymentBank ?? '').trim().slice(0, 64),
+        date: cleanDate,
+        notes: String(entry.notes ?? '').trim().slice(0, 300),
+        createdAt: cleanCreatedAt,
+      };
+    })
+    .sort((a, b) => {
+      const dateCmp = (b.date || '').localeCompare(a.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
   return {
     profile,
     courses: dedupedCourses,
     plans,
     voaeActivities,
+    accountStatement,
     pensumCheck,
     updatedAt: raw?.updatedAt,
   };
@@ -457,6 +524,7 @@ export async function saveServerInternalWorkspace(
         courses: snapshot.courses,
         plans: snapshot.plans,
         voaeActivities: snapshot.voaeActivities,
+        accountStatement: snapshot.accountStatement,
         pensumCheck: snapshot.pensumCheck ?? null,
       }),
     });

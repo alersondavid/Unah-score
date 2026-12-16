@@ -267,14 +267,15 @@ export function ApprovedTranscriptList({
 
   const loadImageAsDataUrl = async (
     src?: string,
-    options?: { preferPng?: boolean }
+    options?: { preferPng?: boolean; preserveTransparency?: boolean }
   ): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG'; width: number; height: number } | null> => {
     const clean = (src || '').trim();
     if (!clean) return null;
     const loadSrc = resolveProxiedImageUrl(clean);
     const keepRawPng = clean.startsWith('data:image/png');
     const keepRawJpeg = clean.startsWith('data:image/jpeg') || clean.startsWith('data:image/jpg');
-    const preferPng = Boolean(options?.preferPng);
+    const preferPng = Boolean(options?.preferPng || options?.preserveTransparency);
+    const preserveTransparency = Boolean(options?.preserveTransparency);
 
     return new Promise((resolve) => {
       const img = new Image();
@@ -296,8 +297,12 @@ export function ApprovedTranscriptList({
           canvas.height = natH;
           const ctx = canvas.getContext('2d');
           if (!ctx) return resolve(null);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          if (preserveTransparency) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          } else {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
           ctx.drawImage(img, 0, 0);
           if (preferPng) {
             const dataUrl = canvas.toDataURL('image/png');
@@ -340,16 +345,50 @@ export function ApprovedTranscriptList({
       doc.setFillColor(245, 158, 11);
       doc.rect(0, 34, pageWidth, 1.8, 'F');
 
-      // Career logo badge in top-right corner of the UNAH banner
+      // Career logo badge + white line-art UNAH university logo in top-right corner of banner
       const bannerLogoSize = 22;
       const bannerLogoX = pageWidth - margin - bannerLogoSize;
       const bannerLogoY = 6;
-      const careerLogoLoaded = await loadFirstAvailableLogo([
-        resolvedCareerLogoUrl,
-        careerVisual.autoCareerLogoUrl,
-        profile?.facultyImageUrl,
-        '/assets/aistudio/UNAH-escudo_0e4d8520.png',
+      const [careerLogoLoaded, unahWhiteLogoLoaded] = await Promise.all([
+        loadFirstAvailableLogo([
+          resolvedCareerLogoUrl,
+          careerVisual.autoCareerLogoUrl,
+          profile?.facultyImageUrl,
+          '/assets/aistudio/UNAH-escudo_0e4d8520.png',
+        ]),
+        loadImageAsDataUrl('/assets/aistudio/unah-escudo-blanco.png', {
+          preferPng: true,
+          preserveTransparency: true,
+        }),
       ]);
+
+      let logosLeftEdgeX = bannerLogoX;
+
+      if (unahWhiteLogoLoaded) {
+        try {
+          const unahMaxH = 24;
+          const unahMaxW = 18;
+          const ratio = Math.min(
+            unahMaxW / unahWhiteLogoLoaded.width,
+            unahMaxH / unahWhiteLogoLoaded.height
+          );
+          const unahDrawW = unahWhiteLogoLoaded.width * ratio;
+          const unahDrawH = unahWhiteLogoLoaded.height * ratio;
+          const unahX = bannerLogoX - 4 - unahDrawW;
+          const unahY = (34 - unahDrawH) / 2;
+          doc.addImage(
+            unahWhiteLogoLoaded.dataUrl,
+            unahWhiteLogoLoaded.format,
+            unahX,
+            unahY,
+            unahDrawW,
+            unahDrawH
+          );
+          logosLeftEdgeX = unahX;
+        } catch {
+          logosLeftEdgeX = bannerLogoX;
+        }
+      }
 
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(245, 158, 11);
@@ -382,10 +421,10 @@ export function ApprovedTranscriptList({
         });
       }
 
-      const bannerTextMaxW = bannerLogoX - margin - 6;
+      const bannerTextMaxW = logosLeftEdgeX - margin - 6;
       doc.setTextColor(255, 255, 255);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(14.5);
+      doc.setFontSize(13.2);
       doc.text('HISTORIAL DE CLASES APROBADAS · UNAH SCORE', margin, 14, {
         maxWidth: bannerTextMaxW,
       });

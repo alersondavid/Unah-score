@@ -4,15 +4,18 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  Compass,
   ExternalLink,
   Eye,
   GraduationCap,
+  Layers,
   Link2,
   Loader2,
   Lock,
   Plus,
   RefreshCw,
   Search,
+  Target,
   Trash2,
   User,
 } from 'lucide-react';
@@ -25,6 +28,8 @@ import {
 } from '../data/pedagogiaProfesionalizantes';
 import type { SampleCourseSeed } from '../data/samplePensums';
 import {
+  analyzePensumImportance,
+  buildStudyFocusRecommendations,
   computeProjectedPeriodStats,
   formatInstructorAsLic,
   getCourseTypeLabel,
@@ -110,6 +115,14 @@ export function InProgressView({
   getAuthHeaders,
 }: InProgressViewProps) {
   const projected = useMemo(() => computeProjectedPeriodStats(courses), [courses]);
+  const importanceMap = useMemo(
+    () => analyzePensumImportance(courses, profile?.careerName),
+    [courses, profile?.careerName]
+  );
+  const focusSummary = useMemo(
+    () => buildStudyFocusRecommendations(courses, profile?.careerName),
+    [courses, profile?.careerName]
+  );
 
   const [activePeriodInput, setActivePeriodInput] = useState(
     projected.activePeriodLabel !== 'Período en curso'
@@ -428,6 +441,36 @@ export function InProgressView({
         </div>
       )}
 
+      {/* Study Focus Suggestion for Current Period */}
+      {projected.inProgressCourses.length > 0 && (
+        <section className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center shrink-0">
+              <Compass className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {focusSummary.headline}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                {focusSummary.recommendation}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 text-xs font-mono tabular-nums shrink-0 pl-12 sm:pl-0">
+            <span className="inline-flex items-center gap-1 font-bold text-indigo-700 dark:text-indigo-300">
+              <Target className="w-3.5 h-3.5" />
+              {focusSummary.importantInProgress} importantes
+            </span>
+            <span className="text-slate-300 dark:text-slate-600">·</span>
+            <span className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-slate-400">
+              <Layers className="w-3.5 h-3.5" />
+              {focusSummary.fillerInProgress} de relleno
+            </span>
+          </div>
+        </section>
+      )}
+
       {/* Current In-Progress Courses List (Read-only Campus Virtual scores) */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -528,8 +571,30 @@ export function InProgressView({
                             )}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          {getCourseTypeLabel(course.courseType)}
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          {(() => {
+                            const imp = importanceMap.get(course.id);
+                            const isImportant = !imp || imp.level === 'importante';
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 font-semibold ${
+                                  isImportant
+                                    ? 'text-indigo-700 dark:text-indigo-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                                title={imp?.focusTip}
+                              >
+                                {isImportant ? (
+                                  <Target className="w-3 h-3 shrink-0" />
+                                ) : (
+                                  <Layers className="w-3 h-3 shrink-0" />
+                                )}
+                                {isImportant ? 'Importante · Mayor enfoque' : 'De relleno / General'}
+                              </span>
+                            );
+                          })()}
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                          <span>{getCourseTypeLabel(course.courseType)}</span>
                           {course.prerequisites.length > 0 && (
                             <span className="font-mono"> · Req: {course.prerequisites.join(', ')}</span>
                           )}

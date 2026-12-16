@@ -1,5 +1,5 @@
 import type { ChangeEvent } from 'react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -13,12 +13,15 @@ import {
   HelpCircle,
   IdCard,
   ImagePlus,
+  Layers,
   Link2,
   Loader2,
   Maximize2,
   QrCode,
+  ReceiptText,
   RefreshCw,
   ShieldCheck,
+  Target,
   Upload,
   X,
 } from 'lucide-react';
@@ -40,9 +43,12 @@ import {
   sanitizeInstitutionalEmail,
 } from '../services/internalStorageService';
 import {
+  analyzePensumImportance,
+  buildStudyFocusRecommendations,
   getCourseTypeLabel,
   isCourseInProgress,
   type AcademicStats,
+  type AccountStatementEntry,
   type Art140Areas,
   type CourseRecord,
   type StudyPlanPeriod,
@@ -58,6 +64,7 @@ export type OverviewNavTab =
   | 'pensum'
   | 'trayectoria'
   | 'plan'
+  | 'account_statement'
   | 'art140'
   | 'difficulty'
   | 'ayuda';
@@ -93,6 +100,7 @@ interface OverviewViewProps {
   ) => Promise<void>;
   onSyncVoae: (input?: SyncVoaeInput) => Promise<SyncVoaeResponse>;
   voaeActivities?: VoaeActivitySummary[];
+  accountStatementEntries?: AccountStatementEntry[];
 }
 
 export function OverviewView({
@@ -115,6 +123,7 @@ export function OverviewView({
   onAutoSyncCarnet,
   onUploadCarnetImage,
   voaeActivities,
+  accountStatementEntries = [],
 }: OverviewViewProps) {
   const [syncingCarnet, setSyncingCarnet] = useState(false);
   const [uploadingCarnet, setUploadingCarnet] = useState(false);
@@ -191,6 +200,16 @@ export function OverviewView({
       e.target.value = '';
     }
   };
+  const importanceMap = useMemo(
+    () => analyzePensumImportance(courses, profile?.careerName),
+    [courses, profile?.careerName]
+  );
+
+  const focusSummary = useMemo(
+    () => buildStudyFocusRecommendations(courses, profile?.careerName),
+    [courses, profile?.careerName]
+  );
+
   const approvedCodes = new Set(
     courses.filter((c) => c.approved).map((c) => c.code.toUpperCase())
   );
@@ -202,6 +221,12 @@ export function OverviewView({
         !isCourseInProgress(c) &&
         getCourseUnmetPrerequisites(c, approvedCodes).length === 0
     )
+    .sort((a, b) => {
+      const aImp = importanceMap.get(a.id)?.level === 'importante' ? 0 : 1;
+      const bImp = importanceMap.get(b.id)?.level === 'importante' ? 0 : 1;
+      if (aImp !== bImp) return aImp - bImp;
+      return (importanceMap.get(b.id)?.priorityScore || 0) - (importanceMap.get(a.id)?.priorityScore || 0);
+    })
     .slice(0, 6);
 
   const recentApproved = courses
@@ -336,6 +361,14 @@ export function OverviewView({
             >
               <ImagePlus className="w-4 h-4" />
               Facultad y Credencial
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('account_statement')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+            >
+              <ReceiptText className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              Estado de Cuenta
             </button>
             <button
               type="button"
@@ -566,16 +599,14 @@ export function OverviewView({
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {onOpenUnahQrLink && (
-                  <button
-                    type="button"
-                    onClick={onOpenUnahQrLink}
-                    className="group inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-all active:scale-[0.985] whitespace-nowrap cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-6" />
-                    Código QR UNAH
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('account_statement')}
+                  className="group inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-all active:scale-[0.985] whitespace-nowrap cursor-pointer"
+                >
+                  <ReceiptText className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
+                  Estado de Cuenta
+                </button>
                 <button
                   type="button"
                   onClick={onOpenUnahLink}
@@ -924,6 +955,63 @@ export function OverviewView({
         );
       })()}
 
+      {/* Estado de Cuenta & Matrículas Summary Card */}
+      {(() => {
+        const relevantEntries = accountStatementEntries.filter(
+          (e) =>
+            e.movementType === 'matricula' ||
+            e.movementType === 'reposicion' ||
+            e.movementType === 'reposicion_actividad'
+        );
+        const totalPaid = relevantEntries
+          .filter((e) => e.status === 'pagado')
+          .reduce((acc, e) => acc + e.amount, 0);
+        const totalPending = relevantEntries
+          .filter((e) => e.status === 'pendiente')
+          .reduce((acc, e) => acc + e.amount, 0);
+        const totalMovements = relevantEntries.length;
+        const periodsCount = new Set(relevantEntries.map((e) => e.period.trim())).size;
+        return (
+          <section className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60 flex items-center justify-center shrink-0">
+                <ReceiptText className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Estado de Cuenta y Matrículas
+                  </h2>
+                  {totalMovements > 0 && (
+                    <span className="font-mono text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      L {totalPaid.toLocaleString('es-HN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} pagados
+                    </span>
+                  )}
+                  {totalPending > 0 && (
+                    <span className="font-mono text-xs font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                      · L {totalPending.toLocaleString('es-HN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} pendiente
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {totalMovements > 0
+                    ? `${totalMovements} ${totalMovements === 1 ? 'registro' : 'registros'} · ${periodsCount} ${periodsCount === 1 ? 'período PAC' : 'períodos PAC'} · Períodos matriculados y reposiciones`
+                    : 'Registra tus boletas de períodos matriculados y reposiciones de exámenes o actividades.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('account_statement')}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <ReceiptText className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              Abrir Estado de Cuenta
+            </button>
+          </section>
+        );
+      })()}
+
       {/* Period Academic Index Evolution Bar Chart */}
       <PeriodIndexChart
         courses={courses}
@@ -931,6 +1019,112 @@ export function OverviewView({
         isDark={isDark}
         onNavigateToGrades={() => onNavigate('grades')}
       />
+
+      {/* Career Importance & Study Focus Overview */}
+      {courses.length > 0 && (
+        <section className="dash-enter dash-delay-5 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center shrink-0">
+                <Compass className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Enfoque de Estudio: Importantes vs. Relleno
+                </h2>
+                <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-400 mt-0.5">
+                  {focusSummary.headline}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  {focusSummary.recommendation}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('difficulty')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Target className="w-3.5 h-3.5" />
+              Ver Análisis Completo
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 rounded-lg p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                  <Target className="w-3.5 h-3.5" />
+                  Importantes de la Carrera (Prioridad Alta)
+                </span>
+                <span className="font-mono text-xs font-bold tabular-nums text-indigo-700 dark:text-indigo-300">
+                  {focusSummary.importantTotal} clases · {focusSummary.importantUv} UV
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {focusSummary.importantPending} por aprobar
+                {focusSummary.importantInProgress > 0
+                  ? ` (${focusSummary.importantInProgress} en curso)`
+                  : ''}{' '}
+                · Sugerido: <strong>75–80%</strong> de tus horas semanales de estudio.
+              </p>
+            </div>
+
+            <div className="border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 rounded-lg p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
+                  <Layers className="w-3.5 h-3.5" />
+                  De Relleno / Generales (Trámite Ágil)
+                </span>
+                <span className="font-mono text-xs font-bold tabular-nums text-slate-700 dark:text-slate-300">
+                  {focusSummary.fillerTotal} clases · {focusSummary.fillerUv} UV
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {focusSummary.fillerPending} por aprobar
+                {focusSummary.fillerInProgress > 0
+                  ? ` (${focusSummary.fillerInProgress} en curso)`
+                  : ''}{' '}
+                · Sugerido: <strong>20–25%</strong> del tiempo, sin desplazar troncales.
+              </p>
+            </div>
+          </div>
+
+          {focusSummary.topFocusCourses.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {focusSummary.importantInProgress > 0
+                  ? 'Prioridad inmediata en curso'
+                  : 'Próximas troncales recomendadas para enfocar'}
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {focusSummary.topFocusCourses.slice(0, 4).map(({ course, analysis, inProgress }) => (
+                  <div
+                    key={`ov-focus-${course.id}`}
+                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                        {course.code}
+                      </span>{' '}
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        {course.name}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-indigo-700 dark:text-indigo-300 whitespace-nowrap shrink-0">
+                      {inProgress && course.grade > 0
+                        ? `${course.grade}% · ${course.uv} UV`
+                        : analysis.unlockedCount > 0
+                          ? `Abre ${analysis.unlockedCount} · ${course.uv} UV`
+                          : `${course.uv} UV`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Difficulty Classification Overview */}
       <section className="dash-enter dash-delay-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
@@ -1044,40 +1238,54 @@ export function OverviewView({
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {eligiblePending.map((course) => (
-                  <div
-                    key={course.id}
-                    className="py-3 px-2 -mx-2 rounded-lg hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs flex-wrap">
-                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                          {course.code}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                        <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {course.uv} UV
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                        <span className="text-slate-500 dark:text-slate-400">
-                          {getCourseTypeLabel(course.courseType)}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                        <DifficultyText difficulty={course.difficulty} showIcon={false} />
-                      </div>
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                        {course.name}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenGradeModal(course)}
-                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                {eligiblePending.map((course) => {
+                  const imp = importanceMap.get(course.id);
+                  const isImportant = !imp || imp.level === 'importante';
+                  return (
+                    <div
+                      key={course.id}
+                      className="py-3 px-2 -mx-2 rounded-lg hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors flex items-center justify-between gap-3"
                     >
-                      Ver ficha
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs flex-wrap">
+                          <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                            {course.code}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                          <span
+                            className={`font-semibold ${
+                              isImportant
+                                ? 'text-indigo-700 dark:text-indigo-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {isImportant ? 'Importante' : 'Relleno'}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                          <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {course.uv} UV
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {getCourseTypeLabel(course.courseType)}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                          <DifficultyText difficulty={course.difficulty} showIcon={false} />
+                        </div>
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                          {course.name}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenGradeModal(course)}
+                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Ver ficha
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

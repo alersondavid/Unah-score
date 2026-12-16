@@ -15,6 +15,7 @@ import {
   Menu,
   Moon,
   QrCode,
+  ReceiptText,
   RefreshCw,
   Share2,
   ShieldCheck,
@@ -88,10 +89,12 @@ import {
   inferCourseType,
   isCourseInProgress,
   sanitizeDocId,
+  type AccountStatementEntry,
   type Art140Areas,
   type CourseRecord,
   type CourseType,
   type DifficultyLevel,
+  type EnrollmentPaymentStatus,
   type PensumCheckSnapshot,
   type StudyPlanPeriod,
   type TrayectoriaAvatarMode,
@@ -104,9 +107,15 @@ import {
   type GeneratedPeriodDraft,
 } from './utils/studyPlanGenerator';
 import { compressImageSourceToDataUrl } from './utils/imageCompression';
+import {
+  playHarpLoginSound,
+  playHarpLogoutSound,
+  unlockHarpAudio,
+} from './utils/harpSound';
 import { Art140View } from './views/Art140View';
 import { AyudaView } from './views/AyudaView';
 import { CourseDifficultyView } from './views/CourseDifficultyView';
+import { EstadoCuentaView } from './views/EstadoCuentaView';
 import { GradesView } from './views/GradesView';
 import { InProgressView } from './views/InProgressView';
 import { OverviewView, type OverviewNavTab } from './views/OverviewView';
@@ -180,6 +189,7 @@ function AuthenticatedWorkspace({
   const [courses, setCourses] = useState<CourseRecord[]>([]);
   const [plans, setPlans] = useState<StudyPlanPeriod[]>([]);
   const [voaeActivities, setVoaeActivities] = useState<VoaeActivityRecord[]>([]);
+  const [accountStatement, setAccountStatement] = useState<AccountStatementEntry[]>([]);
   const [pensumCheck, setPensumCheck] = useState<PensumCheckSnapshot | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
@@ -210,6 +220,8 @@ function AuthenticatedWorkspace({
   plansRef.current = plans;
   const voaeActivitiesRef = useRef<VoaeActivityRecord[]>([]);
   voaeActivitiesRef.current = voaeActivities;
+  const accountStatementRef = useRef<AccountStatementEntry[]>([]);
+  accountStatementRef.current = accountStatement;
   const pensumCheckRef = useRef<PensumCheckSnapshot | null>(null);
   pensumCheckRef.current = pensumCheck;
 
@@ -236,6 +248,7 @@ function AuthenticatedWorkspace({
         courses: coursesRef.current,
         plans: plansRef.current,
         voaeActivities: voaeActivitiesRef.current,
+        accountStatement: accountStatementRef.current,
         pensumCheck: pensumCheckRef.current,
       };
       const nextRaw = updater(base);
@@ -283,12 +296,14 @@ function AuthenticatedWorkspace({
       coursesRef.current = next.courses;
       plansRef.current = next.plans;
       voaeActivitiesRef.current = next.voaeActivities;
+      accountStatementRef.current = next.accountStatement;
       pensumCheckRef.current = next.pensumCheck ?? null;
 
       setProfile(next.profile);
       setCourses(next.courses);
       setPlans(next.plans);
       setVoaeActivities(next.voaeActivities);
+      setAccountStatement(next.accountStatement);
       setPensumCheck(next.pensumCheck ?? null);
       saveLocalWorkspaceSnapshot(uid, next);
 
@@ -322,12 +337,14 @@ function AuthenticatedWorkspace({
     coursesRef.current = localSnap.courses;
     plansRef.current = localSnap.plans;
     voaeActivitiesRef.current = localSnap.voaeActivities;
+    accountStatementRef.current = localSnap.accountStatement;
     pensumCheckRef.current = localSnap.pensumCheck ?? null;
 
     setProfile(localSnap.profile);
     setCourses(localSnap.courses);
     setPlans(localSnap.plans);
     setVoaeActivities(localSnap.voaeActivities);
+    setAccountStatement(localSnap.accountStatement);
     setPensumCheck(localSnap.pensumCheck ?? null);
 
     (async () => {
@@ -365,6 +382,7 @@ function AuthenticatedWorkspace({
           );
           const serverHasMore =
             serverSnap.courses.length > localSnap.courses.length ||
+            serverSnap.accountStatement.length > localSnap.accountStatement.length ||
             serverTime > localTime ||
             (localSnap.courses.length === 0 && !localSnap.profile.unahLinked && serverSnap.profile.unahLinked);
 
@@ -391,12 +409,14 @@ function AuthenticatedWorkspace({
             coursesRef.current = healedSnap.courses;
             plansRef.current = healedSnap.plans;
             voaeActivitiesRef.current = healedSnap.voaeActivities;
+            accountStatementRef.current = healedSnap.accountStatement;
             pensumCheckRef.current = healedSnap.pensumCheck ?? null;
 
             setProfile(healedSnap.profile);
             setCourses(healedSnap.courses);
             setPlans(healedSnap.plans);
             setVoaeActivities(healedSnap.voaeActivities);
+            setAccountStatement(healedSnap.accountStatement);
             setPensumCheck(healedSnap.pensumCheck ?? null);
             saveLocalWorkspaceSnapshot(uid, healedSnap);
             if (serverHadDuplicates) {
@@ -1683,6 +1703,50 @@ function AuthenticatedWorkspace({
     commitWorkspace((prev) => ({ ...prev, plans: [] }));
   };
 
+  const handleSaveAccountStatementEntry = useCallback(
+    (entry: AccountStatementEntry) => {
+      commitWorkspace((prev) => {
+        const cleanEntry: AccountStatementEntry = { ...entry, ownerId: uid };
+        const exists = prev.accountStatement.some((e) => e.id === cleanEntry.id);
+        const nextList = exists
+          ? prev.accountStatement.map((e) => (e.id === cleanEntry.id ? cleanEntry : e))
+          : [cleanEntry, ...prev.accountStatement];
+        nextList.sort((a, b) => {
+          const dateCmp = (b.date || '').localeCompare(a.date || '');
+          if (dateCmp !== 0) return dateCmp;
+          return (b.createdAt || '').localeCompare(a.createdAt || '');
+        });
+        return {
+          ...prev,
+          accountStatement: nextList,
+        };
+      });
+    },
+    [commitWorkspace, uid]
+  );
+
+  const handleDeleteAccountStatementEntry = useCallback(
+    (entryId: string) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        accountStatement: prev.accountStatement.filter((e) => e.id !== entryId),
+      }));
+    },
+    [commitWorkspace]
+  );
+
+  const handleToggleAccountStatementStatus = useCallback(
+    (entryId: string, nextStatus: EnrollmentPaymentStatus) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        accountStatement: prev.accountStatement.map((e) =>
+          e.id === entryId ? { ...e, status: nextStatus } : e
+        ),
+      }));
+    },
+    [commitWorkspace]
+  );
+
   const extractDataFromCarnetImage = useCallback(
     async (
       carnetDataUrl: string
@@ -2139,16 +2203,18 @@ function AuthenticatedWorkspace({
               ? 'Trayectoria Académica'
               : activeTab === 'plan'
                 ? 'Planificador de Estudio por Período'
-                : activeTab === 'art140'
-                  ? 'Artículo 140 VOAE'
-                  : activeTab === 'difficulty'
-                    ? 'Dificultad de Clase'
-                    : 'Centro de Ayuda';
+                : activeTab === 'account_statement'
+                  ? 'Estado de Cuenta y Matrículas'
+                  : activeTab === 'art140'
+                    ? 'Artículo 140 VOAE'
+                    : activeTab === 'difficulty'
+                      ? 'Dificultad de Clase'
+                      : 'Centro de Ayuda';
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex transition-colors">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex transition-colors print:bg-white print:block">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 print:hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <span className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight whitespace-nowrap block">
@@ -2400,8 +2466,8 @@ function AuthenticatedWorkspace({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 md:pl-64 flex flex-col min-w-0">
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30">
+      <div className="flex-1 md:pl-64 flex flex-col min-w-0 print:pl-0 print:block">
+        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -2446,12 +2512,16 @@ function AuthenticatedWorkspace({
 
             <button
               type="button"
-              onClick={() => setUnahLinkTab('qr')}
-              title="Abrir escáner y lector de Código QR UNAH"
-              className="group inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setActiveTab('account_statement')}
+              title="Abrir Estado de Cuenta y Matrículas"
+              className={`group inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'account_statement'
+                  ? 'bg-slate-900 dark:bg-sky-600 text-white border-slate-900 dark:border-sky-600'
+                  : 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70'
+              }`}
             >
-              <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-6" />
-              <span className="hidden sm:inline">Código QR</span>
+              <ReceiptText className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
+              <span className="hidden sm:inline">Estado de Cuenta</span>
             </button>
 
             <div className="hidden sm:block">
@@ -2494,13 +2564,13 @@ function AuthenticatedWorkspace({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto print:p-0 print:max-w-none">
           {profileReady &&
             (!profile?.unahLinked ||
               !profile?.registroLinked ||
               isPlaceholderStudentName(profile?.displayName, session.email)) && (
               <div
-                className={`mb-5 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                className={`mb-5 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs print:hidden ${
                   profile?.lastSyncSummary?.toLowerCase().includes('clave incorrecta')
                     ? 'border-amber-200 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30'
                     : 'border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30'
@@ -2576,6 +2646,7 @@ function AuthenticatedWorkspace({
               stats={stats}
               isDark={isDark}
               voaeActivities={voaeActivities}
+              accountStatementEntries={accountStatement}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
               onOpenCampusImport={() => {
                 setCampusImportDefaultTarget('in_progress');
@@ -2688,6 +2759,17 @@ function AuthenticatedWorkspace({
               onDeletePeriod={handleDeletePeriod}
               onDeleteAllPlans={handleDeleteAllPlans}
               onOpenUploadPensum={() => setUploadModalOpen(true)}
+            />
+          ) : activeTab === 'account_statement' ? (
+            <EstadoCuentaView
+              profile={profile}
+              fallbackDisplayName={session.displayName}
+              courses={courses}
+              entries={accountStatement}
+              onSaveEntry={handleSaveAccountStatementEntry}
+              onDeleteEntry={handleDeleteAccountStatementEntry}
+              onToggleStatus={handleToggleAccountStatementStatus}
+              onBackToOverview={() => setActiveTab('overview')}
             />
           ) : activeTab === 'art140' ? (
             <Art140View
@@ -2900,6 +2982,7 @@ function UnahScoreApp() {
   }, []);
 
   const handleInstitutionalLoginSuccess = (result: InstitutionalLoginResult) => {
+    playHarpLoginSound();
     setPendingExtraction(result.extraction);
     const resolvedEmail = result.extraction.institutionalEmail || result.email || '';
     setSession({
@@ -2917,6 +3000,7 @@ function UnahScoreApp() {
   };
 
   const handleInternalLoginSuccess = (result: InternalAuthLoginResult) => {
+    playHarpLoginSound();
     setPendingExtraction(null);
     setSession({
       uid: result.uid,
@@ -2928,6 +3012,8 @@ function UnahScoreApp() {
   };
 
   const handleLogout = async () => {
+    unlockHarpAudio();
+    playHarpLogoutSound();
     await fetch('/api/unah/institutional-logout', {
       method: 'POST',
       credentials: 'same-origin',

@@ -4,17 +4,24 @@ import {
   CheckCircle2,
   CircleDot,
   Clock,
+  Compass,
   Filter,
+  Layers,
   Lock,
   Search,
+  Target,
   Upload,
 } from 'lucide-react';
 import { DifficultyText } from '../components/DifficultyText';
 import {
+  analyzePensumImportance,
+  buildStudyFocusRecommendations,
   evaluateCourseDifficultyAndComplexity,
   getComplexityTierLabel,
   getCourseTypeLabel,
   isCourseInProgress,
+  type CourseImportanceAnalysis,
+  type CourseImportanceLevel,
   type CourseRecord,
   type DifficultyLevel,
   type UserProfile,
@@ -27,6 +34,7 @@ interface CourseDifficultyViewProps {
 }
 
 type DifficultyFilter = 'all' | DifficultyLevel;
+type ImportanceFilter = 'all' | CourseImportanceLevel;
 type StatusFilter = 'all' | 'pending' | 'in_progress' | 'approved';
 
 interface AnalyzedCourseItem {
@@ -35,6 +43,7 @@ interface AnalyzedCourseItem {
   score: number;
   tierLabel: string;
   reason: string;
+  importance: CourseImportanceAnalysis;
 }
 
 const DEGREE_SECTIONS: ReadonlyArray<{
@@ -89,10 +98,21 @@ export function CourseDifficultyView({
   onOpenUploadPensum,
 }: CourseDifficultyViewProps) {
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
+  const [importanceFilter, setImportanceFilter] = useState<ImportanceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
 
-  // Ensure every course carries faithful, non-editable difficulty & complexity classification
+  const importanceMap = useMemo(
+    () => analyzePensumImportance(courses, profile?.careerName),
+    [courses, profile?.careerName]
+  );
+
+  const focusSummary = useMemo(
+    () => buildStudyFocusRecommendations(courses, profile?.careerName),
+    [courses, profile?.careerName]
+  );
+
+  // Ensure every course carries faithful, non-editable difficulty, complexity & importance classification
   const analyzedCourses = useMemo<AnalyzedCourseItem[]>(() => {
     return courses.map((course) => {
       const hasCustomAnalysis =
@@ -119,15 +139,26 @@ export function CourseDifficultyView({
             courseType: course.courseType,
           });
 
+      const importance: CourseImportanceAnalysis = importanceMap.get(course.id) ?? {
+        level: 'importante',
+        label: 'Importante de la carrera',
+        shortLabel: 'Importante',
+        priorityScore: 65,
+        unlockedCount: 0,
+        reason: 'Asignatura disciplinar del plan de estudio.',
+        focusTip: 'Asigna estudio constante y práctica semanal.',
+      };
+
       return {
         course,
         difficulty: resolved.difficulty,
         score: resolved.difficultyScore,
         tierLabel: getComplexityTierLabel(resolved.difficultyScore),
         reason: resolved.difficultyReason,
+        importance,
       };
     });
-  }, [courses]);
+  }, [courses, importanceMap]);
 
   const summary = useMemo(() => {
     const groups: Record<
@@ -187,12 +218,14 @@ export function CourseDifficultyView({
     return analyzedCourses
       .filter((item) => {
         if (difficultyFilter !== 'all' && item.difficulty !== difficultyFilter) return false;
+        if (importanceFilter !== 'all' && item.importance.level !== importanceFilter) return false;
         const inProg = isCourseInProgress(item.course);
         if (statusFilter === 'approved' && !item.course.approved) return false;
         if (statusFilter === 'in_progress' && !inProg) return false;
         if (statusFilter === 'pending' && (item.course.approved || inProg)) return false;
         if (q) {
-          const hay = `${item.course.code} ${item.course.name} ${item.reason} ${item.tierLabel}`.toLowerCase();
+          const hay =
+            `${item.course.code} ${item.course.name} ${item.reason} ${item.tierLabel} ${item.importance.label} ${item.importance.reason}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -202,6 +235,9 @@ export function CourseDifficultyView({
         if (order[a.difficulty] !== order[b.difficulty]) {
           return order[a.difficulty] - order[b.difficulty];
         }
+        if (a.importance.level !== b.importance.level) {
+          return a.importance.level === 'importante' ? -1 : 1;
+        }
         if (a.score !== b.score) return a.score - b.score;
         if (a.course.prerequisites.length !== b.course.prerequisites.length) {
           return a.course.prerequisites.length - b.course.prerequisites.length;
@@ -209,7 +245,7 @@ export function CourseDifficultyView({
         if (a.course.uv !== b.course.uv) return a.course.uv - b.course.uv;
         return a.course.blockOrder - b.course.blockOrder || a.course.code.localeCompare(b.course.code);
       });
-  }, [analyzedCourses, difficultyFilter, statusFilter, search]);
+  }, [analyzedCourses, difficultyFilter, importanceFilter, statusFilter, search]);
 
   const groupedSections = useMemo(() => {
     const targetSections =
@@ -281,9 +317,161 @@ export function CourseDifficultyView({
         <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
           <Lock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
           <span>
-            Solo lectura: el grado de dificultad y puntaje de complejidad (1–10) se calculan automáticamente de forma fiel al pensum oficial y no pueden modificarse manualmente.
+            Solo lectura: el grado de dificultad, la importancia dentro de la carrera (troncal vs. relleno) y las sugerencias de enfoque se calculan automáticamente a partir de tu pensum oficial.
           </span>
         </div>
+      </section>
+
+      {/* Career Importance & Study Focus Recommendation Panel */}
+      <section
+        className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 rounded-xl p-5 sm:p-6 space-y-4"
+        aria-label="Importancia en la carrera y enfoque de estudio"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center shrink-0">
+              <Compass className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {focusSummary.headline}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed max-w-3xl">
+                {focusSummary.recommendation}
+              </p>
+            </div>
+          </div>
+          {importanceFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setImportanceFilter('all')}
+              className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+            >
+              Ver importantes y relleno
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <button
+            type="button"
+            onClick={() =>
+              setImportanceFilter((prev) => (prev === 'importante' ? 'all' : 'importante'))
+            }
+            aria-pressed={importanceFilter === 'importante'}
+            className={`text-left rounded-xl p-4 border transition-all cursor-pointer space-y-1.5 ${
+              importanceFilter === 'importante'
+                ? 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-500 ring-2 ring-indigo-500/20'
+                : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                <Target className="w-3.5 h-3.5" />
+                Importantes de la Carrera (Mayor Enfoque · 75–80%)
+              </span>
+              <span className="font-mono text-xs font-bold tabular-nums text-indigo-700 dark:text-indigo-300">
+                {focusSummary.importantTotal} cl · {focusSummary.importantUv} UV
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Troncales, profesionalizantes, prácticas, talleres y materias que desbloquean prerrequisitos.{' '}
+              <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                {focusSummary.importantPending} pendientes
+              </strong>
+              {focusSummary.importantInProgress > 0
+                ? ` (${focusSummary.importantInProgress} en curso)`
+                : ''}
+              .
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setImportanceFilter((prev) => (prev === 'relleno' ? 'all' : 'relleno'))
+            }
+            aria-pressed={importanceFilter === 'relleno'}
+            className={`text-left rounded-xl p-4 border transition-all cursor-pointer space-y-1.5 ${
+              importanceFilter === 'relleno'
+                ? 'bg-slate-100 dark:bg-slate-800 border-slate-500 ring-2 ring-slate-500/20'
+                : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
+                <Layers className="w-3.5 h-3.5" />
+                De Relleno / Estudios Generales (Trámite Ágil · 20–25%)
+              </span>
+              <span className="font-mono text-xs font-bold tabular-nums text-slate-700 dark:text-slate-300">
+                {focusSummary.fillerTotal} cl · {focusSummary.fillerUv} UV
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              Estudios generales, electivas de arte/deporte o complementarias sin cadena de bloqueo.{' '}
+              <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                {focusSummary.fillerPending} pendientes
+              </strong>
+              {focusSummary.fillerInProgress > 0
+                ? ` (${focusSummary.fillerInProgress} en curso)`
+                : ''}
+              .
+            </p>
+          </button>
+        </div>
+
+        {focusSummary.topFocusCourses.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+              {focusSummary.importantInProgress > 0
+                ? 'Clases importantes en curso donde debes concentrar mayor enfoque'
+                : 'Próximas clases importantes habilitadas que requieren mayor enfoque'}
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {focusSummary.topFocusCourses.map(({ course, analysis, inProgress }) => (
+                <div
+                  key={`focus-${course.id}`}
+                  className="px-3.5 py-2.5 rounded-lg bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                        {course.code}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {course.name}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                      {analysis.focusTip}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0 text-[11px] font-mono tabular-nums space-y-0.5">
+                    <div className="font-bold text-indigo-700 dark:text-indigo-300">
+                      {course.uv} UV
+                    </div>
+                    {inProgress ? (
+                      <div
+                        className={
+                          course.grade < 65
+                            ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                            : 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                        }
+                      >
+                        {course.grade > 0 ? `${course.grade}%` : 'En curso'}
+                      </div>
+                    ) : analysis.unlockedCount > 0 ? (
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Abre {analysis.unlockedCount} cl
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Summary Cards by Degree of Difficulty (Fácil -> Media -> Difícil) */}
@@ -500,8 +688,22 @@ export function CourseDifficultyView({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
               <Filter className="w-3.5 h-3.5" />
-              Estado:
+              Filtros:
             </span>
+            <select
+              value={importanceFilter}
+              onChange={(e) => setImportanceFilter(e.target.value as ImportanceFilter)}
+              aria-label="Filtrar por importancia en la carrera"
+              className="px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg"
+            >
+              <option value="all">Todas (Importantes y Relleno)</option>
+              <option value="importante">
+                Solo Importantes de la carrera ({focusSummary.importantTotal})
+              </option>
+              <option value="relleno">
+                Solo De relleno / Generales ({focusSummary.fillerTotal})
+              </option>
+            </select>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
@@ -562,9 +764,10 @@ export function CourseDifficultyView({
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {items.map(({ course, difficulty, score, tierLabel, reason }) => {
+                    {items.map(({ course, difficulty, score, tierLabel, reason, importance }) => {
                       const inProgress = isCourseInProgress(course);
                       const scorePct = Math.max(10, Math.min(100, score * 10));
+                      const isImportant = importance.level === 'importante';
 
                       return (
                         <div
@@ -576,6 +779,30 @@ export function CourseDifficultyView({
                               <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
                                 {course.code}
                               </span>
+                              <span className="text-slate-300 dark:text-slate-600">·</span>
+                              <span
+                                className={`inline-flex items-center gap-1 font-semibold ${
+                                  isImportant
+                                    ? 'text-indigo-700 dark:text-indigo-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {isImportant ? (
+                                  <Target className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                {importance.label}
+                              </span>
+                              {importance.unlockedCount > 0 && (
+                                <>
+                                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                                  <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                                    Desbloquea {importance.unlockedCount}{' '}
+                                    {importance.unlockedCount === 1 ? 'clase' : 'clases'}
+                                  </span>
+                                </>
+                              )}
                               <span className="text-slate-300 dark:text-slate-600">·</span>
                               <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
                                 {course.uv} UV
@@ -616,6 +843,15 @@ export function CourseDifficultyView({
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
                               {reason}
+                            </p>
+                            <p
+                              className={`text-[11px] leading-snug ${
+                                isImportant
+                                  ? 'text-indigo-700 dark:text-indigo-300 font-medium'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              Enfoque sugerido: {importance.focusTip}
                             </p>
                           </div>
 
