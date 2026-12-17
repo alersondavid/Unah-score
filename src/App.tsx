@@ -1651,37 +1651,43 @@ function AuthenticatedWorkspace({
   const handleSaveGeneratedPlan = async (drafts: GeneratedPeriodDraft[]) => {
     commitWorkspace((prev) => ({
       ...prev,
-      plans: drafts.map((d) => ({
-        id: sanitizeDocId(d.id),
-        ownerId: uid,
-        label: d.label,
-        orderIndex: d.orderIndex,
-        targetTotal: d.targetTotal,
-        targetEasy: d.targetEasy,
-        targetMedium: d.targetMedium,
-        targetHard: d.targetHard,
-        courseIds: d.courseIds,
-      })),
+      plans: drafts.map(
+        (d): StudyPlanPeriod => ({
+          id: sanitizeDocId(d.id),
+          ownerId: uid,
+          label: d.label,
+          orderIndex: d.orderIndex,
+          targetTotal: d.targetTotal,
+          targetEasy: d.targetEasy,
+          targetMedium: d.targetMedium,
+          targetHard: d.targetHard,
+          courseIds: d.courseIds,
+          creationMode: d.creationMode === 'manual' ? 'manual' : 'auto',
+          periodStartDate: d.periodStartDate || '',
+          notes: d.notes || '',
+        })
+      ),
     }));
   };
 
   const handleCreatePeriod = async (draft: GeneratedPeriodDraft) => {
+    const nextPeriod: StudyPlanPeriod = {
+      id: sanitizeDocId(draft.id),
+      ownerId: uid,
+      label: draft.label,
+      orderIndex: draft.orderIndex,
+      targetTotal: draft.targetTotal,
+      targetEasy: draft.targetEasy,
+      targetMedium: draft.targetMedium,
+      targetHard: draft.targetHard,
+      courseIds: draft.courseIds,
+      creationMode: draft.creationMode === 'manual' ? 'manual' : 'auto',
+      periodStartDate: draft.periodStartDate || '',
+      notes: draft.notes || '',
+    };
     commitWorkspace((prev) => ({
       ...prev,
-      plans: [
-        ...prev.plans,
-        {
-          id: sanitizeDocId(draft.id),
-          ownerId: uid,
-          label: draft.label,
-          orderIndex: draft.orderIndex,
-          targetTotal: draft.targetTotal,
-          targetEasy: draft.targetEasy,
-          targetMedium: draft.targetMedium,
-          targetHard: draft.targetHard,
-          courseIds: draft.courseIds,
-        },
-      ].sort((a, b) => a.orderIndex - b.orderIndex),
+      plans: [...prev.plans, nextPeriod].sort((a, b) => a.orderIndex - b.orderIndex),
     }));
   };
 
@@ -2753,6 +2759,7 @@ function AuthenticatedWorkspace({
             <StudyPlanView
               courses={courses}
               plans={plans}
+              careerName={profile?.careerName}
               onSaveGeneratedPlan={handleSaveGeneratedPlan}
               onCreatePeriod={handleCreatePeriod}
               onUpdatePeriod={handleUpdatePeriod}

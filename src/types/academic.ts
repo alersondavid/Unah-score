@@ -121,6 +121,8 @@ export interface PensumCheckSnapshot {
   courses: PensumCheckCourseCopy[];
 }
 
+export type StudyPlanCreationMode = 'auto' | 'manual';
+
 export interface StudyPlanPeriod {
   id: string;
   ownerId: string;
@@ -131,6 +133,9 @@ export interface StudyPlanPeriod {
   targetMedium: number;
   targetHard: number;
   courseIds: string[];
+  creationMode?: StudyPlanCreationMode;
+  periodStartDate?: string;
+  notes?: string;
 }
 
 export interface AcademicStats {

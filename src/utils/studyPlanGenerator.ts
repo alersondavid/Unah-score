@@ -1,4 +1,10 @@
-import { extractYearAndPac, isCourseInProgress, type CourseRecord, type StudyPlanPeriod } from '../types/academic';
+import {
+  extractYearAndPac,
+  isCourseInProgress,
+  type CourseRecord,
+  type StudyPlanCreationMode,
+  type StudyPlanPeriod,
+} from '../types/academic';
 
 export interface PlanGenerationConfig {
   startYear: number;
@@ -20,9 +26,417 @@ export interface GeneratedPeriodDraft {
   targetMedium: number;
   targetHard: number;
   courseIds: string[];
+  creationMode?: StudyPlanCreationMode;
+  periodStartDate?: string;
+  notes?: string;
 }
 
 export const DEFAULT_UNAH_MAX_UV_PER_PERIOD = 22;
+export const MANUAL_PLANNING_LEAD_MONTHS = 2;
+
+const SPANISH_SHORT_MONTHS = [
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+] as const;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function parseIsoDateLocal(isoDate: string): { year: number; month: number; day: number } | null {
+  const match = String(isoDate ?? '')
+    .trim()
+    .match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day };
+}
+
+/**
+ * Returns the standard UNAH estimated start date (YYYY-MM-DD) for a given PAC.
+ * I PAC: ~20 de enero · II PAC: ~20 de mayo · III PAC: ~10 de septiembre.
+ */
+export function getEstimatedUnahPacStartDate(year: number, pac: 1 | 2 | 3): string {
+  const safeYear = Math.min(2040, Math.max(2020, Math.round(year)));
+  if (pac === 1) return `${safeYear}-01-20`;
+  if (pac === 2) return `${safeYear}-05-20`;
+  return `${safeYear}-09-10`;
+}
+
+/**
+ * Subtracts whole calendar months from an ISO date (YYYY-MM-DD),
+ * clamping the day when the target month has fewer days.
+ */
+export function subtractMonthsIsoDate(isoDate: string, months: number): string {
+  const parts = parseIsoDateLocal(isoDate);
+  if (!parts) return isoDate;
+  const totalMonths = parts.year * 12 + (parts.month - 1) - months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIndex = ((totalMonths % 12) + 12) % 12;
+  const maxDayInMonth = new Date(targetYear, targetMonthIndex + 1, 0).getDate();
+  const targetDay = Math.min(parts.day, maxDayInMonth);
+  return `${targetYear}-${pad2(targetMonthIndex + 1)}-${pad2(targetDay)}`;
+}
+
+export function formatShortSpanishDate(isoDate: string): string {
+  const parts = parseIsoDateLocal(isoDate);
+  if (!parts) return isoDate;
+  const monthLabel = SPANISH_SHORT_MONTHS[parts.month - 1] ?? '';
+  return `${parts.day} ${monthLabel} ${parts.year}`;
+}
+
+export type ManualPlanningWindowStatus = 'open' | 'upcoming' | 'started';
+
+export interface ManualPlanningWindowInfo {
+  periodStartDate: string;
+  windowOpenDate: string;
+  daysUntilStart: number;
+  daysUntilWindowOpen: number;
+  status: ManualPlanningWindowStatus;
+  statusLabel: string;
+}
+
+/**
+ * Computes the 2-month pre-period manual planning window status relative to today.
+ */
+export function getManualPlanningWindowInfo(
+  periodStartDateIso: string,
+  referenceDate: Date = new Date()
+): ManualPlanningWindowInfo {
+  const parsedStart = parseIsoDateLocal(periodStartDateIso);
+  const safeStartIso = parsedStart
+    ? `${parsedStart.year}-${pad2(parsedStart.month)}-${pad2(parsedStart.day)}`
+    : getEstimatedUnahPacStartDate(referenceDate.getFullYear(), 1);
+  const windowOpenDate = subtractMonthsIsoDate(safeStartIso, MANUAL_PLANNING_LEAD_MONTHS);
+
+  const startParts = parseIsoDateLocal(safeStartIso)!;
+  const openParts = parseIsoDateLocal(windowOpenDate)!;
+
+  const todayUtc = Date.UTC(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate()
+  );
+  const startUtc = Date.UTC(startParts.year, startParts.month - 1, startParts.day);
+  const openUtc = Date.UTC(openParts.year, openParts.month - 1, openParts.day);
+
+  const MS_PER_DAY = 24 * 60 * 60 * 1000;
+  const daysUntilStart = Math.round((startUtc - todayUtc) / MS_PER_DAY);
+  const daysUntilWindowOpen = Math.round((openUtc - todayUtc) / MS_PER_DAY);
+
+  let status: ManualPlanningWindowStatus = 'upcoming';
+  let statusLabel = '';
+
+  if (daysUntilStart < 0) {
+    status = 'started';
+    statusLabel = `Inició hace ${Math.abs(daysUntilStart)} ${Math.abs(daysUntilStart) === 1 ? 'día' : 'días'}`;
+  } else if (daysUntilWindowOpen <= 0) {
+    status = 'open';
+    statusLabel =
+      daysUntilStart === 0
+        ? 'Ventana activa · Inicia hoy'
+        : `Ventana abierta · Faltan ${daysUntilStart} ${daysUntilStart === 1 ? 'día' : 'días'} para iniciar`;
+  } else {
+    status = 'upcoming';
+    statusLabel = `Abre en ${daysUntilWindowOpen} ${daysUntilWindowOpen === 1 ? 'día' : 'días'} (${formatShortSpanishDate(windowOpenDate)})`;
+  }
+
+  return {
+    periodStartDate: safeStartIso,
+    windowOpenDate,
+    daysUntilStart,
+    daysUntilWindowOpen,
+    status,
+    statusLabel,
+  };
+}
+
+export interface UpcomingPacWindowSuggestion {
+  year: number;
+  pac: 1 | 2 | 3;
+  label: string;
+  periodStartDate: string;
+  windowInfo: ManualPlanningWindowInfo;
+}
+
+export function getUpcomingPacWindowSuggestions(
+  basePeriod: { year: number; pac: 1 | 2 | 3 },
+  count = 3,
+  referenceDate: Date = new Date()
+): UpcomingPacWindowSuggestion[] {
+  const results: UpcomingPacWindowSuggestion[] = [];
+  let year = basePeriod.year;
+  let pac = basePeriod.pac;
+  for (let i = 0; i < count; i++) {
+    const periodStartDate = getEstimatedUnahPacStartDate(year, pac);
+    results.push({
+      year,
+      pac,
+      label: formatPacLabel(year, pac),
+      periodStartDate,
+      windowInfo: getManualPlanningWindowInfo(periodStartDate, referenceDate),
+    });
+    const nxt = nextPac(year, pac);
+    year = nxt.year;
+    pac = nxt.pac;
+  }
+  return results;
+}
+
+export interface ThreePeriodManualCourseItem {
+  course: CourseRecord;
+  /** Earliest period slot (0 = 1st PAC, 1 = 2nd PAC, 2 = 3rd PAC of the year) where prereqs are met */
+  earliestPeriodIndex: 0 | 1 | 2;
+  earliestPeriodLabel: string;
+  eligibleInSelectedPeriod: boolean;
+  unmetForSelectedPeriod: string[];
+}
+
+export interface ThreePeriodManualPoolResult {
+  items: ThreePeriodManualCourseItem[];
+  excludedFutureCount: number;
+  countByPeriod: [number, number, number];
+}
+
+/**
+ * Generates the selectable course list for the Manual Study Plan, strictly scoped
+ * to the 3 academic periods covering the active year (e.g. I PAC, II PAC, III PAC).
+ * Excludes courses whose prerequisite chains or pensum blocks belong to future years.
+ */
+export function getThreePeriodManualCoursePool(
+  allCourses: CourseRecord[],
+  existingPlans: StudyPlanPeriod[],
+  threeYearPacs: ReadonlyArray<{ year: number; pac: 1 | 2 | 3; label: string }>,
+  options: {
+    selectedPeriodIndex: 0 | 1 | 2;
+    respectPrerequisites: boolean;
+    maxUvPerPeriod?: number;
+  }
+): ThreePeriodManualPoolResult {
+  const pending = getPendingCoursesForPlan(allCourses);
+  if (pending.length === 0 || threeYearPacs.length === 0) {
+    return {
+      items: [],
+      excludedFutureCount: 0,
+      countByPeriod: [0, 0, 0],
+    };
+  }
+
+  const courseById = new Map(allCourses.map((c) => [c.id, c]));
+  const knownNormCodes = new Set(allCourses.map((c) => normalizeCodeKey(c.code)));
+  const baseCompleted = getBaseSatisfiedNormCodes(allCourses);
+
+  const slots = threeYearPacs.slice(0, 3);
+  const slotLabels = [
+    slots[0]?.label ?? '',
+    slots[1]?.label ?? slots[0]?.label ?? '',
+    slots[2]?.label ?? slots[1]?.label ?? slots[0]?.label ?? '',
+  ];
+
+  // Map existing planned courses inside the 3 periods of the year
+  const assignedNormsBySlot: [Set<string>, Set<string>, Set<string>] = [
+    new Set<string>(),
+    new Set<string>(),
+    new Set<string>(),
+  ];
+  const assignedAnyInThreeYearNorms = new Set<string>();
+
+  slots.forEach((slot, idx) => {
+    const matchedPlan = existingPlans.find(
+      (p) => p.label.toUpperCase() === slot.label.toUpperCase()
+    );
+    if (!matchedPlan) return;
+    for (const cid of matchedPlan.courseIds) {
+      const c = courseById.get(cid);
+      if (c) {
+        const norm = normalizeCodeKey(c.code);
+        assignedNormsBySlot[idx].add(norm);
+        assignedAnyInThreeYearNorms.add(norm);
+      }
+    }
+  });
+
+  // Compute realistic 3-period automatic projection so every course reachable in 3 periods is covered
+  const firstSlot = slots[0];
+  const autoThreePeriodNorms = new Set<string>();
+  if (firstSlot) {
+    const autoDrafts = generateStudyPlan(allCourses, {
+      startYear: firstSlot.year,
+      startPac: firstSlot.pac,
+      defaultTotal: 5,
+      defaultEasy: 2,
+      defaultMedium: 2,
+      defaultHard: 1,
+      respectPrerequisites: options.respectPrerequisites,
+      maxUvPerPeriod: options.maxUvPerPeriod ?? DEFAULT_UNAH_MAX_UV_PER_PERIOD,
+    }).slice(0, 3);
+    for (const draft of autoDrafts) {
+      for (const cid of draft.courseIds) {
+        const c = courseById.get(cid);
+        if (c) autoThreePeriodNorms.add(normalizeCodeKey(c.code));
+      }
+    }
+  }
+
+  const minPendingBlock = Math.min(...pending.map((c) => c.blockOrder));
+  // 3 periods (1 full academic year) cover the current block plus up to 3 subsequent blocks
+  const maxBlockForYear = minPendingBlock + 3;
+
+  // Step-by-step prerequisite reachability across the 3 periods of the year
+  const completedBeforeSlot0 = new Set<string>(baseCompleted);
+
+  const avail0: CourseRecord[] = [];
+  for (const c of pending) {
+    const norm = normalizeCodeKey(c.code);
+    const inBlockHorizon =
+      c.blockOrder <= maxBlockForYear ||
+      autoThreePeriodNorms.has(norm) ||
+      assignedAnyInThreeYearNorms.has(norm);
+    if (!inBlockHorizon) continue;
+    const unmet = options.respectPrerequisites
+      ? getCourseUnmetPrerequisites(c, completedBeforeSlot0, knownNormCodes)
+      : [];
+    if (unmet.length === 0 && !isFinalStageCapstone(c, pending)) {
+      avail0.push(c);
+    }
+  }
+
+  // Completed set entering Period 2 (actual Period 1 selections if present; else Period 1 eligible pool)
+  const completedBeforeSlot1Actual = new Set<string>(completedBeforeSlot0);
+  for (const norm of assignedNormsBySlot[0]) {
+    for (const eq of expandEquivalentNormCodes([norm])) {
+      completedBeforeSlot1Actual.add(eq);
+    }
+  }
+  const completedBeforeSlot1Reachable = new Set<string>(completedBeforeSlot1Actual);
+  if (assignedNormsBySlot[0].size === 0) {
+    for (const c of avail0) {
+      for (const eq of expandEquivalentNormCodes([c.code])) {
+        completedBeforeSlot1Reachable.add(eq);
+      }
+    }
+  }
+
+  const avail0Norms = new Set(avail0.map((c) => normalizeCodeKey(c.code)));
+  const avail1: CourseRecord[] = [];
+  for (const c of pending) {
+    const norm = normalizeCodeKey(c.code);
+    if (avail0Norms.has(norm)) continue;
+    const inBlockHorizon =
+      c.blockOrder <= maxBlockForYear ||
+      autoThreePeriodNorms.has(norm) ||
+      assignedAnyInThreeYearNorms.has(norm);
+    if (!inBlockHorizon) continue;
+    const unmet = options.respectPrerequisites
+      ? getCourseUnmetPrerequisites(c, completedBeforeSlot1Reachable, knownNormCodes)
+      : [];
+    if (unmet.length === 0) {
+      avail1.push(c);
+    }
+  }
+
+  // Completed set entering Period 3 (actual Period 1+2 selections if present; else Period 1+2 reachable pool)
+  const completedBeforeSlot2Actual = new Set<string>(completedBeforeSlot1Actual);
+  for (const norm of assignedNormsBySlot[1]) {
+    for (const eq of expandEquivalentNormCodes([norm])) {
+      completedBeforeSlot2Actual.add(eq);
+    }
+  }
+  const completedBeforeSlot2Reachable = new Set<string>(completedBeforeSlot1Reachable);
+  if (assignedNormsBySlot[1].size === 0) {
+    for (const c of avail1) {
+      for (const eq of expandEquivalentNormCodes([c.code])) {
+        completedBeforeSlot2Reachable.add(eq);
+      }
+    }
+  } else {
+    for (const norm of assignedNormsBySlot[1]) {
+      for (const eq of expandEquivalentNormCodes([norm])) {
+        completedBeforeSlot2Reachable.add(eq);
+      }
+    }
+  }
+
+  const avail1Norms = new Set(avail1.map((c) => normalizeCodeKey(c.code)));
+  const avail2: CourseRecord[] = [];
+  for (const c of pending) {
+    const norm = normalizeCodeKey(c.code);
+    if (avail0Norms.has(norm) || avail1Norms.has(norm)) continue;
+    const inBlockHorizon =
+      c.blockOrder <= maxBlockForYear ||
+      autoThreePeriodNorms.has(norm) ||
+      assignedAnyInThreeYearNorms.has(norm);
+    if (!inBlockHorizon) continue;
+    const unmet = options.respectPrerequisites
+      ? getCourseUnmetPrerequisites(c, completedBeforeSlot2Reachable, knownNormCodes)
+      : [];
+    if (unmet.length === 0) {
+      avail2.push(c);
+    }
+  }
+
+  // Ensure any course already manually assigned to one of the 3 periods is always visible
+  const earliestByNorm = new Map<string, 0 | 1 | 2>();
+  for (const c of avail0) earliestByNorm.set(normalizeCodeKey(c.code), 0);
+  for (const c of avail1) earliestByNorm.set(normalizeCodeKey(c.code), 1);
+  for (const c of avail2) earliestByNorm.set(normalizeCodeKey(c.code), 2);
+  slots.forEach((_, idx) => {
+    for (const norm of assignedNormsBySlot[idx]) {
+      if (!earliestByNorm.has(norm)) {
+        earliestByNorm.set(norm, idx as 0 | 1 | 2);
+      }
+    }
+  });
+
+  // Actual completed prerequisites prior to the currently selected period tab
+  const completedForSelected =
+    options.selectedPeriodIndex === 0
+      ? completedBeforeSlot0
+      : options.selectedPeriodIndex === 1
+        ? completedBeforeSlot1Actual
+        : completedBeforeSlot2Actual;
+
+  const items: ThreePeriodManualCourseItem[] = [];
+  const countByPeriod: [number, number, number] = [0, 0, 0];
+
+  for (const c of pending) {
+    const norm = normalizeCodeKey(c.code);
+    const earliest = earliestByNorm.get(norm);
+    if (earliest === undefined) continue;
+
+    countByPeriod[earliest]++;
+    const unmetForSelected = options.respectPrerequisites
+      ? getCourseUnmetPrerequisites(c, completedForSelected, knownNormCodes)
+      : [];
+
+    items.push({
+      course: c,
+      earliestPeriodIndex: earliest,
+      earliestPeriodLabel: slotLabels[earliest],
+      eligibleInSelectedPeriod: unmetForSelected.length === 0,
+      unmetForSelectedPeriod: unmetForSelected,
+    });
+  }
+
+  return {
+    items,
+    excludedFutureCount: Math.max(0, pending.length - items.length),
+    countByPeriod,
+  };
+}
 
 export function normalizeCodeKey(code: string): string {
   return String(code ?? '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
@@ -509,6 +923,8 @@ export function generateStudyPlan(
       targetMedium: config.defaultMedium,
       targetHard: config.defaultHard,
       courseIds: selected.map((c) => c.id),
+      creationMode: 'auto',
+      periodStartDate: getEstimatedUnahPacStartDate(currentYear, currentPac),
     });
 
     const selectedSet = new Set(selected.map((c) => c.id));
@@ -526,6 +942,156 @@ export function generateStudyPlan(
   }
 
   return periods;
+}
+
+/**
+ * Keeps all user-created manual periods intact and automatically generates
+ * subsequent periods for any remaining unscheduled pending courses.
+ */
+export function completePlanAutomaticallyAfterManual(
+  allCourses: CourseRecord[],
+  existingPlans: StudyPlanPeriod[],
+  config: Omit<PlanGenerationConfig, 'startYear' | 'startPac'> & {
+    fallbackStartYear: number;
+    fallbackStartPac: 1 | 2 | 3;
+  }
+): GeneratedPeriodDraft[] {
+  const manualPlans = [...existingPlans]
+    .filter((p) => p.creationMode === 'manual')
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+
+  if (manualPlans.length === 0) {
+    return generateStudyPlan(allCourses, {
+      startYear: config.fallbackStartYear,
+      startPac: config.fallbackStartPac,
+      defaultTotal: config.defaultTotal,
+      defaultEasy: config.defaultEasy,
+      defaultMedium: config.defaultMedium,
+      defaultHard: config.defaultHard,
+      respectPrerequisites: config.respectPrerequisites,
+      maxUvPerPeriod: config.maxUvPerPeriod,
+    });
+  }
+
+  const maxUvPerPeriod = Math.max(8, config.maxUvPerPeriod ?? DEFAULT_UNAH_MAX_UV_PER_PERIOD);
+  const courseById = new Map(allCourses.map((c) => [c.id, c]));
+  const knownCodes = new Set(allCourses.map((c) => normalizeCodeKey(c.code)));
+  const completedCodes = getBaseSatisfiedNormCodes(allCourses);
+  const scheduledNorms = new Set<string>();
+
+  const preservedDrafts: GeneratedPeriodDraft[] = manualPlans.map((p, idx) => {
+    for (const cid of p.courseIds) {
+      const c = courseById.get(cid);
+      if (c) {
+        scheduledNorms.add(normalizeCodeKey(c.code));
+        for (const eq of expandEquivalentNormCodes([c.code])) {
+          completedCodes.add(eq);
+        }
+      }
+    }
+    const parsed = extractYearAndPac(p.label);
+    const defaultDate =
+      parsed.year && parsed.pac
+        ? getEstimatedUnahPacStartDate(parsed.year, parsed.pac)
+        : undefined;
+    return {
+      id: p.id,
+      label: p.label,
+      orderIndex: idx,
+      targetTotal: p.targetTotal,
+      targetEasy: p.targetEasy,
+      targetMedium: p.targetMedium,
+      targetHard: p.targetHard,
+      courseIds: p.courseIds,
+      creationMode: 'manual',
+      periodStartDate: p.periodStartDate || defaultDate,
+      notes: p.notes || '',
+    };
+  });
+
+  let remaining = getPendingCoursesForPlan(allCourses).filter(
+    (c) => !scheduledNorms.has(normalizeCodeKey(c.code))
+  );
+  if (remaining.length === 0) {
+    return preservedDrafts;
+  }
+
+  const lastManual = manualPlans[manualPlans.length - 1];
+  const lastParsed = extractYearAndPac(lastManual.label);
+  const nextStart =
+    lastParsed.year && lastParsed.pac
+      ? nextPac(lastParsed.year, lastParsed.pac)
+      : { year: config.fallbackStartYear, pac: config.fallbackStartPac };
+
+  const unlockCounts = computePrerequisiteUnlockCount(allCourses);
+  let currentYear = nextStart.year;
+  let currentPac = nextStart.pac;
+  let orderIndex = preservedDrafts.length;
+  let safetyCounter = 0;
+
+  while (remaining.length > 0 && safetyCounter < 24) {
+    const rawEligible = config.respectPrerequisites
+      ? remaining.filter(
+          (c) =>
+            getCourseUnmetPrerequisites(c, completedCodes, knownCodes).length === 0 &&
+            !isFinalStageCapstone(c, remaining)
+        )
+      : remaining;
+
+    const eligibleWithoutCapstoneHold = config.respectPrerequisites
+      ? rawEligible.length > 0
+        ? rawEligible
+        : remaining.filter(
+            (c) => getCourseUnmetPrerequisites(c, completedCodes, knownCodes).length === 0
+          )
+      : remaining;
+
+    const pool =
+      eligibleWithoutCapstoneHold.length > 0
+        ? eligibleWithoutCapstoneHold
+        : [...remaining].sort((a, b) => a.blockOrder - b.blockOrder).slice(0, 1);
+
+    const selected = selectCoursesForPeriod(
+      pool,
+      config.defaultTotal,
+      config.defaultEasy,
+      config.defaultMedium,
+      config.defaultHard,
+      unlockCounts,
+      maxUvPerPeriod
+    );
+
+    if (selected.length === 0) break;
+
+    preservedDrafts.push({
+      id: `${currentYear}-${currentPac}PAC-AUTO-${safetyCounter + 1}`,
+      label: formatPacLabel(currentYear, currentPac),
+      orderIndex,
+      targetTotal: config.defaultTotal,
+      targetEasy: config.defaultEasy,
+      targetMedium: config.defaultMedium,
+      targetHard: config.defaultHard,
+      courseIds: selected.map((c) => c.id),
+      creationMode: 'auto',
+      periodStartDate: getEstimatedUnahPacStartDate(currentYear, currentPac),
+    });
+
+    const selectedSet = new Set(selected.map((c) => c.id));
+    for (const c of selected) {
+      for (const eq of expandEquivalentNormCodes([c.code])) {
+        completedCodes.add(eq);
+      }
+    }
+    remaining = remaining.filter((c) => !selectedSet.has(c.id));
+
+    const nxt = nextPac(currentYear, currentPac);
+    currentYear = nxt.year;
+    currentPac = nxt.pac;
+    orderIndex++;
+    safetyCounter++;
+  }
+
+  return preservedDrafts;
 }
 
 /**
@@ -614,9 +1180,34 @@ export function reconcileStudyPlanWithCourses(
     return [];
   }
 
+  const pendingById = new Map(pendingCourses.map((c) => [c.id, c]));
+  const hasManualPeriods = existingPlans.some((p) => p.creationMode === 'manual');
+
+  // Never overwrite user-created manual periods with automatic rebuilds:
+  // only strip courses that are no longer pending (e.g. approved or now in progress).
+  if (hasManualPeriods) {
+    const seenNorm = new Set<string>();
+    return [...existingPlans]
+      .sort((a, b) => a.orderIndex - b.orderIndex)
+      .map((p) => {
+        const cleanedIds: string[] = [];
+        for (const cid of p.courseIds) {
+          const pending = pendingById.get(cid);
+          if (!pending) continue;
+          const norm = normalizeCodeKey(pending.code);
+          if (seenNorm.has(norm)) continue;
+          seenNorm.add(norm);
+          cleanedIds.push(cid);
+        }
+        return {
+          ...p,
+          courseIds: cleanedIds,
+        };
+      });
+  }
+
   const respectPrereqs = options?.respectPrerequisites ?? true;
   const knownCodes = new Set(allCourses.map((c) => normalizeCodeKey(c.code)));
-  const pendingById = new Map(pendingCourses.map((c) => [c.id, c]));
   const scheduledSeenNorm = new Set<string>();
   let needsRebuild = Boolean(options?.forceRebuild);
 
@@ -680,5 +1271,8 @@ export function reconcileStudyPlanWithCourses(
     targetMedium: d.targetMedium,
     targetHard: d.targetHard,
     courseIds: d.courseIds,
+    creationMode: d.creationMode ?? 'auto',
+    periodStartDate: d.periodStartDate,
+    notes: d.notes,
   }));
 }

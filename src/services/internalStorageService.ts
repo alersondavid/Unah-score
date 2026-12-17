@@ -316,6 +316,9 @@ export function normalizeWorkspaceSnapshot(
                 new Set(p.courseIds.map((cid) => idRemap.get(String(cid)) || String(cid)))
               )
             : [],
+          creationMode: p.creationMode === 'manual' ? ('manual' as const) : ('auto' as const),
+          periodStartDate: typeof p.periodStartDate === 'string' ? p.periodStartDate.trim() : '',
+          notes: typeof p.notes === 'string' ? p.notes.trim().slice(0, 220) : '',
         }))
         .sort((a, b) => a.orderIndex - b.orderIndex)
     : [];

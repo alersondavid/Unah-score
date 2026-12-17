@@ -4,43 +4,61 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpenCheck,
+  CalendarClock,
   CalendarPlus,
+  Check,
+  Layers,
   Loader2,
+  PencilLine,
   Plus,
   RefreshCw,
+  Search,
+  Sparkles,
+  Target,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
 import { DifficultyText } from '../components/DifficultyText';
 import {
+  analyzePensumImportance,
   formatInstructorAsLic,
   getCourseTypeLabel,
   isCourseInProgress,
+  type CourseImportanceLevel,
   type CourseRecord,
   type DifficultyLevel,
   type StudyPlanPeriod,
 } from '../types/academic';
 import {
+  completePlanAutomaticallyAfterManual,
   DEFAULT_UNAH_MAX_UV_PER_PERIOD,
   formatPacLabel,
+  formatShortSpanishDate,
   generateStudyPlan,
   getCompletedCodesBeforePeriod,
   getCourseUnmetPrerequisites,
   getCoveredPendingNormCodes,
   getDefaultNextPeriodFromCourses,
+  getEstimatedUnahPacStartDate,
   getInProgressPlanImpacts,
+  getManualPlanningWindowInfo,
   getPendingCoursesForPlan,
+  getThreePeriodManualCoursePool,
+  getUpcomingPacWindowSuggestions,
+  MANUAL_PLANNING_LEAD_MONTHS,
   nextPac,
   normalizeCodeKey,
   refreshStudyPlanKeepingStructure,
   selectCoursesForPeriod,
   type GeneratedPeriodDraft,
+  type ThreePeriodManualCourseItem,
 } from '../utils/studyPlanGenerator';
 
 interface StudyPlanViewProps {
   courses: CourseRecord[];
   plans: StudyPlanPeriod[];
+  careerName?: string;
   onSaveGeneratedPlan: (periods: GeneratedPeriodDraft[]) => Promise<void>;
   onCreatePeriod: (period: GeneratedPeriodDraft) => Promise<void>;
   onUpdatePeriod: (period: StudyPlanPeriod) => Promise<void>;
@@ -48,6 +66,8 @@ interface StudyPlanViewProps {
   onDeleteAllPlans: () => Promise<void>;
   onOpenUploadPensum: () => void;
 }
+
+type BuilderMode = 'auto' | 'manual';
 
 const UV_LIMIT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 18, label: '18 UV (Carga moderada)' },
@@ -69,6 +89,7 @@ function parsePeriodLabel(label: string): { year: number; pac: 1 | 2 | 3 } | nul
 export function StudyPlanView({
   courses,
   plans,
+  careerName,
   onSaveGeneratedPlan,
   onCreatePeriod,
   onUpdatePeriod,
@@ -81,7 +102,9 @@ export function StudyPlanView({
     [courses]
   );
   const userEditedStartRef = useRef(false);
+  const manualSectionRef = useRef<HTMLElement | null>(null);
 
+  const [builderMode, setBuilderMode] = useState<BuilderMode>('auto');
   const [startYear, setStartYear] = useState(defaultNextPeriod.year);
   const [startPac, setStartPac] = useState<1 | 2 | 3>(defaultNextPeriod.pac);
   const [maxUvPerPeriod, setMaxUvPerPeriod] = useState<number>(DEFAULT_UNAH_MAX_UV_PER_PERIOD);
@@ -90,9 +113,28 @@ export function StudyPlanView({
   const [targetHard, setTargetHard] = useState(1);
   const [respectPrerequisites, setRespectPrerequisites] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [completingAuto, setCompletingAuto] = useState(false);
   const [updatingPlan, setUpdatingPlan] = useState(false);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [deletingAll, setDeletingAll] = useState(false);
+
+  // Manual period builder state (strictly scoped to the 3 periods of the active year)
+  const [editingManualPlanId, setEditingManualPlanId] = useState<string | null>(null);
+  const [manualSlotIndex, setManualSlotIndex] = useState<0 | 1 | 2>(0);
+  const [manualStartDate, setManualStartDate] = useState(() =>
+    getEstimatedUnahPacStartDate(defaultNextPeriod.year, defaultNextPeriod.pac)
+  );
+  const [manualNotes, setManualNotes] = useState('');
+  const [manualSelectedIds, setManualSelectedIds] = useState<string[]>([]);
+  const [manualSearch, setManualSearch] = useState('');
+  const [manualDiffFilter, setManualDiffFilter] = useState<'all' | DifficultyLevel>('all');
+  const [manualImportanceFilter, setManualImportanceFilter] = useState<
+    'all' | CourseImportanceLevel
+  >('all');
+  const [manualPeriodSlotFilter, setManualPeriodSlotFilter] = useState<'all' | 0 | 1 | 2>('all');
+  const [allowEarlyDraftBeforeWindow, setAllowEarlyDraftBeforeWindow] = useState(false);
+  const [savingManual, setSavingManual] = useState(false);
+  const [manualFeedback, setManualFeedback] = useState<string | null>(null);
 
   const [pickerPlanId, setPickerPlanId] = useState<string | null>(null);
   const [pickerDiffFilter, setPickerDiffFilter] = useState<'all' | DifficultyLevel>('all');
@@ -109,6 +151,41 @@ export function StudyPlanView({
   const pendingCourses = useMemo(() => getPendingCoursesForPlan(courses), [courses]);
   const inProgressImpacts = useMemo(() => getInProgressPlanImpacts(courses), [courses]);
   const coveredPendingMap = useMemo(() => getCoveredPendingNormCodes(courses), [courses]);
+  const importanceMap = useMemo(
+    () => analyzePensumImportance(courses, careerName),
+    [courses, careerName]
+  );
+
+  const upcomingPacWindows = useMemo(
+    () => getUpcomingPacWindowSuggestions(defaultNextPeriod, 3),
+    [defaultNextPeriod]
+  );
+
+  const activeManualYearLabel = useMemo(() => {
+    const years = Array.from(new Set(upcomingPacWindows.map((w) => w.year)));
+    if (years.length === 1) return `Año ${years[0]}`;
+    if (years.length > 1) return `Ciclo ${years[0]}–${years[years.length - 1]}`;
+    return `Año ${defaultNextPeriod.year}`;
+  }, [upcomingPacWindows, defaultNextPeriod.year]);
+
+  const activeManualSlot = upcomingPacWindows[manualSlotIndex] ?? upcomingPacWindows[0];
+  const manualYear = activeManualSlot?.year ?? defaultNextPeriod.year;
+  const manualPac = activeManualSlot?.pac ?? defaultNextPeriod.pac;
+
+  useEffect(() => {
+    if (!activeManualSlot) return;
+    const existing = plans.find(
+      (p) => p.label.toUpperCase() === activeManualSlot.label.toUpperCase()
+    );
+    if (!editingManualPlanId && manualSelectedIds.length === 0) {
+      setManualStartDate(existing?.periodStartDate || activeManualSlot.periodStartDate);
+    }
+  }, [activeManualSlot, plans, editingManualPlanId, manualSelectedIds.length]);
+
+  const openWindowSuggestion = useMemo(
+    () => upcomingPacWindows.find((item) => item.windowInfo.status === 'open') ?? null,
+    [upcomingPacWindows]
+  );
 
   const knownNormCodes = useMemo(
     () => new Set(courses.map((c) => normalizeCodeKey(c.code))),
@@ -150,6 +227,11 @@ export function StudyPlanView({
     [pendingCourses, scheduledCourseIds, scheduledNormCodes]
   );
 
+  const manualPeriodCount = useMemo(
+    () => plans.filter((p) => p.creationMode === 'manual').length,
+    [plans]
+  );
+
   const approvedCount = useMemo(() => courses.filter((c) => c.approved).length, [courses]);
   const inProgressCount = inProgressImpacts.length;
   const coveredEquivalentsCount = coveredPendingMap.size;
@@ -166,9 +248,348 @@ export function StudyPlanView({
     [inProgressImpacts]
   );
 
+  // Manual builder computed values
+  const manualPeriodLabel = formatPacLabel(manualYear, manualPac);
+  const manualWindowInfo = useMemo(
+    () => getManualPlanningWindowInfo(manualStartDate),
+    [manualStartDate]
+  );
+
+  const matchingExistingPlanForManual = useMemo(() => {
+    if (editingManualPlanId) {
+      return plans.find((p) => p.id === editingManualPlanId) ?? null;
+    }
+    return plans.find((p) => p.label.toUpperCase() === manualPeriodLabel.toUpperCase()) ?? null;
+  }, [editingManualPlanId, plans, manualPeriodLabel]);
+
+  const manualEffectiveOrderIndex = useMemo(() => {
+    if (matchingExistingPlanForManual) return matchingExistingPlanForManual.orderIndex;
+    const targetSortKey = manualYear * 10 + manualPac;
+    const earlierPlans = plans.filter((p) => {
+      const parsed = parsePeriodLabel(p.label);
+      if (!parsed) return true;
+      return parsed.year * 10 + parsed.pac < targetSortKey;
+    });
+    if (earlierPlans.length === 0) return 0;
+    return Math.max(...earlierPlans.map((p) => p.orderIndex)) + 1;
+  }, [matchingExistingPlanForManual, plans, manualYear, manualPac]);
+
+  const manualCompletedBefore = useMemo(() => {
+    const targetSortKey = manualYear * 10 + manualPac;
+    const earlierOrderPlans = plans.filter((p) => {
+      if (matchingExistingPlanForManual && p.id === matchingExistingPlanForManual.id) return false;
+      const parsed = parsePeriodLabel(p.label);
+      if (parsed) {
+        return parsed.year * 10 + parsed.pac < targetSortKey;
+      }
+      return p.orderIndex < manualEffectiveOrderIndex;
+    });
+    return getCompletedCodesBeforePeriod(
+      courses,
+      earlierOrderPlans.map((p, idx) => ({ ...p, orderIndex: idx })),
+      earlierOrderPlans.length
+    );
+  }, [courses, plans, matchingExistingPlanForManual, manualYear, manualPac, manualEffectiveOrderIndex]);
+
+  const scheduledInOtherPeriodsMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const excludeId = matchingExistingPlanForManual?.id ?? null;
+    for (const p of plans) {
+      if (excludeId && p.id === excludeId) continue;
+      for (const cid of p.courseIds) {
+        const c = courseById.get(cid);
+        if (c) map.set(normalizeCodeKey(c.code), p.label);
+      }
+    }
+    return map;
+  }, [plans, matchingExistingPlanForManual, courseById]);
+
+  const manualSelectedCourses = useMemo(
+    () =>
+      manualSelectedIds
+        .map((id) => courseById.get(id))
+        .filter((c): c is CourseRecord => Boolean(c)),
+    [manualSelectedIds, courseById]
+  );
+
+  const manualSelectedUv = useMemo(
+    () => manualSelectedCourses.reduce((sum, c) => sum + c.uv, 0),
+    [manualSelectedCourses]
+  );
+
+  const manualSelectedStats = useMemo(() => {
+    let easy = 0;
+    let medium = 0;
+    let hard = 0;
+    let important = 0;
+    let filler = 0;
+    for (const c of manualSelectedCourses) {
+      if (c.difficulty === 'facil') easy++;
+      else if (c.difficulty === 'dificil') hard++;
+      else medium++;
+      const imp = importanceMap.get(c.id);
+      if (imp?.level === 'relleno') filler++;
+      else important++;
+    }
+    return { easy, medium, hard, important, filler };
+  }, [manualSelectedCourses, importanceMap]);
+
+  // Eligible course pool strictly scoped to the 3 academic periods of the active year
+  const threePeriodPool = useMemo(
+    () =>
+      getThreePeriodManualCoursePool(courses, plans, upcomingPacWindows, {
+        selectedPeriodIndex: manualSlotIndex,
+        respectPrerequisites,
+        maxUvPerPeriod,
+      }),
+    [courses, plans, upcomingPacWindows, manualSlotIndex, respectPrerequisites, maxUvPerPeriod]
+  );
+
+  const manualFilteredCandidates: ThreePeriodManualCourseItem[] = useMemo(() => {
+    const q = manualSearch.trim().toLowerCase();
+    return threePeriodPool.items
+      .filter((item) => {
+        const c = item.course;
+        if (manualPeriodSlotFilter !== 'all' && item.earliestPeriodIndex !== manualPeriodSlotFilter) {
+          return false;
+        }
+        if (manualDiffFilter !== 'all' && c.difficulty !== manualDiffFilter) return false;
+        if (manualImportanceFilter !== 'all') {
+          const level = importanceMap.get(c.id)?.level ?? 'importante';
+          if (level !== manualImportanceFilter) return false;
+        }
+        if (q) {
+          const hay = `${c.code} ${c.name}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aSelected = manualSelectedIds.includes(a.course.id) ? 0 : 1;
+        const bSelected = manualSelectedIds.includes(b.course.id) ? 0 : 1;
+        if (aSelected !== bSelected) return aSelected - bSelected;
+        const aBlocked = respectPrerequisites && !a.eligibleInSelectedPeriod ? 1 : 0;
+        const bBlocked = respectPrerequisites && !b.eligibleInSelectedPeriod ? 1 : 0;
+        if (aBlocked !== bBlocked) return aBlocked - bBlocked;
+        if (a.earliestPeriodIndex !== b.earliestPeriodIndex) {
+          return a.earliestPeriodIndex - b.earliestPeriodIndex;
+        }
+        const aImp = importanceMap.get(a.course.id)?.level === 'importante' ? 0 : 1;
+        const bImp = importanceMap.get(b.course.id)?.level === 'importante' ? 0 : 1;
+        if (aImp !== bImp) return aImp - bImp;
+        if (a.course.blockOrder !== b.course.blockOrder) {
+          return a.course.blockOrder - b.course.blockOrder;
+        }
+        return a.course.code.localeCompare(b.course.code);
+      });
+  }, [
+    threePeriodPool.items,
+    manualPeriodSlotFilter,
+    manualDiffFilter,
+    manualImportanceFilter,
+    manualSearch,
+    importanceMap,
+    manualSelectedIds,
+    respectPrerequisites,
+  ]);
+
+  const manualCanSaveNow =
+    manualWindowInfo.status === 'open' ||
+    manualWindowInfo.status === 'started' ||
+    allowEarlyDraftBeforeWindow;
+
+  const selectManualSlot = (slotIdx: 0 | 1 | 2, scrollIntoView = false) => {
+    const slot = upcomingPacWindows[slotIdx];
+    if (!slot) return;
+    const existing = plans.find((p) => p.label.toUpperCase() === slot.label.toUpperCase()) ?? null;
+    setBuilderMode('manual');
+    setManualSlotIndex(slotIdx);
+    setManualFeedback(null);
+    setManualSearch('');
+    setManualDiffFilter('all');
+    setManualImportanceFilter('all');
+    setManualPeriodSlotFilter('all');
+    if (existing) {
+      setEditingManualPlanId(existing.id);
+      setManualStartDate(existing.periodStartDate || slot.periodStartDate);
+      setManualNotes(existing.notes || '');
+      setManualSelectedIds([...existing.courseIds]);
+    } else {
+      setEditingManualPlanId(null);
+      setManualStartDate(slot.periodStartDate);
+      setManualNotes('');
+      setManualSelectedIds([]);
+    }
+    if (scrollIntoView) {
+      manualSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const openManualBuilderForPac = (year: number, pac: 1 | 2 | 3) => {
+    const foundIdx = upcomingPacWindows.findIndex((w) => w.year === year && w.pac === pac);
+    selectManualSlot((foundIdx >= 0 ? foundIdx : 0) as 0 | 1 | 2, true);
+  };
+
+  const openManualBuilderForExistingPeriod = (period: StudyPlanPeriod) => {
+    const foundIdx = upcomingPacWindows.findIndex(
+      (w) => w.label.toUpperCase() === period.label.toUpperCase()
+    );
+    if (foundIdx < 0) return;
+    selectManualSlot(foundIdx as 0 | 1 | 2, true);
+  };
+
+  const handleToggleManualCourse = (course: CourseRecord) => {
+    const alreadySelected = manualSelectedIds.includes(course.id);
+    if (alreadySelected) {
+      setManualSelectedIds((prev) => prev.filter((id) => id !== course.id));
+      return;
+    }
+    if (manualSelectedIds.length >= 10) return;
+    if (manualSelectedCourses.length > 0 && manualSelectedUv + course.uv > maxUvPerPeriod) {
+      return;
+    }
+    if (respectPrerequisites) {
+      const unmet = getCourseUnmetPrerequisites(course, manualCompletedBefore, knownNormCodes);
+      if (unmet.length > 0) return;
+    }
+    setManualSelectedIds((prev) => [...prev, course.id]);
+  };
+
+  const handleSuggestManualSelection = () => {
+    const eligiblePool = threePeriodPool.items
+      .filter((item) => {
+        if (scheduledInOtherPeriodsMap.has(normalizeCodeKey(item.course.code))) return false;
+        if (respectPrerequisites) return item.eligibleInSelectedPeriod;
+        return true;
+      })
+      .map((item) => item.course);
+    const suggested = selectCoursesForPeriod(
+      eligiblePool,
+      defaultTotal,
+      targetEasy,
+      targetMedium,
+      targetHard,
+      undefined,
+      maxUvPerPeriod
+    );
+    setManualSelectedIds(suggested.map((c) => c.id));
+    setManualFeedback(
+      suggested.length > 0
+        ? `Se preseleccionaron ${suggested.length} asignaturas de la lista habilitada para ${manualPeriodLabel}. Ajústalas a tu conveniencia antes de guardar.`
+        : `No se encontraron asignaturas habilitadas disponibles para sugerir en ${manualPeriodLabel}.`
+    );
+  };
+
+  const handleSaveManualPeriod = async () => {
+    if (!manualCanSaveNow) return;
+    setSavingManual(true);
+    setManualFeedback(null);
+    try {
+      const selectedIdSet = new Set(manualSelectedIds);
+      const selectedNormSet = new Set(
+        manualSelectedCourses.map((c) => normalizeCodeKey(c.code))
+      );
+
+      // Remove any course that the user reassigned here from other planned periods
+      const otherPlansCleaned = plans
+        .filter((p) => !matchingExistingPlanForManual || p.id !== matchingExistingPlanForManual.id)
+        .map((p) => ({
+          ...p,
+          courseIds: p.courseIds.filter((cid) => {
+            if (selectedIdSet.has(cid)) return false;
+            const c = courseById.get(cid);
+            if (c && selectedNormSet.has(normalizeCodeKey(c.code))) return false;
+            return true;
+          }),
+        }));
+
+      const targetTotalCount = Math.max(1, manualSelectedCourses.length || defaultTotal);
+      const easyC = manualSelectedCourses.filter((c) => c.difficulty === 'facil').length;
+      const medC = manualSelectedCourses.filter((c) => c.difficulty === 'media').length;
+      const hardC = manualSelectedCourses.filter((c) => c.difficulty === 'dificil').length;
+
+      const updatedPeriod: GeneratedPeriodDraft = {
+        id: matchingExistingPlanForManual?.id || `${manualYear}-${manualPac}PAC-MAN-${Date.now().toString(36)}`,
+        label: manualPeriodLabel,
+        orderIndex: matchingExistingPlanForManual?.orderIndex ?? manualEffectiveOrderIndex,
+        targetTotal: targetTotalCount,
+        targetEasy: manualSelectedCourses.length > 0 ? easyC : targetEasy,
+        targetMedium: manualSelectedCourses.length > 0 ? medC : targetMedium,
+        targetHard: manualSelectedCourses.length > 0 ? hardC : targetHard,
+        courseIds: manualSelectedCourses.map((c) => c.id),
+        creationMode: 'manual',
+        periodStartDate: manualStartDate,
+        notes: manualNotes.trim(),
+      };
+
+      const combinedDrafts: GeneratedPeriodDraft[] = [
+        ...otherPlansCleaned.map((p) => ({
+          id: p.id,
+          label: p.label,
+          orderIndex: p.orderIndex,
+          targetTotal: p.targetTotal,
+          targetEasy: p.targetEasy,
+          targetMedium: p.targetMedium,
+          targetHard: p.targetHard,
+          courseIds: p.courseIds,
+          creationMode: p.creationMode ?? 'auto',
+          periodStartDate: p.periodStartDate || '',
+          notes: p.notes || '',
+        })),
+        updatedPeriod,
+      ]
+        .sort((a, b) => {
+          const pa = parsePeriodLabel(a.label);
+          const pb = parsePeriodLabel(b.label);
+          if (pa && pb) {
+            const diff = pa.year * 10 + pa.pac - (pb.year * 10 + pb.pac);
+            if (diff !== 0) return diff;
+          }
+          return a.orderIndex - b.orderIndex;
+        })
+        .map((draft, idx) => ({
+          ...draft,
+          orderIndex: idx,
+        }));
+
+      await onSaveGeneratedPlan(combinedDrafts);
+      setEditingManualPlanId(null);
+      setManualSelectedIds([]);
+      setManualNotes('');
+      setManualFeedback(
+        `Período manual ${manualPeriodLabel} guardado (${manualSelectedCourses.length} clases · ${manualSelectedUv} UV).`
+      );
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
+  const handleCompleteRemainingAutomatically = async () => {
+    if (pendingCourses.length === 0) return;
+    setCompletingAuto(true);
+    setManualFeedback(null);
+    try {
+      const drafts = completePlanAutomaticallyAfterManual(courses, plans, {
+        fallbackStartYear: startYear,
+        fallbackStartPac: startPac,
+        defaultTotal,
+        defaultEasy: targetEasy,
+        defaultMedium: targetMedium,
+        defaultHard: targetHard,
+        respectPrerequisites,
+        maxUvPerPeriod,
+      });
+      await onSaveGeneratedPlan(drafts);
+      setConfirmDeleteAll(false);
+    } finally {
+      setCompletingAuto(false);
+    }
+  };
+
   const handleGenerateFullPlan = async () => {
     if (pendingCourses.length === 0) return;
     setGenerating(true);
+    setManualFeedback(null);
     try {
       const drafts = generateStudyPlan(courses, {
         startYear,
@@ -181,6 +602,7 @@ export function StudyPlanView({
         maxUvPerPeriod,
       });
       await onSaveGeneratedPlan(drafts);
+      setEditingManualPlanId(null);
       setConfirmDeleteAll(false);
     } finally {
       setGenerating(false);
@@ -191,12 +613,24 @@ export function StudyPlanView({
     if (pendingCourses.length === 0) return;
     setUpdatingPlan(true);
     try {
-      const drafts = refreshStudyPlanKeepingStructure(
-        courses,
-        plans,
-        respectPrerequisites,
-        maxUvPerPeriod
-      );
+      const drafts =
+        manualPeriodCount > 0
+          ? completePlanAutomaticallyAfterManual(courses, plans, {
+              fallbackStartYear: startYear,
+              fallbackStartPac: startPac,
+              defaultTotal,
+              defaultEasy: targetEasy,
+              defaultMedium: targetMedium,
+              defaultHard: targetHard,
+              respectPrerequisites,
+              maxUvPerPeriod,
+            })
+          : refreshStudyPlanKeepingStructure(
+              courses,
+              plans,
+              respectPrerequisites,
+              maxUvPerPeriod
+            );
       await onSaveGeneratedPlan(drafts);
       setConfirmDeleteAll(false);
     } finally {
@@ -208,6 +642,8 @@ export function StudyPlanView({
     setDeletingAll(true);
     try {
       await onDeleteAllPlans();
+      setEditingManualPlanId(null);
+      setManualSelectedIds([]);
       setConfirmDeleteAll(false);
     } finally {
       setDeletingAll(false);
@@ -262,6 +698,8 @@ export function StudyPlanView({
       targetMedium,
       targetHard,
       courseIds: autoSelected.map((c) => c.id),
+      creationMode: 'auto',
+      periodStartDate: getEstimatedUnahPacStartDate(year, pac),
     });
   };
 
@@ -445,6 +883,100 @@ export function StudyPlanView({
         </div>
       )}
 
+      {/* 2-Month Pre-Period Manual Planning Window Strip */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CalendarClock className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Ventana de Planificación Manual ({MANUAL_PLANNING_LEAD_MONTHS} meses antes del período)
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Ajusta manualmente tus asignaturas desde {MANUAL_PLANNING_LEAD_MONTHS} meses antes del inicio de cada PAC según tu horario y conveniencia, manteniendo siempre disponible la generación automática.
+              </p>
+            </div>
+          </div>
+          {openWindowSuggestion && (
+            <button
+              type="button"
+              onClick={() =>
+                openManualBuilderForPac(
+                  openWindowSuggestion.year,
+                  openWindowSuggestion.pac
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <PencilLine className="w-3.5 h-3.5" />
+              Planificar {openWindowSuggestion.label}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-3">
+          {upcomingPacWindows.map((item) => {
+            const existingForPac = plans.find(
+              (p) => p.label.toUpperCase() === item.label.toUpperCase()
+            );
+            const isOpen = item.windowInfo.status === 'open';
+            return (
+              <div
+                key={item.label}
+                className="py-2.5 md:py-0 md:px-4 first:md:pl-0 last:md:pr-0 flex flex-col justify-between gap-2"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {item.label}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold tabular-nums whitespace-nowrap ${
+                        isOpen
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : item.windowInfo.status === 'started'
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {isOpen
+                        ? 'Ventana abierta'
+                        : item.windowInfo.status === 'started'
+                          ? 'En curso'
+                          : `Abre en ${item.windowInfo.daysUntilWindowOpen} d`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    Inicio: {formatShortSpanishDate(item.periodStartDate)} · Ajuste desde{' '}
+                    {formatShortSpanishDate(item.windowInfo.windowOpenDate)}
+                  </p>
+                  {existingForPac && (
+                    <p className="text-[11px] text-sky-700 dark:text-sky-400 font-medium tabular-nums">
+                      {existingForPac.creationMode === 'manual' ? 'Manual' : 'Automático'} ·{' '}
+                      {existingForPac.courseIds.length} clases asignadas
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => openManualBuilderForPac(item.year, item.pac)}
+                    className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap"
+                  >
+                    {existingForPac
+                      ? 'Ajustar manualmente'
+                      : isOpen
+                        ? 'Crear plan manual ahora'
+                        : 'Preparar borrador manual'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Active In-Progress Period Foundation Card */}
       {inProgressImpacts.length > 0 && (
         <section className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/70 rounded-xl overflow-hidden">
@@ -542,167 +1074,704 @@ export function StudyPlanView({
         </section>
       )}
 
-      {/* Period Generator & Plan Actions Controls */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+      {/* Period Generator & Manual Builder Section */}
+      <section
+        ref={manualSectionRef}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Configurador de Plan de Estudio por Período (PAC)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Respeta estrictamente prerrequisitos del pensum, orden por bloques, equivalencias y tope de Unidades Valorativas (UV) por período.
+              Elige entre generar tu ruta automáticamente o armar manualmente cada período desde 2 meses antes de iniciar, respetando requisitos y límite de UV.
             </p>
           </div>
-          <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
-            <strong className="font-mono text-slate-900 dark:text-slate-100">{pendingCourses.length}</strong> unidades por cursar
+
+          {/* Interactive Mode Switcher: Automatic vs Manual (2 months ahead) */}
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div
+              className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
+              role="tablist"
+              aria-label="Modo de planificación"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={builderMode === 'auto'}
+                onClick={() => setBuilderMode('auto')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  builderMode === 'auto'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                Plan Automático
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={builderMode === 'manual'}
+                onClick={() => selectManualSlot(manualSlotIndex, false)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  builderMode === 'manual'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <PencilLine className="w-3.5 h-3.5" />
+                Plan Manual (2 meses antes)
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+              <strong className="font-mono text-slate-900 dark:text-slate-100">
+                {pendingCourses.length}
+              </strong>{' '}
+              unidades por cursar
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-nowrap lg:items-end gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-          <div className="col-span-2 sm:col-span-1 lg:w-44 lg:shrink-0">
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
-              Período inicial
-            </label>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min={2025}
-                max={2035}
-                value={startYear}
-                onChange={(e) => {
-                  userEditedStartRef.current = true;
-                  setStartYear(Number(e.target.value) || defaultNextPeriod.year);
-                }}
-                className="w-[66px] px-2 py-1.5 text-[11px] font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-              />
+        {builderMode === 'auto' ? (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-nowrap lg:items-end gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+              <div className="col-span-2 sm:col-span-1 lg:w-44 lg:shrink-0">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
+                  Período inicial
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={2025}
+                    max={2035}
+                    value={startYear}
+                    onChange={(e) => {
+                      userEditedStartRef.current = true;
+                      setStartYear(Number(e.target.value) || defaultNextPeriod.year);
+                    }}
+                    className="w-[66px] px-2 py-1.5 text-[11px] font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                  <select
+                    value={startPac}
+                    onChange={(e) => {
+                      userEditedStartRef.current = true;
+                      setStartPac(Number(e.target.value) as 1 | 2 | 3);
+                    }}
+                    className="flex-1 min-w-[74px] px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  >
+                    <option value={1}>I PAC</option>
+                    <option value={2}>II PAC</option>
+                    <option value={3}>III PAC</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="col-span-2 sm:col-span-2 lg:flex-1 lg:min-w-[165px]">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
+                  Límite UV / período
+                </label>
+                <select
+                  value={maxUvPerPeriod}
+                  onChange={(e) =>
+                    setMaxUvPerPeriod(Number(e.target.value) || DEFAULT_UNAH_MAX_UV_PER_PERIOD)
+                  }
+                  className="w-full px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                >
+                  {UV_LIMIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="lg:w-[104px] lg:shrink-0">
+                <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1 whitespace-nowrap">
+                  Fáciles
+                </label>
+                <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setTargetEasy(Math.max(0, targetEasy - 1))}
+                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    -
+                  </button>
+                  <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {targetEasy}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTargetEasy(Math.min(6, targetEasy + 1))}
+                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:w-[104px] lg:shrink-0">
+                <label className="block text-[11px] font-semibold text-amber-700 dark:text-amber-400 mb-1 whitespace-nowrap">
+                  Medias
+                </label>
+                <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setTargetMedium(Math.max(0, targetMedium - 1))}
+                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    -
+                  </button>
+                  <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {targetMedium}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTargetMedium(Math.min(6, targetMedium + 1))}
+                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:w-[104px] lg:shrink-0">
+                <label className="block text-[11px] font-semibold text-rose-700 dark:text-rose-400 mb-1 whitespace-nowrap">
+                  Difíciles
+                </label>
+                <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setTargetHard(Math.max(0, targetHard - 1))}
+                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    -
+                  </button>
+                  <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {targetHard}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTargetHard(Math.min(6, targetHard + 1))}
+                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="col-span-2 sm:col-span-3 lg:w-auto lg:shrink-0 flex flex-col justify-end">
+                <div className="text-[11px] text-slate-600 dark:text-slate-300 mb-1 tabular-nums whitespace-nowrap">
+                  Meta:{' '}
+                  <strong className="font-mono text-slate-900 dark:text-slate-100">
+                    {defaultTotal} clases
+                  </strong>
+                </div>
+                <button
+                  type="button"
+                  disabled={generating || pendingCourses.length === 0}
+                  onClick={handleGenerateFullPlan}
+                  className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {generating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  )}
+                  Generar Plan
+                </button>
+              </div>
+            </div>
+
+            {manualPeriodCount > 0 && unscheduledPending.length > 0 && (
+              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p className="text-slate-600 dark:text-slate-300">
+                  Tienes <strong className="font-mono">{manualPeriodCount}</strong>{' '}
+                  {manualPeriodCount === 1 ? 'período manual' : 'períodos manuales'} guardado
+                  {manualPeriodCount === 1 ? '' : 's'}. Puedes completar el resto de tus clases pendientes automáticamente sin alterar tus ajustes manuales.
+                </p>
+                <button
+                  type="button"
+                  disabled={completingAuto}
+                  onClick={handleCompleteRemainingAutomatically}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {completingAuto ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  Completar resto automáticamente
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          /* Manual Period Builder (strictly 3 academic periods covering the active year) */
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                <strong className="text-slate-900 dark:text-slate-100">
+                  Plan Manual · {activeManualYearLabel} (3 períodos habilitados)
+                </strong>{' '}
+                — La lista habilitada muestra únicamente las{' '}
+                <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {threePeriodPool.items.length}
+                </strong>{' '}
+                asignaturas elegibles para los 3 períodos de este año
+                {threePeriodPool.excludedFutureCount > 0 ? (
+                  <>
+                    {' '}
+                    ({threePeriodPool.excludedFutureCount} de años posteriores ocultas).
+                  </>
+                ) : (
+                  '.'
+                )}
+              </div>
+              {editingManualPlanId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingManualPlanId(null);
+                    setManualSelectedIds([]);
+                    setManualNotes('');
+                    setManualFeedback(null);
+                  }}
+                  className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
+                >
+                  Restablecer selección
+                </button>
+              )}
+            </div>
+
+            {/* 3-Period Annual Selector (Strictly the 3 PACs of the current planning year) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {upcomingPacWindows.map((slot, idx) => {
+                const slotIdx = idx as 0 | 1 | 2;
+                const isActive = manualSlotIndex === slotIdx;
+                const savedForSlot = plans.find(
+                  (p) => p.label.toUpperCase() === slot.label.toUpperCase()
+                );
+                const savedUv = savedForSlot
+                  ? savedForSlot.courseIds.reduce((sum, cid) => sum + (courseById.get(cid)?.uv ?? 0), 0)
+                  : 0;
+                const isOpen = slot.windowInfo.status === 'open';
+
+                return (
+                  <button
+                    key={slot.label}
+                    type="button"
+                    onClick={() => selectManualSlot(slotIdx, false)}
+                    className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-400 dark:border-sky-600'
+                        : 'bg-white dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        {idx + 1}. {slot.label}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold tabular-nums whitespace-nowrap ${
+                          isOpen
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {isOpen ? 'Abierta' : formatShortSpanishDate(slot.windowInfo.windowOpenDate)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                      {savedForSlot
+                        ? `${savedForSlot.courseIds.length} clases · ${savedUv} UV (${savedForSlot.creationMode === 'manual' ? 'Manual' : 'Auto'})`
+                        : `${threePeriodPool.countByPeriod[slotIdx]} clases se habilitan aquí`}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Selected Period Start Date, UV Limit & Convenience Notes */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Inicio de {manualPeriodLabel}
+                </label>
+                <input
+                  type="date"
+                  value={manualStartDate}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setManualStartDate(e.target.value);
+                      setManualFeedback(null);
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Límite UV / período
+                </label>
+                <select
+                  value={maxUvPerPeriod}
+                  onChange={(e) =>
+                    setMaxUvPerPeriod(Number(e.target.value) || DEFAULT_UNAH_MAX_UV_PER_PERIOD)
+                  }
+                  className="w-full px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                >
+                  {UV_LIMIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Nota de conveniencia (opcional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={140}
+                  value={manualNotes}
+                  onChange={(e) => setManualNotes(e.target.value)}
+                  placeholder="Ej. Horario nocturno, carga ligera..."
+                  className="w-full px-2.5 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-lg"
+                />
+              </div>
+            </div>
+
+            {/* 2-Month Anticipation Window Status Bar */}
+            <div
+              className={`rounded-lg border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                manualWindowInfo.status === 'open'
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
+                  : manualWindowInfo.status === 'upcoming'
+                    ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
+                    : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-semibold tabular-nums">
+                  Apertura recomendada (2 meses antes):{' '}
+                  {formatShortSpanishDate(manualWindowInfo.windowOpenDate)} ·{' '}
+                  {manualWindowInfo.statusLabel}
+                </p>
+                <p className="text-[11px] opacity-90">
+                  {manualWindowInfo.status === 'open'
+                    ? `Estás dentro de los 2 meses previos al inicio de ${manualPeriodLabel} (${formatShortSpanishDate(manualWindowInfo.periodStartDate)}). Ajusta tu matrícula a conveniencia.`
+                    : manualWindowInfo.status === 'upcoming'
+                      ? `La ventana estándar de 2 meses antes abre el ${formatShortSpanishDate(manualWindowInfo.windowOpenDate)}. Activa el borrador anticipado si deseas planificar ${manualPeriodLabel} ahora.`
+                      : `La fecha estimada de inicio (${formatShortSpanishDate(manualWindowInfo.periodStartDate)}) ya pasó. Puedes actualizar la fecha si el calendario UNAH cambió.`}
+                </p>
+              </div>
+
+              {manualWindowInfo.status === 'upcoming' && (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={allowEarlyDraftBeforeWindow}
+                    onChange={(e) => setAllowEarlyDraftBeforeWindow(e.target.checked)}
+                    className="rounded border-amber-400 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span>Habilitar borrador anticipado</span>
+                </label>
+              )}
+            </div>
+
+            {/* Live Selection Summary + Quick Actions */}
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  Seleccionadas para {manualPeriodLabel}:{' '}
+                  <span className="font-mono">{manualSelectedCourses.length}</span>
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    manualSelectedUv > maxUvPerPeriod
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {manualSelectedUv}/{maxUvPerPeriod} UV
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  Fáciles: {manualSelectedStats.easy}
+                </span>
+                <span className="text-amber-700 dark:text-amber-400">
+                  Medias: {manualSelectedStats.medium}
+                </span>
+                <span className="text-rose-700 dark:text-rose-400">
+                  Difíciles: {manualSelectedStats.hard}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="text-indigo-700 dark:text-indigo-300">
+                  Importantes: {manualSelectedStats.important}
+                </span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Relleno: {manualSelectedStats.filler}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSuggestManualSelection}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  Sugerir base
+                </button>
+                {manualSelectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setManualSelectedIds([])}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Limpiar selección
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Search & Filters for the 3-Period Enabled Course List */}
+            <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={manualSearch}
+                  onChange={(e) => setManualSearch(e.target.value)}
+                  placeholder="Buscar en la lista habilitada de 3 períodos por código o nombre..."
+                  className="w-full pl-8 pr-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-lg"
+                />
+              </div>
+
               <select
-                value={startPac}
+                value={manualPeriodSlotFilter === 'all' ? 'all' : String(manualPeriodSlotFilter)}
                 onChange={(e) => {
-                  userEditedStartRef.current = true;
-                  setStartPac(Number(e.target.value) as 1 | 2 | 3);
+                  const val = e.target.value;
+                  setManualPeriodSlotFilter(
+                    val === 'all' ? 'all' : (Number(val) as 0 | 1 | 2)
+                  );
                 }}
-                className="flex-1 min-w-[74px] px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                aria-label="Filtrar por período habilitado del año"
+                className="px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
               >
-                <option value={1}>I PAC</option>
-                <option value={2}>II PAC</option>
-                <option value={3}>III PAC</option>
+                <option value="all">
+                  Los 3 períodos ({threePeriodPool.items.length})
+                </option>
+                {upcomingPacWindows.map((slot, idx) => (
+                  <option key={slot.label} value={String(idx)}>
+                    Desde {slot.label} ({threePeriodPool.countByPeriod[idx as 0 | 1 | 2]})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={manualDiffFilter}
+                onChange={(e) =>
+                  setManualDiffFilter(e.target.value as 'all' | DifficultyLevel)
+                }
+                aria-label="Filtrar por dificultad"
+                className="px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                <option value="all">Todas las dificultades</option>
+                <option value="facil">Solo Fáciles</option>
+                <option value="media">Solo Medias</option>
+                <option value="dificil">Solo Difíciles</option>
+              </select>
+
+              <select
+                value={manualImportanceFilter}
+                onChange={(e) =>
+                  setManualImportanceFilter(e.target.value as 'all' | CourseImportanceLevel)
+                }
+                aria-label="Filtrar por importancia"
+                className="px-2.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                <option value="all">Toda importancia</option>
+                <option value="importante">Importantes de la carrera</option>
+                <option value="relleno">De relleno / General</option>
               </select>
             </div>
-          </div>
 
-          <div className="col-span-2 sm:col-span-2 lg:flex-1 lg:min-w-[165px]">
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
-              Límite UV / período
-            </label>
-            <select
-              value={maxUvPerPeriod}
-              onChange={(e) => setMaxUvPerPeriod(Number(e.target.value) || DEFAULT_UNAH_MAX_UV_PER_PERIOD)}
-              className="w-full px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-            >
-              {UV_LIMIT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:w-[104px] lg:shrink-0">
-            <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1 whitespace-nowrap">
-              Fáciles
-            </label>
-            <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => setTargetEasy(Math.max(0, targetEasy - 1))}
-                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                -
-              </button>
-              <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {targetEasy}
-              </span>
-              <button
-                type="button"
-                onClick={() => setTargetEasy(Math.min(6, targetEasy + 1))}
-                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                +
-              </button>
-            </div>
-          </div>
-
-          <div className="lg:w-[104px] lg:shrink-0">
-            <label className="block text-[11px] font-semibold text-amber-700 dark:text-amber-400 mb-1 whitespace-nowrap">
-              Medias
-            </label>
-            <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => setTargetMedium(Math.max(0, targetMedium - 1))}
-                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                -
-              </button>
-              <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {targetMedium}
-              </span>
-              <button
-                type="button"
-                onClick={() => setTargetMedium(Math.min(6, targetMedium + 1))}
-                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                +
-              </button>
-            </div>
-          </div>
-
-          <div className="lg:w-[104px] lg:shrink-0">
-            <label className="block text-[11px] font-semibold text-rose-700 dark:text-rose-400 mb-1 whitespace-nowrap">
-              Difíciles
-            </label>
-            <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => setTargetHard(Math.max(0, targetHard - 1))}
-                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                -
-              </button>
-              <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {targetHard}
-              </span>
-              <button
-                type="button"
-                onClick={() => setTargetHard(Math.min(6, targetHard + 1))}
-                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                +
-              </button>
-            </div>
-          </div>
-
-          <div className="col-span-2 sm:col-span-3 lg:w-auto lg:shrink-0 flex flex-col justify-end">
-            <div className="text-[11px] text-slate-600 dark:text-slate-300 mb-1 tabular-nums whitespace-nowrap">
-              Meta:{' '}
-              <strong className="font-mono text-slate-900 dark:text-slate-100">{defaultTotal} clases</strong>
-            </div>
-            <button
-              type="button"
-              disabled={generating || pendingCourses.length === 0}
-              onClick={handleGenerateFullPlan}
-              className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
-            >
-              {generating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            {/* Interactive 3-Period Enabled Course Checklist */}
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg max-h-[360px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {manualFilteredCandidates.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No hay asignaturas habilitadas en los 3 períodos de {activeManualYearLabel} que coincidan con estos filtros.
+                </div>
               ) : (
-                <Wand2 className="w-3.5 h-3.5" />
-              )}
-              Generar Plan
-            </button>
-          </div>
-        </div>
+                manualFilteredCandidates.map((item) => {
+                  const course = item.course;
+                  const isSelected = manualSelectedIds.includes(course.id);
+                  const unmet = item.unmetForSelectedPeriod;
+                  const blockedByPrereq = !isSelected && respectPrerequisites && unmet.length > 0;
+                  const exceedsUv =
+                    !isSelected &&
+                    manualSelectedCourses.length > 0 &&
+                    manualSelectedUv + course.uv > maxUvPerPeriod;
+                  const assignedOtherLabel = scheduledInOtherPeriodsMap.get(
+                    normalizeCodeKey(course.code)
+                  );
+                  const imp = importanceMap.get(course.id);
+                  const disabled = blockedByPrereq || exceedsUv;
 
+                  return (
+                    <label
+                      key={course.id}
+                      className={`px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                        isSelected
+                          ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                          : disabled
+                            ? 'opacity-65 bg-slate-50/40 dark:bg-slate-900/40 cursor-not-allowed'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          disabled={disabled}
+                          onChange={() => handleToggleManualCourse(course)}
+                          className="mt-1 rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-600 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs flex-wrap">
+                            <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                              {course.code}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {course.uv} UV
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Bloque {course.blockOrder}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <DifficultyText difficulty={course.difficulty} showIcon={false} />
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            {imp?.level === 'relleno' ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                <Layers className="w-3 h-3 shrink-0" />
+                                Relleno / General
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                <Target className="w-3 h-3 shrink-0" />
+                                Importante
+                              </span>
+                            )}
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                              Habilitada desde {item.earliestPeriodLabel}
+                            </span>
+                          </div>
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                            {course.name}
+                          </p>
+                          {unmet.length > 0 && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                              Para llevarla en {manualPeriodLabel} requiere antes: {unmet.join(', ')} (disponible en {item.earliestPeriodLabel})
+                            </p>
+                          )}
+                          {assignedOtherLabel && !isSelected && (
+                            <p className="text-[11px] text-sky-700 dark:text-sky-400 mt-0.5">
+                              Actualmente en {assignedOtherLabel} (si la seleccionas se moverá a {manualPeriodLabel})
+                            </p>
+                          )}
+                          {exceedsUv && (
+                            <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
+                              Excede el límite de {maxUvPerPeriod} UV ({manualSelectedUv + course.uv} UV)
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <span className="text-[11px] font-semibold whitespace-nowrap shrink-0">
+                        {isSelected ? (
+                          <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400">
+                            <Check className="w-3.5 h-3.5" />
+                            En {manualPeriodLabel}
+                          </span>
+                        ) : blockedByPrereq ? (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            Desde {item.earliestPeriodLabel.replace(/^\d{4}\s*-\s*/, '')}
+                          </span>
+                        ) : exceedsUv ? (
+                          <span className="text-rose-600 dark:text-rose-400">Sin cupo UV</span>
+                        ) : (
+                          <span className="text-emerald-700 dark:text-emerald-400">Habilitada</span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            {manualFeedback && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                {manualFeedback}
+              </p>
+            )}
+
+            {/* Manual Builder Action Row */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {matchingExistingPlanForManual
+                  ? `Al guardar se actualizará el período ${manualPeriodLabel} como plan manual sin sobrescribir tus otros períodos.`
+                  : `Al guardar se añadirá ${manualPeriodLabel} como período manual ordenado cronológicamente.`}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {plans.length > 0 && unscheduledPending.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={completingAuto}
+                    onClick={handleCompleteRemainingAutomatically}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {completingAuto ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Wand2 className="w-3.5 h-3.5" />
+                    )}
+                    Completar resto en automático
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={savingManual || !manualCanSaveNow || manualSelectedCourses.length === 0}
+                  onClick={handleSaveManualPeriod}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {savingManual ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  {matchingExistingPlanForManual
+                    ? `Guardar cambios de ${manualPeriodLabel}`
+                    : `Guardar Período Manual (${manualSelectedCourses.length})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Shared Prerequisites & Plan Toolbar */}
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
           <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer min-w-0">
             <input
@@ -728,7 +1797,7 @@ export function StudyPlanView({
                   ) : (
                     <RefreshCw className="w-3 h-3" />
                   )}
-                  Actualizar Plan
+                  {manualPeriodCount > 0 ? 'Actualizar resto auto' : 'Actualizar Plan'}
                 </button>
 
                 {confirmDeleteAll ? (
@@ -769,7 +1838,7 @@ export function StudyPlanView({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <CalendarPlus className="w-3 h-3" />
-              Agregar Período
+              Agregar Período Auto
             </button>
           </div>
         </div>
@@ -781,13 +1850,15 @@ export function StudyPlanView({
           <span>
             Tienes <strong className="font-mono">{unscheduledPending.length}</strong> unidades pendientes sin asignar todavía.
           </span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={handleRefreshExistingPlan}
               className="font-semibold underline hover:text-amber-950 dark:hover:text-amber-200"
             >
-              Reajustar todo el plan con requisitos
+              {manualPeriodCount > 0
+                ? 'Completar períodos restantes automáticamente'
+                : 'Reajustar todo el plan con requisitos'}
             </button>
             <button
               type="button"
@@ -804,11 +1875,12 @@ export function StudyPlanView({
       {plans.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Tu plan de estudio está listo para generarse
+            Tu plan de estudio está listo para armarse
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Ajusta cuántas clases fáciles, medias y difíciles quieres cursar desde{' '}
-            <strong>{formatPacLabel(startYear, startPac)}</strong> y presiona &ldquo;Generar Plan Automático&rdquo;. Las clases aprobadas, en curso y sus equivalencias quedarán excluidas automáticamente.
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+            Usa <strong>Plan Automático</strong> para generar todos tus períodos desde{' '}
+            <strong>{formatPacLabel(startYear, startPac)}</strong> o cambia a{' '}
+            <strong>Plan Manual (2 meses antes)</strong> para escoger tus clases a conveniencia para cada período.
           </p>
         </div>
       ) : (
@@ -841,15 +1913,41 @@ export function StudyPlanView({
               ? getCompletedCodesBeforePeriod(courses, plans, prevPeriod.orderIndex)
               : null;
 
+            const parsedPeriod = parsePeriodLabel(period.label);
+            const effectiveStartDate =
+              period.periodStartDate ||
+              (parsedPeriod
+                ? getEstimatedUnahPacStartDate(parsedPeriod.year, parsedPeriod.pac)
+                : '');
+            const periodWindow = effectiveStartDate
+              ? getManualPlanningWindowInfo(effectiveStartDate)
+              : null;
+            const isManual = period.creationMode === 'manual';
+
             return (
               <section
                 key={period.id}
                 className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col overflow-hidden"
               >
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{period.label}</h3>
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                          {period.label}
+                        </h3>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                        <span
+                          className={`text-[11px] font-semibold whitespace-nowrap ${
+                            isManual
+                              ? 'text-sky-700 dark:text-sky-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {isManual ? 'Manual' : 'Automático'}
+                        </span>
+                      </div>
+
                       <p
                         className={`text-xs tabular-nums mt-0.5 ${
                           exceedsUv
@@ -860,13 +1958,49 @@ export function StudyPlanView({
                         {assignedCourses.length} de {period.targetTotal} unidades · {totalUv}/{maxUvPerPeriod} UV
                         {exceedsUv ? ' (excede límite)' : ''}
                       </p>
+
+                      {periodWindow && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                          Inicio: {formatShortSpanishDate(periodWindow.periodStartDate)} · Ajuste 2 meses antes:{' '}
+                          <span
+                            className={
+                              periodWindow.status === 'open'
+                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                : ''
+                            }
+                          >
+                            {formatShortSpanishDate(periodWindow.windowOpenDate)}
+                            {periodWindow.status === 'open' ? ' (abierta)' : ''}
+                          </span>
+                        </p>
+                      )}
+
+                      {period.notes?.trim() && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                          Nota: {period.notes}
+                        </p>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1.5">
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {upcomingPacWindows.some(
+                        (w) => w.label.toUpperCase() === period.label.toUpperCase()
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => openManualBuilderForExistingPeriod(period)}
+                          title="Editar manualmente las clases, fecha y notas de este período del año en curso"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-white dark:bg-slate-800 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg whitespace-nowrap"
+                        >
+                          <PencilLine className="w-3 h-3" />
+                          Editar manual
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleRebalanceSinglePeriod(period)}
                         title="Auto-llenar este período según su meta, requisitos y límite de UV"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"
                       >
                         <RefreshCw className="w-3 h-3" />
                         Auto-llenar
@@ -950,7 +2084,7 @@ export function StudyPlanView({
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
                   {assignedCourses.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                      Período sin asignaturas. Usa &ldquo;Agregar unidad&rdquo; o &ldquo;Auto-llenar&rdquo;.
+                      Período sin asignaturas. Usa &ldquo;Editar manual&rdquo;, &ldquo;Agregar unidad&rdquo; o &ldquo;Auto-llenar&rdquo;.
                     </div>
                   ) : (
                     assignedCourses.map((course) => {
@@ -967,6 +2101,7 @@ export function StudyPlanView({
                           prevCompletedBefore,
                           knownNormCodes
                         ).length > 0;
+                      const imp = importanceMap.get(course.id);
 
                       return (
                         <div
@@ -988,6 +2123,16 @@ export function StudyPlanView({
                               </span>
                               <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                               <DifficultyText difficulty={course.difficulty} showIcon={true} />
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                              <span
+                                className={`text-[11px] font-medium ${
+                                  imp?.level === 'relleno'
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : 'text-indigo-700 dark:text-indigo-300'
+                                }`}
+                              >
+                                {imp?.level === 'relleno' ? 'Relleno' : 'Importante'}
+                              </span>
                             </div>
                             <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                               {course.name}
