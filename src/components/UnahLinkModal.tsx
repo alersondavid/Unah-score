@@ -22,6 +22,10 @@ import type {
   UserProfile,
 } from '../types/academic';
 import type { VoaeActivitySummary } from './Art140Card';
+import type {
+  InstitutionalLoginResult,
+  UnifiedUnahExtractionPayload,
+} from './AuthView';
 import { QrEnrollmentPanel, type QrProfileExtractedInfo } from './QrEnrollmentPanel';
 
 export interface SyncCoursePayload {
@@ -87,6 +91,7 @@ interface UnahLinkModalProps {
   ) => Promise<void>;
   onQrProfileDataDetected?: (info: QrProfileExtractedInfo) => Promise<void>;
   onSwitchAccount?: () => Promise<void> | void;
+  onInstitutionalSwitch?: (result: InstitutionalLoginResult) => void;
 }
 
 interface LinkStatusResponse {
@@ -145,6 +150,7 @@ export function UnahLinkModal({
   onSyncQrCourses,
   onQrProfileDataDetected,
   onSwitchAccount,
+  onInstitutionalSwitch,
 }: UnahLinkModalProps) {
   const [activeAccessTab, setActiveAccessTab] = useState<'qr' | 'credentials'>(initialTab);
   const [accountNumber, setAccountNumber] = useState(() => {
@@ -273,7 +279,7 @@ export function UnahLinkModal({
     if (hasVerifiedBinding && boundAcct !== effectiveRegAcct) {
       setAccountConflict(true);
       setError(
-        `Esta cuenta (${displayEmail || 'actual'}) ya está asignada a la cuenta universitaria ${boundAcct}. Desvincula primero o usa "Cambiar cuenta".`
+        `Esta sesión pertenece a la cuenta universitaria ${boundAcct}. Para evitar cruzar datos personales, puedes abrir la cuenta ${effectiveRegAcct} en su propio perfil independiente.`
       );
       return;
     }
@@ -884,14 +890,93 @@ export function UnahLinkModal({
               {error && (
                 <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-3 py-2.5 space-y-2">
                   <p>{error}</p>
-                  {accountConflict && onSwitchAccount && (
-                    <button
-                      type="button"
-                      onClick={() => void onSwitchAccount()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-600 rounded-md transition-colors"
-                    >
-                      Cambiar a la otra cuenta
-                    </button>
+                  {accountConflict && (onInstitutionalSwitch || onSwitchAccount) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onInstitutionalSwitch &&
+                        /^\d{8,15}$/.test(accountNumber.replace(/\D/g, '').trim()) &&
+                        (registroPassword.length >= 4 || campusPassword.length >= 4) && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={async () => {
+                              setError(null);
+                              setSubmitting(true);
+                              try {
+                                const cleanAcct = accountNumber.replace(/\D/g, '').trim();
+                                const cleanPass = registroPassword || campusPassword;
+                                const prevEmail = (profile?.institutionalEmail || '').trim().toLowerCase();
+                                const typedCampusUser = unahUser.trim();
+                                const safeCampusUser =
+                                  typedCampusUser && typedCampusUser.toLowerCase() !== prevEmail
+                                    ? typedCampusUser
+                                    : cleanAcct;
+                                const resp = await fetch('/api/unah/institutional-login', {
+                                  method: 'POST',
+                                  credentials: 'same-origin',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    institutionalEmail: cleanAcct,
+                                    password: cleanPass,
+                                    registroPassword: registroPassword || cleanPass,
+                                    campusUser: safeCampusUser,
+                                    campusPassword: campusPassword || cleanPass,
+                                    ...(separateCampusPass && voaePassword.length >= 4
+                                      ? { voaePassword }
+                                      : {}),
+                                    accountNumber: cleanAcct,
+                                    existingCourses: [],
+                                  }),
+                                });
+                                const data = (await resp.json()) as UnifiedUnahExtractionPayload & {
+                                  instId?: string;
+                                  institutionalToken?: string;
+                                  error?: string;
+                                };
+                                if (!resp.ok || !data.institutionalToken || !data.instId) {
+                                  throw new Error(
+                                    data.error ||
+                                      'No se pudo verificar la cuenta UNAH ingresada.'
+                                  );
+                                }
+                                onClose();
+                                onInstitutionalSwitch({
+                                  instId: data.instId,
+                                  institutionalToken: data.institutionalToken,
+                                  email: data.institutionalEmail || '',
+                                  accountNumber: data.accountNumber || cleanAcct,
+                                  identityNumber: data.identityNumber || '',
+                                  extraction: data,
+                                });
+                              } catch (err) {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'No se pudo abrir la otra cuenta UNAH.'
+                                );
+                              } finally {
+                                setSubmitting(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-sky-700 hover:bg-sky-600 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                          >
+                            {submitting ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Link2 className="w-3 h-3" />
+                            )}
+                            Abrir en su propio perfil
+                          </button>
+                        )}
+                      {onSwitchAccount && (
+                        <button
+                          type="button"
+                          onClick={() => void onSwitchAccount()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-600 rounded-md transition-colors cursor-pointer"
+                        >
+                          Cambiar a la otra cuenta
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

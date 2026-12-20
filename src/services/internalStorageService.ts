@@ -946,6 +946,10 @@ const CANONICAL_EQUIVALENT_MAP: Record<string, string> = {
   SO101: 'EQ:SOCIOLOGIA_GEN',
   HH101: 'EQ:HISTORIA_HON',
   HI101: 'EQ:HISTORIA_HON',
+  ELLE1: 'EQ:LENGUAS_EXTRANJERAS',
+  ELLE: 'EQ:LENGUAS_EXTRANJERAS',
+  IN101: 'EQ:LENGUAS_EXTRANJERAS',
+  LE101: 'EQ:LENGUAS_EXTRANJERAS',
 };
 
 export function normalizeCodeForDedup(raw?: string): string {
@@ -991,7 +995,14 @@ export function normalizeTitleForDedup(raw?: string): string {
     .replace(/\bintro\b/g, 'introduccion');
   s = s.replace(/^idioma\s+/, '');
   s = s.replace(/\s+general(?:\s+(i|ii|iii))?$/, (_, r) => (r ? ` ${r}` : ''));
-  return s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/\s+/g, ' ').trim();
+  if (
+    /^(?:electiva\s+(?:en\s+|de\s+|campo\s+de\s+las?\s+)?)?lenguas?\s+extran[gj]eras?(?:\s+(?:i|1))?$/.test(s) ||
+    /^(?:ingles|english)(?:\s+(?:general|i|1))?$/.test(s)
+  ) {
+    return 'lenguas extranjeras ingles i';
+  }
+  return s;
 }
 
 export function getCourseDedupKeys(code?: string, name?: string): string[] {

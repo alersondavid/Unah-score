@@ -174,6 +174,7 @@ function AuthenticatedWorkspace({
   pendingExtraction,
   onClearPendingExtraction,
   onSyncSessionDisplayName,
+  onInstitutionalSwitch,
   onLogout,
   isDark,
   onToggleTheme,
@@ -182,6 +183,7 @@ function AuthenticatedWorkspace({
   pendingExtraction: UnifiedUnahExtractionPayload | null;
   onClearPendingExtraction: () => void;
   onSyncSessionDisplayName: (nextName: string) => void;
+  onInstitutionalSwitch: (result: InstitutionalLoginResult) => void;
   onLogout: () => Promise<void>;
   isDark: boolean;
   onToggleTheme: () => void;
@@ -807,7 +809,16 @@ function AuthenticatedWorkspace({
             coursesRef.current
               .filter(isCourseInProgress)
               .some((c) => !(c.instructorName || '').trim()));
-        void executeUnifiedBackgroundSync(needsAutoPortalName || needsInProgressSync);
+        const needsCarnetDataSync =
+          hasLinkedPortal &&
+          (!formatHonduranIdentityNumber(profileRef.current?.identityNumber) ||
+            !sanitizeInstitutionalEmail(profileRef.current?.institutionalEmail) ||
+            !profileRef.current?.carnetImageUrl ||
+            !profileRef.current?.careerName ||
+            profileRef.current?.careerName === 'Carrera UNAH');
+        void executeUnifiedBackgroundSync(
+          needsAutoPortalName || needsInProgressSync || needsCarnetDataSync
+        );
       }
     }
 
@@ -1547,45 +1558,134 @@ function AuthenticatedWorkspace({
         ...headers,
       },
       body: JSON.stringify({
-        qrProfileUrl: profile?.qrProfileUrl || '',
+        qrProfileUrl: profileRef.current?.qrProfileUrl || profile?.qrProfileUrl || '',
       }),
     });
     const data = (await resp.json()) as {
       found?: boolean;
       carnetImageUrl?: string;
+      studentName?: string;
+      identityNumber?: string;
+      institutionalEmail?: string;
+      studentAccountNumber?: string;
+      detectedCareer?: string;
+      detectedFaculty?: string;
+      syncedAt?: string;
       message?: string;
       error?: string;
     };
     if (!resp.ok) {
       return {
         found: false,
-        message: data.error || 'No se pudo consultar tu carnet en los portales UNAH.',
+        message: data.error || 'No se pudo consultar tu carné en los portales UNAH.',
       };
     }
 
-    if (data.carnetImageUrl) {
-      const compressed = await compressImageSourceToDataUrl(data.carnetImageUrl, 380);
-      if (compressed) {
-        commitWorkspace((prev) => ({
+    const boundAcct = normalizeUniversityAccountNumber(profileRef.current?.studentAccountNumber);
+    const incomingAcct = normalizeUniversityAccountNumber(data.studentAccountNumber);
+    if (boundAcct && incomingAcct && boundAcct !== incomingAcct) {
+      return {
+        found: false,
+        message: `Los datos recibidos pertenecen a otra cuenta (${incomingAcct}). No se modificó tu carné.`,
+      };
+    }
+
+    const compressed = data.carnetImageUrl
+      ? await compressImageSourceToDataUrl(data.carnetImageUrl, 380)
+      : '';
+    const incomingDni = formatHonduranIdentityNumber(data.identityNumber);
+    const incomingEmail = sanitizeInstitutionalEmail(data.institutionalEmail);
+    const incomingName = (data.studentName || '').trim();
+    const incomingCareer =
+      data.detectedCareer && data.detectedCareer.trim().length >= 3
+        ? data.detectedCareer.trim()
+        : '';
+    const incomingFaculty =
+      data.detectedFaculty && data.detectedFaculty.trim().length >= 3
+        ? data.detectedFaculty.trim()
+        : '';
+
+    const hasUpdates = Boolean(
+      compressed ||
+        incomingDni ||
+        incomingEmail ||
+        incomingName ||
+        incomingAcct ||
+        incomingCareer ||
+        incomingFaculty
+    );
+
+    if (hasUpdates) {
+      const emailContext =
+        incomingEmail ||
+        sanitizeInstitutionalEmail(profileRef.current?.institutionalEmail) ||
+        session.email;
+      const nextResolvedName = resolveStudentDisplayName(
+        [incomingName, profileRef.current?.displayName, session.displayName],
+        emailContext,
+        'Estudiante UNAH'
+      );
+      if (isValidPortalStudentName(nextResolvedName, emailContext)) {
+        onSyncSessionDisplayName(nextResolvedName);
+      }
+
+      commitWorkspace((prev) => {
+        const nextCareer = incomingCareer || prev.profile.careerName || 'Carrera UNAH';
+        const nextFaculty = incomingFaculty || prev.profile.facultyName || '';
+        const visual = resolveCareerVisualIdentity(
+          nextCareer,
+          nextFaculty,
+          prev.profile.facultyImageUrl,
+          prev.profile.careerLogoUrl
+        );
+        return {
           ...prev,
           profile: {
             ...prev.profile,
-            trayectoriaAvatarMode: prev.profile.trayectoriaAvatarMode || 'carnet',
-            carnetImageUrl: compressed,
+            displayName: nextResolvedName,
+            studentAccountNumber:
+              incomingAcct || normalizeUniversityAccountNumber(prev.profile.studentAccountNumber),
+            identityNumber:
+              incomingDni || formatHonduranIdentityNumber(prev.profile.identityNumber) || '',
+            institutionalEmail:
+              incomingEmail ||
+              sanitizeInstitutionalEmail(prev.profile.institutionalEmail) ||
+              sanitizeInstitutionalEmail(session.email),
+            careerName: nextCareer,
+            facultyName: nextFaculty || visual.matchedLabel || prev.profile.facultyName,
+            ...((!prev.profile.facultyImageUrl ||
+              isDefaultFacultyLogoUrl(prev.profile.facultyImageUrl) ||
+              isAutoGeneratedCareerLogoUrl(prev.profile.careerLogoUrl)) &&
+            visual.logoUrl
+              ? {
+                  facultyImageUrl: visual.autoCareerLogoUrl || visual.logoUrl,
+                  careerLogoUrl: visual.autoCareerLogoUrl || visual.logoUrl,
+                }
+              : {}),
+            ...(compressed
+              ? {
+                  trayectoriaAvatarMode: prev.profile.trayectoriaAvatarMode || 'carnet',
+                  carnetImageUrl: compressed,
+                }
+              : {}),
+            unahLastSyncAt: data.syncedAt || new Date().toISOString(),
           },
-        }));
-        return {
-          found: true,
-          message: data.message || 'Fotografía del carnet obtenida y guardada internamente.',
         };
-      }
+      });
+
+      return {
+        found: true,
+        message:
+          data.message ||
+          'Carné digital actualizado automáticamente con los datos de tu cuenta vinculada.',
+      };
     }
 
     return {
       found: false,
       message:
         data.message ||
-        'No se pudo extraer la foto automáticamente en este momento. Puedes subirla o usar tu código QR.',
+        'No se pudo extraer nuevos datos del carné en este momento. Puedes subir tu foto o actualizar tu vinculación.',
     };
   };
 
@@ -2811,7 +2911,13 @@ function AuthenticatedWorkspace({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto print:p-0 print:max-w-none">
+        <main
+          className={`flex-1 w-full print:p-0 print:max-w-none ${
+            activeTab === 'plan'
+              ? 'p-2.5 sm:p-3.5 max-w-none'
+              : 'p-4 sm:p-6 max-w-6xl mx-auto'
+          }`}
+        >
           {profileReady &&
             (!profile?.unahLinked ||
               !profile?.registroLinked ||
@@ -2987,7 +3093,10 @@ function AuthenticatedWorkspace({
             />
           ) : activeTab === 'plan' ? (
             <StudyPlanView
+              ownerId={uid}
               courses={courses}
+              pensumCourses={facultyCoverage.effectiveCourses}
+              pensumCheck={pensumCheck}
               plans={plans}
               careerName={profile?.careerName}
               onSaveGeneratedPlan={handleSaveGeneratedPlan}
@@ -3098,6 +3207,7 @@ function AuthenticatedWorkspace({
           onSyncQrCourses={handleSyncQrCourses}
           onQrProfileDataDetected={handleQrProfileDataDetected}
           onSwitchAccount={handleSignOut}
+          onInstitutionalSwitch={onInstitutionalSwitch}
         />
       )}
 
@@ -3285,6 +3395,7 @@ function UnahScoreApp() {
       pendingExtraction={pendingExtraction}
       onClearPendingExtraction={clearPendingExtraction}
       onSyncSessionDisplayName={syncSessionDisplayName}
+      onInstitutionalSwitch={handleInstitutionalLoginSuccess}
       onLogout={handleLogout}
       isDark={isDark}
       onToggleTheme={toggleTheme}

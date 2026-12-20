@@ -26,6 +26,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Unlock,
   Upload,
   UserCheck,
   X,
@@ -45,7 +46,11 @@ import {
   type UserProfile,
 } from '../types/academic';
 import { compressImageFileToDataUrl } from '../utils/imageCompression';
-import { getCourseUnmetPrerequisites } from '../utils/studyPlanGenerator';
+import {
+  computeCourseUnlockMap,
+  getCourseUnmetPrerequisites,
+  normalizeCodeKey,
+} from '../utils/studyPlanGenerator';
 
 interface TrayectoriaViewProps {
   profile: UserProfile | null;
@@ -376,6 +381,11 @@ export function TrayectoriaView({
     [facultyCourses]
   );
 
+  const courseUnlockMap = useMemo(
+    () => computeCourseUnlockMap([...facultyCourses, ...courses]),
+    [facultyCourses, courses]
+  );
+
   const availableBlocks = useMemo(() => {
     const set = new Set<number>();
     facultyCourses.forEach((c) => set.add(Math.max(1, c.blockOrder || 1)));
@@ -497,6 +507,11 @@ export function TrayectoriaView({
     }
     return activeLogoStation;
   }, [selectedCourseId, stations, activeLogoStation]);
+
+  const selectedUnlockInfo = useMemo(() => {
+    if (!selectedStation) return null;
+    return courseUnlockMap.get(normalizeCodeKey(selectedStation.course.code)) ?? null;
+  }, [selectedStation, courseUnlockMap]);
 
   const summary = useMemo(() => {
     const approved = facultyCourses.filter((c) => c.approved).length;
@@ -1610,6 +1625,107 @@ export function TrayectoriaView({
                       <p className="text-[11px] text-amber-700 dark:text-amber-400">
                         Falta aprobar: {selectedStation.unmetPrereqs.join(', ')}
                       </p>
+                    )}
+                  </div>
+                )}
+
+                {selectedUnlockInfo && selectedUnlockInfo.directCourses.length > 0 && (
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                        <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        {selectedStation.status === 'approved'
+                          ? 'Clases que ha desbloqueado'
+                          : 'Clases que desbloquea'}
+                      </p>
+                      <span className="text-[10px] font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 px-1.5 py-0.5 rounded">
+                        {selectedUnlockInfo.directCourses.length} directa
+                        {selectedUnlockInfo.directCourses.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    <ul className="space-y-1.5">
+                      {selectedUnlockInfo.directCourses.map((unlockedCourse) => {
+                        const targetStation = stations.find(
+                          (s) =>
+                            normalizeCodeKey(s.course.code) ===
+                            normalizeCodeKey(unlockedCourse.code)
+                        );
+                        const isApprovedTarget = unlockedCourse.approved;
+                        const isInProgTarget = isCourseInProgress(unlockedCourse);
+                        const isEnabledTarget =
+                          !isApprovedTarget &&
+                          !isInProgTarget &&
+                          getCourseUnmetPrerequisites(unlockedCourse, approvedCodes).length === 0;
+
+                        const badgeClass = isApprovedTarget
+                          ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
+                          : isInProgTarget
+                            ? 'text-sky-700 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40'
+                            : isEnabledTarget
+                              ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40'
+                              : 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800';
+                        const badgeLabel = isApprovedTarget
+                          ? 'Aprobada'
+                          : isInProgTarget
+                            ? 'En curso'
+                            : isEnabledTarget
+                              ? 'Habilitada'
+                              : 'Pendiente';
+
+                        return (
+                          <li key={unlockedCourse.code}>
+                            {targetStation ? (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedCourseId(targetStation.course.id)}
+                                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/50 hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/30 transition-colors cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-mono font-bold text-slate-900 dark:text-slate-100">
+                                    {unlockedCourse.code}
+                                  </p>
+                                  <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-snug">
+                                    {unlockedCourse.name}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${badgeClass}`}
+                                >
+                                  {badgeLabel}
+                                </span>
+                              </button>
+                            ) : (
+                              <div className="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/50">
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-mono font-bold text-slate-900 dark:text-slate-100">
+                                    {unlockedCourse.code}
+                                  </p>
+                                  <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-snug">
+                                    {unlockedCourse.name}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${badgeClass}`}
+                                >
+                                  {badgeLabel}
+                                </span>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    {selectedUnlockInfo.indirectCourses.length > 0 && (
+                      <div className="pt-1 text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          En cadena ({selectedUnlockInfo.indirectCourses.length}):
+                        </span>{' '}
+                        {selectedUnlockInfo.indirectCourses
+                          .map((c) => `${c.code} ${c.name}`)
+                          .join(', ')}
+                      </div>
                     )}
                   </div>
                 )}

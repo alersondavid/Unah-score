@@ -261,7 +261,7 @@ export function AuthView({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Usa tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro UNAH.
+              Cualquier estudiante puede ingresar con su número de cuenta (11 dígitos) y contraseña de Registro UNAH. Cada cuenta tiene su propio espacio privado e independiente.
             </p>
           </div>
 

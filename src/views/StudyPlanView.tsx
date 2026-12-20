@@ -7,6 +7,8 @@ import {
   CalendarClock,
   CalendarPlus,
   Check,
+  ChevronDown,
+  ChevronUp,
   GitBranch,
   Layers,
   Loader2,
@@ -29,14 +31,16 @@ import {
   type CourseImportanceLevel,
   type CourseRecord,
   type DifficultyLevel,
+  type PensumCheckSnapshot,
   type StudyPlanPeriod,
 } from '../types/academic';
 import {
   completePlanAutomaticallyAfterManual,
   computeCourseUnlockMap,
   DEFAULT_UNAH_MAX_UV_PER_PERIOD,
+  expandEquivalentNormCodes,
+  formatFullSpanishDate,
   formatPacLabel,
-  formatShortSpanishDate,
   generateStudyPlan,
   getCompletedCodesBeforePeriod,
   getCourseUnmetPrerequisites,
@@ -58,7 +62,10 @@ import {
 } from '../utils/studyPlanGenerator';
 
 interface StudyPlanViewProps {
+  ownerId?: string;
   courses: CourseRecord[];
+  pensumCourses?: CourseRecord[];
+  pensumCheck?: PensumCheckSnapshot | null;
   plans: StudyPlanPeriod[];
   careerName?: string;
   onSaveGeneratedPlan: (periods: GeneratedPeriodDraft[]) => Promise<void>;
@@ -69,13 +76,63 @@ interface StudyPlanViewProps {
   onOpenUploadPensum: () => void;
 }
 
+const STUDY_PLAN_PARAMS_STORAGE_KEY = 'unah-score:study-plan-params:v1';
+
+function getStudyPlanParamsKey(ownerId?: string): string {
+  const cleanOwner = String(ownerId || '').trim();
+  return cleanOwner ? `${STUDY_PLAN_PARAMS_STORAGE_KEY}:${cleanOwner}` : STUDY_PLAN_PARAMS_STORAGE_KEY;
+}
+
+interface SavedStudyPlanParams {
+  maxUvPerPeriod: number;
+  targetEasy: number;
+  targetMedium: number;
+  targetHard: number;
+  respectPrerequisites: boolean;
+}
+
+function loadSavedStudyPlanParams(ownerId?: string): SavedStudyPlanParams {
+  const defaults: SavedStudyPlanParams = {
+    maxUvPerPeriod: DEFAULT_UNAH_MAX_UV_PER_PERIOD,
+    targetEasy: 2,
+    targetMedium: 1,
+    targetHard: 1,
+    respectPrerequisites: true,
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(getStudyPlanParamsKey(ownerId));
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SavedStudyPlanParams>;
+    const validUv = [18, 20, 22, 24].includes(Number(parsed.maxUvPerPeriod))
+      ? Number(parsed.maxUvPerPeriod)
+      : defaults.maxUvPerPeriod;
+    const clampTarget = (v: unknown, fallback: number) =>
+      typeof v === 'number' && Number.isFinite(v)
+        ? Math.max(0, Math.min(6, Math.round(v)))
+        : fallback;
+    return {
+      maxUvPerPeriod: validUv,
+      targetEasy: clampTarget(parsed.targetEasy, defaults.targetEasy),
+      targetMedium: clampTarget(parsed.targetMedium, defaults.targetMedium),
+      targetHard: clampTarget(parsed.targetHard, defaults.targetHard),
+      respectPrerequisites:
+        typeof parsed.respectPrerequisites === 'boolean'
+          ? parsed.respectPrerequisites
+          : defaults.respectPrerequisites,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 type BuilderMode = 'auto' | 'manual';
 
 const UV_LIMIT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
-  { value: 18, label: '18 UV (Carga moderada)' },
-  { value: 20, label: '20 UV (Carga estándar)' },
-  { value: 22, label: '22 UV (Máx. estándar UNAH)' },
-  { value: 24, label: '24 UV (Excelencia académica)' },
+  { value: 18, label: '18 unidades valorativas (Carga moderada)' },
+  { value: 20, label: '20 unidades valorativas (Carga estándar)' },
+  { value: 22, label: '22 unidades valorativas (Máximo estándar UNAH)' },
+  { value: 24, label: '24 unidades valorativas (Excelencia académica)' },
 ];
 
 function parsePeriodLabel(label: string): { year: number; pac: 1 | 2 | 3 } | null {
@@ -89,7 +146,10 @@ function parsePeriodLabel(label: string): { year: number; pac: 1 | 2 | 3 } | nul
 }
 
 export function StudyPlanView({
+  ownerId,
   courses,
+  pensumCourses,
+  pensumCheck = null,
   plans,
   careerName,
   onSaveGeneratedPlan,
@@ -103,17 +163,37 @@ export function StudyPlanView({
     () => getDefaultNextPeriodFromCourses(courses),
     [courses]
   );
+  const initialSavedParams = useMemo(() => loadSavedStudyPlanParams(ownerId), [ownerId]);
   const userEditedStartRef = useRef(false);
   const manualSectionRef = useRef<HTMLElement | null>(null);
 
   const [builderMode, setBuilderMode] = useState<BuilderMode>('auto');
   const [startYear, setStartYear] = useState(defaultNextPeriod.year);
   const [startPac, setStartPac] = useState<1 | 2 | 3>(defaultNextPeriod.pac);
-  const [maxUvPerPeriod, setMaxUvPerPeriod] = useState<number>(DEFAULT_UNAH_MAX_UV_PER_PERIOD);
-  const [targetEasy, setTargetEasy] = useState(2);
-  const [targetMedium, setTargetMedium] = useState(1);
-  const [targetHard, setTargetHard] = useState(1);
-  const [respectPrerequisites, setRespectPrerequisites] = useState(true);
+  const [maxUvPerPeriod, setMaxUvPerPeriod] = useState<number>(
+    initialSavedParams.maxUvPerPeriod
+  );
+  const [targetEasy, setTargetEasy] = useState(initialSavedParams.targetEasy);
+  const [targetMedium, setTargetMedium] = useState(initialSavedParams.targetMedium);
+  const [targetHard, setTargetHard] = useState(initialSavedParams.targetHard);
+  const [respectPrerequisites, setRespectPrerequisites] = useState(
+    initialSavedParams.respectPrerequisites
+  );
+
+  useEffect(() => {
+    try {
+      const payload: SavedStudyPlanParams = {
+        maxUvPerPeriod,
+        targetEasy,
+        targetMedium,
+        targetHard,
+        respectPrerequisites,
+      };
+      window.localStorage.setItem(getStudyPlanParamsKey(ownerId), JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [ownerId, maxUvPerPeriod, targetEasy, targetMedium, targetHard, respectPrerequisites]);
   const [generating, setGenerating] = useState(false);
   const [completingAuto, setCompletingAuto] = useState(false);
   const [updatingPlan, setUpdatingPlan] = useState(false);
@@ -140,6 +220,10 @@ export function StudyPlanView({
 
   const [pickerPlanId, setPickerPlanId] = useState<string | null>(null);
   const [pickerDiffFilter, setPickerDiffFilter] = useState<'all' | DifficultyLevel>('all');
+  const [showInProgressBar, setShowInProgressBar] = useState(true);
+  const [showWindowDetails, setShowWindowDetails] = useState(false);
+  const [showPlanUnlocksSummary, setShowPlanUnlocksSummary] = useState(false);
+  const [selectedCourseNormCode, setSelectedCourseNormCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!userEditedStartRef.current) {
@@ -157,41 +241,123 @@ export function StudyPlanView({
     () => analyzePensumImportance(courses, careerName),
     [courses, careerName]
   );
-  const unlockMap = useMemo(() => computeCourseUnlockMap(courses), [courses]);
+  const unlockSourceCourses = useMemo(() => {
+    const combined: CourseRecord[] = [...courses];
+    if (pensumCourses && pensumCourses.length > 0) {
+      combined.push(...pensumCourses);
+    }
+    if (pensumCheck?.courses && pensumCheck.courses.length > 0) {
+      for (const copy of pensumCheck.courses) {
+        if (!copy.code) continue;
+        combined.push({
+          id: `check-${normalizeCodeKey(copy.code)}`,
+          ownerId: courses[0]?.ownerId || 'local',
+          code: copy.code,
+          name: copy.name,
+          uv: copy.uv || 4,
+          courseType: copy.courseType || 'asignatura',
+          difficulty: copy.difficulty || 'media',
+          difficultyScore: copy.difficultyScore || 5,
+          difficultyReason: copy.difficultyReason || '',
+          prerequisites: copy.prerequisites || [],
+          blockOrder: copy.blockOrder || 1,
+          grade: 0,
+          approved: false,
+          approvedPeriod: '',
+        });
+      }
+    }
+    return combined;
+  }, [courses, pensumCourses, pensumCheck]);
+
+  const unlockMap = useMemo(
+    () => computeCourseUnlockMap(unlockSourceCourses),
+    [unlockSourceCourses]
+  );
+
+  const approvedEquivalentNorms = useMemo(
+    () =>
+      expandEquivalentNormCodes(
+        courses.filter((c) => c.approved || c.grade >= 65).map((c) => c.code)
+      ),
+    [courses]
+  );
+
+  const getCourseUnlockDetails = (courseCode: string) => {
+    const norm = normalizeCodeKey(courseCode);
+    let info = unlockMap.get(norm);
+    if (!info || info.directCourses.length === 0) {
+      for (const alias of expandEquivalentNormCodes([courseCode])) {
+        const candidate = unlockMap.get(alias);
+        if (candidate && candidate.directCourses.length > (info?.directCourses.length ?? 0)) {
+          info = candidate;
+        }
+      }
+    }
+    const isStillPendingUnlock = (d: CourseRecord) =>
+      !d.approved && d.grade < 65 && !approvedEquivalentNorms.has(normalizeCodeKey(d.code));
+    const pendingDirect = (info?.directCourses ?? []).filter(isStillPendingUnlock);
+    const pendingTotal = (info?.totalCourses ?? []).filter(isStillPendingUnlock);
+    const pendingDirectNorms = new Set(pendingDirect.map((d) => normalizeCodeKey(d.code)));
+    const pendingIndirect = pendingTotal.filter(
+      (d) => !pendingDirectNorms.has(normalizeCodeKey(d.code))
+    );
+    return {
+      sourceCourse: info?.course ?? null,
+      pendingDirect,
+      pendingIndirect,
+      pendingTotal,
+      directCount: pendingDirect.length,
+      indirectCount: pendingIndirect.length,
+      totalCount: pendingTotal.length,
+      historicalDirectCount: info?.directCount ?? 0,
+    };
+  };
 
   const formatUnlockLabel = (courseCode: string) => {
-    const info = unlockMap.get(normalizeCodeKey(courseCode));
-    const pendingDirect = (info?.directCourses ?? []).filter(
-      (d) => !d.approved && d.grade < 65
-    );
-    const pendingTotal = (info?.totalCourses ?? []).filter(
-      (d) => !d.approved && d.grade < 65
-    );
-    const direct = pendingDirect.length;
-    const total = pendingTotal.length;
-    if (direct === 0) {
+    const details = getCourseUnlockDetails(courseCode);
+    const { pendingDirect, directCount, totalCount, historicalDirectCount } = details;
+    if (directCount === 0) {
       return {
-        text: 'Desbloquea: 0',
+        text: 'Desbloquea: 0 clases',
         title:
-          (info?.directCount ?? 0) > 0
+          historicalDirectCount > 0
             ? 'No quedan clases pendientes por desbloquear directamente'
             : 'Esta clase no es requisito directo de otras clases pendientes',
         hasUnlocks: false,
       };
     }
-    const directCodes = pendingDirect.map((d) => d.code).join(', ');
-    if (total > direct) {
+    const directNames = pendingDirect.map((d) => `${d.code} ${d.name}`).join(', ');
+    if (totalCount > directCount) {
       return {
-        text: `Desbloquea: ${direct} (${total} en cadena)`,
-        title: `Desbloquea directamente a: ${directCodes} · Total pendiente en cadena: ${total} clases`,
+        text: `Desbloquea: ${directCount} ${directCount === 1 ? 'clase' : 'clases'} (${totalCount} en cadena)`,
+        title: `Desbloquea directamente a: ${directNames} · Total pendiente en cadena: ${totalCount} clases`,
         hasUnlocks: true,
       };
     }
     return {
-      text: `Desbloquea: ${direct} ${direct === 1 ? 'clase' : 'clases'}`,
-      title: `Desbloquea directamente a: ${directCodes}`,
+      text: `Desbloquea: ${directCount} ${directCount === 1 ? 'clase' : 'clases'}`,
+      title: `Desbloquea directamente a: ${directNames}`,
       hasUnlocks: true,
     };
+  };
+
+  const selectedCourseUnlockData = useMemo(() => {
+    if (!selectedCourseNormCode) return null;
+    const details = getCourseUnlockDetails(selectedCourseNormCode);
+    const directNorms = new Set(details.pendingDirect.map((d) => normalizeCodeKey(d.code)));
+    const indirectNorms = new Set(details.pendingIndirect.map((d) => normalizeCodeKey(d.code)));
+    return {
+      normCode: selectedCourseNormCode,
+      ...details,
+      directNorms,
+      indirectNorms,
+    };
+  }, [selectedCourseNormCode, unlockMap]);
+
+  const toggleSelectedCourse = (courseCode: string) => {
+    const norm = normalizeCodeKey(courseCode);
+    setSelectedCourseNormCode((prev) => (prev === norm ? null : norm));
   };
 
   const upcomingPacWindows = useMemo(
@@ -280,6 +446,20 @@ export function StudyPlanView({
       })
     );
     return set;
+  }, [plans, courseById, pendingIdSet]);
+
+  const scheduledPeriodLabelByNormCode = useMemo(() => {
+    const map = new Map<string, string>();
+    plans.forEach((p) =>
+      p.courseIds.forEach((id) => {
+        if (!pendingIdSet.has(id)) return;
+        const c = courseById.get(id);
+        if (c && !c.approved && c.grade < 65 && !isCourseInProgress(c)) {
+          map.set(normalizeCodeKey(c.code), p.label);
+        }
+      })
+    );
+    return map;
   }, [plans, courseById, pendingIdSet]);
 
   const unscheduledPending = useMemo(
@@ -635,7 +815,7 @@ export function StudyPlanView({
       setManualSelectedIds([]);
       setManualNotes('');
       setManualFeedback(
-        `Período manual ${manualPeriodLabel} guardado (${manualSelectedCourses.length} clases · ${manualSelectedUv} UV).`
+        `Período manual ${manualPeriodLabel} guardado (${manualSelectedCourses.length} clases · ${manualSelectedUv} unidades valorativas).`
       );
     } finally {
       setSavingManual(false);
@@ -935,256 +1115,98 @@ export function StudyPlanView({
   }
 
   return (
-    <div className="space-y-6">
-      {(approvedCount > 0 || inProgressCount > 0) && (
-        <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <p className="text-emerald-900 dark:text-emerald-200 leading-relaxed">
-            <strong>Plan Personal Según Pensum UNAH:</strong> Se excluyeron{' '}
-            <strong className="font-mono tabular-nums">{approvedCount}</strong> aprobadas
-            {inProgressCount > 0 ? (
-              <>
-                , <strong className="font-mono tabular-nums">{inProgressCount}</strong> en curso (base activa que desbloquea requisitos al aprobar con &ge; 65%)
-              </>
-            ) : null}
-            {coveredEquivalentsCount > 0 ? (
-              <>
-                {' '}y <strong className="font-mono tabular-nums">{coveredEquivalentsCount}</strong> equivalencias/electivas ya cubiertas
-              </>
-            ) : null}
-            . Tu plan se ordena por bloques, requisitos y límite máximo de{' '}
-            <strong className="font-mono tabular-nums">{maxUvPerPeriod} UV</strong> con las{' '}
-            <strong className="font-mono tabular-nums">{pendingCourses.length}</strong> unidades pendientes.
-          </p>
-        </div>
-      )}
-
-      {/* 2-Month Pre-Period Manual Planning Window Strip */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <CalendarClock className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Ventana de Planificación Manual ({MANUAL_PLANNING_LEAD_MONTHS} meses antes del período)
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                Ajusta manualmente tus asignaturas desde {MANUAL_PLANNING_LEAD_MONTHS} meses antes del inicio de cada PAC según tu horario y conveniencia, manteniendo siempre disponible la generación automática.
-              </p>
-            </div>
-          </div>
-          {openWindowSuggestion && (
-            <button
-              type="button"
-              onClick={() =>
-                openManualBuilderForPac(
-                  openWindowSuggestion.year,
-                  openWindowSuggestion.pac
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <PencilLine className="w-3.5 h-3.5" />
-              Planificar {openWindowSuggestion.label}
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-3">
-          {upcomingPacWindows.map((item) => {
-            const existingForPac = plans.find(
-              (p) => p.label.toUpperCase() === item.label.toUpperCase()
-            );
-            const isOpen = item.windowInfo.status === 'open';
-            return (
-              <div
-                key={item.label}
-                className="py-2.5 md:py-0 md:px-4 first:md:pl-0 last:md:pr-0 flex flex-col justify-between gap-2"
-              >
-                <div className="space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      {item.label}
-                    </span>
-                    <span
-                      className={`text-[11px] font-semibold tabular-nums whitespace-nowrap ${
-                        isOpen
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : item.windowInfo.status === 'started'
-                            ? 'text-slate-500 dark:text-slate-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                      }`}
-                    >
-                      {isOpen
-                        ? 'Ventana abierta'
-                        : item.windowInfo.status === 'started'
-                          ? 'En curso'
-                          : `Abre en ${item.windowInfo.daysUntilWindowOpen} d`}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    Inicio: {formatShortSpanishDate(item.periodStartDate)} · Ajuste desde{' '}
-                    {formatShortSpanishDate(item.windowInfo.windowOpenDate)}
-                  </p>
-                  {existingForPac && getPendingCoursesForPeriod(existingForPac).length > 0 && (
-                    <p className="text-[11px] text-sky-700 dark:text-sky-400 font-medium tabular-nums">
-                      {existingForPac.creationMode === 'manual' ? 'Manual' : 'Automático'} ·{' '}
-                      {getPendingCoursesForPeriod(existingForPac).length} clases asignadas
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => openManualBuilderForPac(item.year, item.pac)}
-                    className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap"
-                  >
-                    {existingForPac
-                      ? 'Ajustar manualmente'
-                      : isOpen
-                        ? 'Crear plan manual ahora'
-                        : 'Preparar borrador manual'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Active In-Progress Period Foundation Card */}
-      {inProgressImpacts.length > 0 && (
-        <section className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/70 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-sky-100 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/30 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <BookOpenCheck className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Período Actual En Curso ({inProgressPeriodLabel}) — Base del Plan
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Estas clases están cursándose ahora en Campus Virtual. Al proyectar &ge; 65% desbloquean sus requisitos para{' '}
-                  <strong className="text-slate-800 dark:text-slate-200">
-                    {formatPacLabel(startYear, startPac)}
-                  </strong>{' '}
-                  y cubren automáticamente sus equivalencias en el pensum.
-                </p>
-              </div>
-            </div>
-            <div className="text-xs font-mono tabular-nums text-sky-900 dark:text-sky-300 font-semibold">
-              {inProgressCount} clases · {inProgressTotalUv} UV
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:gap-px bg-slate-100 dark:bg-slate-800">
-            {inProgressImpacts.map((impact) => {
-              const { course, unlocksPendingCodes, coversEquivalentLabels, passingProjected } =
-                impact;
-              const hasPoints = course.grade > 0;
-              return (
-                <div
-                  key={course.id}
-                  className="bg-white dark:bg-slate-900 px-5 py-3.5 space-y-1"
-                >
-                  <div className="flex items-baseline justify-between gap-3">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {course.name}
-                    </p>
-                    <div className="flex items-baseline gap-2 shrink-0">
-                      <span className="text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                        {hasPoints ? `${course.grade}% (${course.grade} pts)` : '0 pts'}
-                      </span>
-                      <span
-                        className={`text-[11px] font-medium whitespace-nowrap ${
-                          !hasPoints
-                            ? 'text-slate-500 dark:text-slate-400'
-                            : passingProjected
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {!hasPoints
-                          ? 'Desbloquea base'
-                          : passingProjected
-                            ? '≥ 65% Desbloquea'
-                            : '< 65% En riesgo'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 text-xs flex-wrap">
-                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
-                      {course.code}
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      {course.uv} UV
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                    <DifficultyText difficulty={course.difficulty} showIcon={false} />
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                    {(() => {
-                      const unlockMeta = formatUnlockLabel(course.code);
-                      return (
-                        <span
-                          title={unlockMeta.title}
-                          className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
-                            unlockMeta.hasUnlocks
-                              ? 'font-semibold text-indigo-700 dark:text-indigo-300'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          <GitBranch className="w-3 h-3 shrink-0" />
-                          {unlockMeta.text}
-                        </span>
-                      );
-                    })()}
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[230px]">
-                      <strong className="font-semibold text-slate-800 dark:text-slate-100">
-                        {course.instructorName?.trim()
-                          ? formatInstructorAsLic(course.instructorName)
-                          : 'Docente: Por sincronizar'}
-                      </strong>
-                    </span>
-                  </div>
-                  {coversEquivalentLabels.length > 0 && (
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                      Cubre equivalencia pensum: {coversEquivalentLabels.join(', ')}
-                    </p>
-                  )}
-                  {unlocksPendingCodes.length > 0 && (
-                    <p className="text-[11px] text-sky-700 dark:text-sky-400">
-                      {passingProjected
-                        ? `Desbloquea en próximo PAC: ${unlocksPendingCodes.join(', ')}`
-                        : `Requiere llegar a 65% para desbloquear: ${unlocksPendingCodes.join(', ')}`}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Period Generator & Manual Builder Section */}
+    <div className="space-y-2.5">
+      {/* Compact Unified Command Bar: Summary + 2m Windows + Mode + Configurator + Actions */}
       <section
         ref={manualSectionRef}
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 space-y-2"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Configurador de Plan de Estudio por Período (PAC)
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Elige entre generar tu ruta automáticamente o armar manualmente cada período desde 2 meses antes de iniciar, respetando requisitos y límite de UV.
-            </p>
+        {/* Row 1: Title/Summary + Quick 2m Window Chips + Mode Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px]">
+            <span className="font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              Plan por Período
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+              Pendientes:{' '}
+              <strong className="font-mono text-slate-900 dark:text-slate-100">
+                {pendingCourses.length}
+              </strong>
+            </span>
+            {(approvedCount > 0 || inProgressCount > 0 || coveredEquivalentsCount > 0) && (
+              <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+                Excluidas:{' '}
+                {approvedCount > 0
+                  ? `${approvedCount} ${approvedCount === 1 ? 'aprobada' : 'aprobadas'}`
+                  : ''}
+                {approvedCount > 0 && inProgressCount > 0 ? ' · ' : ''}
+                {inProgressCount > 0 ? `${inProgressCount} en curso` : ''}
+                {(approvedCount > 0 || inProgressCount > 0) && coveredEquivalentsCount > 0 ? ' · ' : ''}
+                {coveredEquivalentsCount > 0
+                  ? `${coveredEquivalentsCount} ${coveredEquivalentsCount === 1 ? 'equivalente' : 'equivalentes'}`
+                  : ''}
+              </span>
+            )}
+            <span className="hidden xl:inline text-slate-300 dark:text-slate-700">|</span>
+            <button
+              type="button"
+              onClick={() => setShowWindowDetails((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap"
+              title="Mostrar u ocultar el detalle de fechas de la ventana de planificación manual (2 meses antes)"
+            >
+              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+              Ventana de {MANUAL_PLANNING_LEAD_MONTHS} meses
+              {showWindowDetails ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+            <div className="hidden lg:flex items-center gap-1.5 flex-wrap">
+              {upcomingPacWindows.map((item) => {
+                const isOpen = item.windowInfo.status === 'open';
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => openManualBuilderForPac(item.year, item.pac)}
+                    title={`Inicio: ${formatFullSpanishDate(item.periodStartDate)} · Ajuste disponible desde ${formatFullSpanishDate(item.windowInfo.windowOpenDate)}`}
+                    className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold tabular-nums whitespace-nowrap transition-colors ${
+                      isOpen
+                        ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {item.label.replace(/^\d{4}\s*-\s*/, '')}{' '}
+                    {isOpen
+                      ? '· Abierta'
+                      : `(${formatFullSpanishDate(item.windowInfo.windowOpenDate)})`}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Interactive Mode Switcher: Automatic vs Manual (2 months ahead) */}
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {/* Mode Switcher */}
+          <div className="flex items-center gap-2 shrink-0">
+            {openWindowSuggestion && builderMode === 'auto' && (
+              <button
+                type="button"
+                onClick={() =>
+                  openManualBuilderForPac(
+                    openWindowSuggestion.year,
+                    openWindowSuggestion.pac
+                  )
+                }
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors whitespace-nowrap"
+              >
+                <PencilLine className="w-3 h-3" />
+                Planificar {openWindowSuggestion.label}
+              </button>
+            )}
             <div
-              className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
+              className="inline-flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg"
               role="tablist"
               aria-label="Modo de planificación"
             >
@@ -1193,217 +1215,322 @@ export function StudyPlanView({
                 role="tab"
                 aria-selected={builderMode === 'auto'}
                 onClick={() => setBuilderMode('auto')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
                   builderMode === 'auto'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Wand2 className="w-3.5 h-3.5" />
-                Plan Automático
+                <Wand2 className="w-3 h-3" />
+                Automático
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={builderMode === 'manual'}
                 onClick={() => selectManualSlot(manualSlotIndex, false)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
                   builderMode === 'manual'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <PencilLine className="w-3.5 h-3.5" />
-                Plan Manual (2 meses antes)
+                <PencilLine className="w-3 h-3" />
+                Manual ({MANUAL_PLANNING_LEAD_MONTHS} meses)
               </button>
-            </div>
-
-            <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-              <strong className="font-mono text-slate-900 dark:text-slate-100">
-                {pendingCourses.length}
-              </strong>{' '}
-              unidades por cursar
             </div>
           </div>
         </div>
 
+        {/* Collapsible Detailed 2-Month Window Strip */}
+        {showWindowDetails && (
+          <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-2">
+            {upcomingPacWindows.map((item) => {
+              const existingForPac = plans.find(
+                (p) => p.label.toUpperCase() === item.label.toUpperCase()
+              );
+              const existingPendingLen = existingForPac
+                ? getPendingCoursesForPeriod(existingForPac).length
+                : 0;
+              const isOpen = item.windowInfo.status === 'open';
+              return (
+                <div
+                  key={item.label}
+                  className="py-1.5 md:py-0 md:px-3 first:md:pl-0 last:md:pr-0 flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                      {item.label}
+                    </span>{' '}
+                    <span
+                      className={`font-semibold tabular-nums ${
+                        isOpen
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : item.windowInfo.status === 'started'
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      ·{' '}
+                      {isOpen
+                        ? 'Abierta'
+                        : item.windowInfo.status === 'started'
+                          ? 'En curso'
+                          : `Abre en ${item.windowInfo.daysUntilWindowOpen} ${item.windowInfo.daysUntilWindowOpen === 1 ? 'día' : 'días'}`}
+                    </span>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      Inicio: {formatFullSpanishDate(item.periodStartDate)} · Ajuste:{' '}
+                      {formatFullSpanishDate(item.windowInfo.windowOpenDate)}
+                      {existingPendingLen > 0
+                        ? ` · ${existingForPac!.creationMode === 'manual' ? 'Manual' : 'Automático'} (${existingPendingLen})`
+                        : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openManualBuilderForPac(item.year, item.pac)}
+                    className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap shrink-0"
+                  >
+                    {existingForPac ? 'Ajustar' : isOpen ? 'Crear' : 'Borrador'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {builderMode === 'auto' ? (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-nowrap lg:items-end gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-              <div className="col-span-2 sm:col-span-1 lg:w-44 lg:shrink-0">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
-                  Período inicial
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={2025}
-                    max={2035}
-                    value={startYear}
-                    onChange={(e) => {
-                      userEditedStartRef.current = true;
-                      setStartYear(Number(e.target.value) || defaultNextPeriod.year);
-                    }}
-                    className="w-[66px] px-2 py-1.5 text-[11px] font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  />
-                  <select
-                    value={startPac}
-                    onChange={(e) => {
-                      userEditedStartRef.current = true;
-                      setStartPac(Number(e.target.value) as 1 | 2 | 3);
-                    }}
-                    className="flex-1 min-w-[74px] px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  >
-                    <option value={1}>I PAC</option>
-                    <option value={2}>II PAC</option>
-                    <option value={3}>III PAC</option>
-                  </select>
-                </div>
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                  Inicio
+                </span>
+                <input
+                  type="number"
+                  min={2025}
+                  max={2035}
+                  value={startYear}
+                  aria-label="Año inicial"
+                  onChange={(e) => {
+                    userEditedStartRef.current = true;
+                    setStartYear(Number(e.target.value) || defaultNextPeriod.year);
+                  }}
+                  className="w-[58px] px-1.5 py-1 text-[11px] font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md"
+                />
+                <select
+                  value={startPac}
+                  aria-label="Período inicial"
+                  onChange={(e) => {
+                    userEditedStartRef.current = true;
+                    setStartPac(Number(e.target.value) as 1 | 2 | 3);
+                  }}
+                  className="px-1.5 py-1 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md"
+                >
+                  <option value={1}>I PAC</option>
+                  <option value={2}>II PAC</option>
+                  <option value={3}>III PAC</option>
+                </select>
               </div>
 
-              <div className="col-span-2 sm:col-span-2 lg:flex-1 lg:min-w-[165px]">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 whitespace-nowrap">
-                  Límite UV / período
-                </label>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                  Unidades valorativas
+                </span>
                 <select
                   value={maxUvPerPeriod}
+                  aria-label="Límite de unidades valorativas por período"
                   onChange={(e) =>
                     setMaxUvPerPeriod(Number(e.target.value) || DEFAULT_UNAH_MAX_UV_PER_PERIOD)
                   }
-                  className="w-full px-2 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  className="px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md"
                 >
                   {UV_LIMIT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
-                      {opt.label}
+                      {opt.value} unidades valorativas
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div className="lg:w-[104px] lg:shrink-0">
-                <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1 whitespace-nowrap">
+              <div className="inline-flex items-center border border-slate-300 dark:border-slate-700 rounded-md overflow-hidden bg-white dark:bg-slate-800 shrink-0">
+                <span className="px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30">
                   Fáciles
-                </label>
-                <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setTargetEasy(Math.max(0, targetEasy - 1))}
-                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    -
-                  </button>
-                  <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {targetEasy}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setTargetEasy(Math.min(6, targetEasy + 1))}
-                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <div className="lg:w-[104px] lg:shrink-0">
-                <label className="block text-[11px] font-semibold text-amber-700 dark:text-amber-400 mb-1 whitespace-nowrap">
-                  Medias
-                </label>
-                <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setTargetMedium(Math.max(0, targetMedium - 1))}
-                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    -
-                  </button>
-                  <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {targetMedium}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setTargetMedium(Math.min(6, targetMedium + 1))}
-                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <div className="lg:w-[104px] lg:shrink-0">
-                <label className="block text-[11px] font-semibold text-rose-700 dark:text-rose-400 mb-1 whitespace-nowrap">
-                  Difíciles
-                </label>
-                <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setTargetHard(Math.max(0, targetHard - 1))}
-                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    -
-                  </button>
-                  <span className="flex-1 text-center text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {targetHard}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setTargetHard(Math.min(6, targetHard + 1))}
-                    className="px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <div className="col-span-2 sm:col-span-3 lg:w-auto lg:shrink-0 flex flex-col justify-end">
-                <div className="text-[11px] text-slate-600 dark:text-slate-300 mb-1 tabular-nums whitespace-nowrap">
-                  Meta:{' '}
-                  <strong className="font-mono text-slate-900 dark:text-slate-100">
-                    {defaultTotal} clases
-                  </strong>
-                </div>
+                </span>
                 <button
                   type="button"
-                  disabled={generating || pendingCourses.length === 0}
-                  onClick={handleGenerateFullPlan}
-                  className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                  onClick={() => setTargetEasy(Math.max(0, targetEasy - 1))}
+                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
                 >
-                  {generating ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Wand2 className="w-3.5 h-3.5" />
-                  )}
-                  Generar Plan
+                  -
+                </button>
+                <span className="w-5 text-center text-[11px] font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {targetEasy}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTargetEasy(Math.min(6, targetEasy + 1))}
+                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  +
                 </button>
               </div>
-            </div>
 
-            {manualPeriodCount > 0 && unscheduledPending.length > 0 && (
-              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <p className="text-slate-600 dark:text-slate-300">
-                  Tienes <strong className="font-mono">{manualPeriodCount}</strong>{' '}
-                  {manualPeriodCount === 1 ? 'período manual' : 'períodos manuales'} guardado
-                  {manualPeriodCount === 1 ? '' : 's'}. Puedes completar el resto de tus clases pendientes automáticamente sin alterar tus ajustes manuales.
-                </p>
+              <div className="inline-flex items-center border border-slate-300 dark:border-slate-700 rounded-md overflow-hidden bg-white dark:bg-slate-800 shrink-0">
+                <span className="px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-50/70 dark:bg-amber-950/30">
+                  Medias
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTargetMedium(Math.max(0, targetMedium - 1))}
+                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  -
+                </button>
+                <span className="w-5 text-center text-[11px] font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {targetMedium}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTargetMedium(Math.min(6, targetMedium + 1))}
+                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  +
+                </button>
+              </div>
+
+              <div className="inline-flex items-center border border-slate-300 dark:border-slate-700 rounded-md overflow-hidden bg-white dark:bg-slate-800 shrink-0">
+                <span className="px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/30">
+                  Difíciles
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTargetHard(Math.max(0, targetHard - 1))}
+                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  -
+                </button>
+                <span className="w-5 text-center text-[11px] font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {targetHard}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTargetHard(Math.min(6, targetHard + 1))}
+                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  +
+                </button>
+              </div>
+
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                Meta:{' '}
+                <strong className="font-mono text-slate-900 dark:text-slate-100">
+                  {defaultTotal}
+                </strong>
+              </span>
+
+              <button
+                type="button"
+                disabled={generating || pendingCourses.length === 0}
+                onClick={handleGenerateFullPlan}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                {generating ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Wand2 className="w-3 h-3" />
+                )}
+                Generar Plan
+              </button>
+
+              {manualPeriodCount > 0 && unscheduledPending.length > 0 && (
                 <button
                   type="button"
                   disabled={completingAuto}
                   onClick={handleCompleteRemainingAutomatically}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 rounded-md transition-colors whitespace-nowrap shrink-0"
                 >
                   {completingAuto ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles className="w-3 h-3" />
                   )}
-                  Completar resto automáticamente
+                  Completar resto ({unscheduledPending.length})
                 </button>
-              </div>
-            )}
+              )}
+
+              <label className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={respectPrerequisites}
+                  onChange={(e) => setRespectPrerequisites(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900 shrink-0"
+                />
+                <span>Requisitos</span>
+              </label>
+
+              {plans.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={updatingPlan || pendingCourses.length === 0}
+                    onClick={handleRefreshExistingPlan}
+                    title={manualPeriodCount > 0 ? 'Actualizar resto automático' : 'Actualizar Plan'}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {updatingPlan ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    Actualizar
+                  </button>
+
+                  {confirmDeleteAll ? (
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={deletingAll}
+                        onClick={handleDeleteAllConfirm}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-md whitespace-nowrap"
+                      >
+                        {deletingAll && <Loader2 className="w-3 h-3 animate-spin" />}
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteAll(false)}
+                        className="px-1.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAll(true)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Eliminar
+                    </button>
+                  )}
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={handleAddManualPeriod}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <CalendarPlus className="w-3 h-3" />
+                Agregar período
+              </button>
+            </div>
           </>
         ) : (
           /* Manual Period Builder (strictly 3 academic periods covering the active year) */
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-slate-600 dark:text-slate-300">
                 <strong className="text-slate-900 dark:text-slate-100">
@@ -1473,12 +1600,12 @@ export function StudyPlanView({
                             : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        {isOpen ? 'Abierta' : formatShortSpanishDate(slot.windowInfo.windowOpenDate)}
+                        {isOpen ? 'Abierta' : formatFullSpanishDate(slot.windowInfo.windowOpenDate)}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                       {savedForSlot && savedPending.length > 0
-                        ? `${savedPending.length} clases · ${savedUv} UV (${savedForSlot.creationMode === 'manual' ? 'Manual' : 'Auto'})`
+                        ? `${savedPending.length} clases · ${savedUv} unidades valorativas (${savedForSlot.creationMode === 'manual' ? 'Manual' : 'Automático'})`
                         : `${threePeriodPool.countByPeriod[slotIdx]} clases se habilitan aquí`}
                     </p>
                   </button>
@@ -1507,7 +1634,7 @@ export function StudyPlanView({
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Límite UV / período
+                  Límite de unidades valorativas por período
                 </label>
                 <select
                   value={maxUvPerPeriod}
@@ -1533,7 +1660,7 @@ export function StudyPlanView({
                   maxLength={140}
                   value={manualNotes}
                   onChange={(e) => setManualNotes(e.target.value)}
-                  placeholder="Ej. Horario nocturno, carga ligera..."
+                  placeholder="Ejemplo: Horario nocturno, carga ligera..."
                   className="w-full px-2.5 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-lg"
                 />
               </div>
@@ -1552,15 +1679,15 @@ export function StudyPlanView({
               <div className="space-y-0.5 min-w-0">
                 <p className="font-semibold tabular-nums">
                   Apertura recomendada (2 meses antes):{' '}
-                  {formatShortSpanishDate(manualWindowInfo.windowOpenDate)} ·{' '}
+                  {formatFullSpanishDate(manualWindowInfo.windowOpenDate)} ·{' '}
                   {manualWindowInfo.statusLabel}
                 </p>
                 <p className="text-[11px] opacity-90">
                   {manualWindowInfo.status === 'open'
-                    ? `Estás dentro de los 2 meses previos al inicio de ${manualPeriodLabel} (${formatShortSpanishDate(manualWindowInfo.periodStartDate)}). Ajusta tu matrícula a conveniencia.`
+                    ? `Estás dentro de los 2 meses previos al inicio de ${manualPeriodLabel} (${formatFullSpanishDate(manualWindowInfo.periodStartDate)}). Ajusta tu matrícula a conveniencia.`
                     : manualWindowInfo.status === 'upcoming'
-                      ? `La ventana estándar de 2 meses antes abre el ${formatShortSpanishDate(manualWindowInfo.windowOpenDate)}. Activa el borrador anticipado si deseas planificar ${manualPeriodLabel} ahora.`
-                      : `La fecha estimada de inicio (${formatShortSpanishDate(manualWindowInfo.periodStartDate)}) ya pasó. Puedes actualizar la fecha si el calendario UNAH cambió.`}
+                      ? `La ventana estándar de 2 meses antes abre el ${formatFullSpanishDate(manualWindowInfo.windowOpenDate)}. Activa el borrador anticipado si deseas planificar ${manualPeriodLabel} ahora.`
+                      : `La fecha estimada de inicio (${formatFullSpanishDate(manualWindowInfo.periodStartDate)}) ya pasó. Puedes actualizar la fecha si el calendario UNAH cambió.`}
                 </p>
               </div>
 
@@ -1592,7 +1719,7 @@ export function StudyPlanView({
                       : 'text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  {manualSelectedUv}/{maxUvPerPeriod} UV
+                  {manualSelectedUv}/{maxUvPerPeriod} unidades valorativas
                 </span>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                 <span className="text-emerald-700 dark:text-emerald-400">
@@ -1744,7 +1871,7 @@ export function StudyPlanView({
                             </span>
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                             <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              {course.uv} UV
+                              {course.uv} unidades valorativas
                             </span>
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                             <span className="text-slate-500 dark:text-slate-400">
@@ -1789,6 +1916,18 @@ export function StudyPlanView({
                           <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                             {course.name}
                           </p>
+                          {(() => {
+                            const manualUnlockDetails = getCourseUnlockDetails(course.code);
+                            if (manualUnlockDetails.pendingDirect.length === 0) return null;
+                            return (
+                              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5 leading-snug">
+                                <span className="font-semibold">Desbloquea directamente:</span>{' '}
+                                {manualUnlockDetails.pendingDirect
+                                  .map((d) => `${d.code} ${d.name}`)
+                                  .join(' · ')}
+                              </p>
+                            );
+                          })()}
                           {unmet.length > 0 && (
                             <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
                               Para llevarla en {manualPeriodLabel} requiere antes: {unmet.join(', ')} (disponible en {item.earliestPeriodLabel})
@@ -1801,7 +1940,7 @@ export function StudyPlanView({
                           )}
                           {exceedsUv && (
                             <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
-                              Excede el límite de {maxUvPerPeriod} UV ({manualSelectedUv + course.uv} UV)
+                              Excede el límite de {maxUvPerPeriod} unidades valorativas ({manualSelectedUv + course.uv} unidades valorativas)
                             </p>
                           )}
                         </div>
@@ -1818,7 +1957,7 @@ export function StudyPlanView({
                             Desde {item.earliestPeriodLabel.replace(/^\d{4}\s*-\s*/, '')}
                           </span>
                         ) : exceedsUv ? (
-                          <span className="text-rose-600 dark:text-rose-400">Sin cupo UV</span>
+                          <span className="text-rose-600 dark:text-rose-400">Sin cupo de unidades valorativas</span>
                         ) : (
                           <span className="text-emerald-700 dark:text-emerald-400">Habilitada</span>
                         )}
@@ -1879,82 +2018,267 @@ export function StudyPlanView({
           </div>
         )}
 
-        {/* Shared Prerequisites & Plan Toolbar */}
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer min-w-0">
-            <input
-              type="checkbox"
-              checked={respectPrerequisites}
-              onChange={(e) => setRespectPrerequisites(e.target.checked)}
-              className="rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900 shrink-0"
-            />
-            <span>Respetar requisitos, bloques del pensum y práctica final</span>
-          </label>
+        {/* Shared Prerequisites & Plan Toolbar (visible in manual mode to avoid duplicating auto bar) */}
+        {builderMode === 'manual' && (
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer min-w-0">
+              <input
+                type="checkbox"
+                checked={respectPrerequisites}
+                onChange={(e) => setRespectPrerequisites(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900 shrink-0"
+              />
+              <span>Respetar requisitos, bloques del pensum y práctica final</span>
+            </label>
 
-          <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0">
-            {plans.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  disabled={updatingPlan || pendingCourses.length === 0}
-                  onClick={handleRefreshExistingPlan}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {updatingPlan ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <RefreshCw className="w-3 h-3" />
-                  )}
-                  {manualPeriodCount > 0 ? 'Actualizar resto auto' : 'Actualizar Plan'}
-                </button>
-
-                {confirmDeleteAll ? (
-                  <div className="inline-flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={deletingAll}
-                      onClick={handleDeleteAllConfirm}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      {deletingAll && <Loader2 className="w-3 h-3 animate-spin" />}
-                      Confirmar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteAll(false)}
-                      className="px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                ) : (
+            <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0">
+              {plans.length > 0 && (
+                <>
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteAll(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    disabled={updatingPlan || pendingCourses.length === 0}
+                    onClick={handleRefreshExistingPlan}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
                   >
-                    <Trash2 className="w-3 h-3" />
-                    Eliminar Plan
+                    {updatingPlan ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    {manualPeriodCount > 0 ? 'Actualizar resto automático' : 'Actualizar Plan'}
                   </button>
-                )}
-              </>
-            )}
 
+                  {confirmDeleteAll ? (
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={deletingAll}
+                        onClick={handleDeleteAllConfirm}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-md whitespace-nowrap"
+                      >
+                        {deletingAll && <Loader2 className="w-3 h-3 animate-spin" />}
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteAll(false)}
+                        className="px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAll(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Eliminar Plan
+                    </button>
+                  )}
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={handleAddManualPeriod}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <CalendarPlus className="w-3 h-3" />
+                Agregar Período Automático
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Compact Active In-Progress Foundation Strip */}
+      {inProgressImpacts.length > 0 && (
+        <section className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/70 rounded-xl overflow-hidden">
+          <div className="px-3.5 py-1.5 bg-sky-50/70 dark:bg-sky-950/35 flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={handleAddManualPeriod}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setShowInProgressBar((v) => !v)}
+              className="flex items-center gap-2 min-w-0 text-left"
             >
-              <CalendarPlus className="w-3 h-3" />
-              Agregar Período Auto
+              <BookOpenCheck className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400 shrink-0" />
+              <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100 truncate">
+                En Curso Actual ({inProgressPeriodLabel}) — Base del Plan
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-sky-800 dark:text-sky-300 whitespace-nowrap">
+                · {inProgressCount} clases · {inProgressTotalUv} unidades valorativas
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowInProgressBar((v) => !v)}
+              className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap shrink-0"
+            >
+              {showInProgressBar ? (
+                <>
+                  Ocultar <ChevronUp className="w-3 h-3" />
+                </>
+              ) : (
+                <>
+                  Mostrar <ChevronDown className="w-3 h-3" />
+                </>
+              )}
             </button>
           </div>
-        </div>
-      </section>
+
+          {showInProgressBar && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-px bg-slate-100 dark:bg-slate-800 border-t border-sky-100 dark:border-sky-900/60">
+                {inProgressImpacts.map((impact) => {
+                  const { course, unlocksPendingCodes, passingProjected } = impact;
+                  const hasPoints = course.grade > 0;
+                  const unlockMeta = formatUnlockLabel(course.code);
+                  const isSelected = selectedCourseNormCode === normalizeCodeKey(course.code);
+                  return (
+                    <button
+                      type="button"
+                      key={course.id}
+                      onClick={() => toggleSelectedCourse(course.code)}
+                      aria-pressed={isSelected}
+                      className={`text-left px-2.5 py-1.5 space-y-0.5 min-w-0 transition-colors ${
+                        isSelected
+                          ? 'bg-sky-50 dark:bg-sky-950/50 ring-1 ring-inset ring-sky-400 dark:ring-sky-600'
+                          : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                      }`}
+                      title={`${course.code} ${course.name}${
+                        course.instructorName?.trim()
+                          ? ` · ${formatInstructorAsLic(course.instructorName)}`
+                          : ''
+                      }${unlocksPendingCodes.length > 0 ? ` · Desbloquea: ${unlocksPendingCodes.join(', ')}` : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          <span className="font-mono text-sky-700 dark:text-sky-400 mr-1">
+                            {course.code}
+                          </span>
+                          {course.name}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-bold tabular-nums shrink-0 ${
+                            !hasPoints
+                              ? 'text-slate-500 dark:text-slate-400'
+                              : passingProjected
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {hasPoints ? `${course.grade}%` : '0 puntos'}
+                        </span>
+                      </div>
+                      <div className="flex items-center flex-wrap gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        <span className="font-mono tabular-nums">
+                          {course.uv} unidades valorativas
+                        </span>
+                        <span>·</span>
+                        <DifficultyText difficulty={course.difficulty} showIcon={false} />
+                        <span>·</span>
+                        <span
+                          title={unlockMeta.title}
+                          className={`inline-flex items-center gap-0.5 font-mono tabular-nums ${
+                            unlockMeta.hasUnlocks
+                              ? 'font-semibold text-indigo-700 dark:text-indigo-300'
+                              : ''
+                          }`}
+                        >
+                          <GitBranch className="w-2.5 h-2.5 shrink-0" />
+                          {unlockMeta.text}
+                        </span>
+                      </div>
+                      {(() => {
+                        const inProgUnlockDetails = getCourseUnlockDetails(course.code);
+                        if (inProgUnlockDetails.pendingDirect.length === 0) return null;
+                        return (
+                          <p className="text-[10px] text-indigo-700 dark:text-indigo-300 leading-snug pt-0.5">
+                            <span className="font-semibold">Desbloquea:</span>{' '}
+                            {inProgUnlockDetails.pendingDirect
+                              .map((d) => {
+                                const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                  normalizeCodeKey(d.code)
+                                );
+                                return `${d.code} ${d.name}${targetPeriod ? ` (${targetPeriod})` : ''}`;
+                              })
+                              .join(' · ')}
+                          </p>
+                        );
+                      })()}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedCourseUnlockData &&
+                inProgressImpacts.some(
+                  (item) => normalizeCodeKey(item.course.code) === selectedCourseUnlockData.normCode
+                ) && (
+                  <div className="px-3.5 py-2 bg-indigo-50/60 dark:bg-indigo-950/25 border-t border-indigo-200 dark:border-indigo-900/50 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                        Clases que desbloquea{' '}
+                        <span className="font-mono">
+                          {selectedCourseUnlockData.sourceCourse?.code}
+                        </span>{' '}
+                        {selectedCourseUnlockData.sourceCourse?.name}:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCourseNormCode(null)}
+                        className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
+                      >
+                        Cerrar detalle
+                      </button>
+                    </div>
+                    {selectedCourseUnlockData.pendingDirect.length === 0 ? (
+                      <p className="text-slate-600 dark:text-slate-400">
+                        Esta asignatura no desbloquea otras clases pendientes del pensum.
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        <p className="text-slate-700 dark:text-slate-300">
+                          <span className="font-semibold text-indigo-800 dark:text-indigo-300">
+                            Desbloqueo directo ({selectedCourseUnlockData.directCount}):
+                          </span>{' '}
+                          {selectedCourseUnlockData.pendingDirect
+                            .map((d) => {
+                              const periodName = scheduledPeriodLabelByNormCode.get(
+                                normalizeCodeKey(d.code)
+                              );
+                              return `${d.code} ${d.name}${periodName ? ` (${periodName})` : ''}`;
+                            })
+                            .join(' · ')}
+                        </p>
+                        {selectedCourseUnlockData.pendingIndirect.length > 0 && (
+                          <p className="text-slate-600 dark:text-slate-400">
+                            <span className="font-semibold text-sky-800 dark:text-sky-300">
+                              Desbloqueo en cadena ({selectedCourseUnlockData.indirectCount}):
+                            </span>{' '}
+                            {selectedCourseUnlockData.pendingIndirect
+                              .map((d) => {
+                                const periodName = scheduledPeriodLabelByNormCode.get(
+                                  normalizeCodeKey(d.code)
+                                );
+                                return `${d.code} ${d.name}${periodName ? ` (${periodName})` : ''}`;
+                              })
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+            </>
+          )}
+        </section>
+      )}
 
       {/* Unscheduled pending classes notice */}
       {unscheduledPending.length > 0 && plans.length > 0 && (
-        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-300">
+        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-300">
           <span>
             Tienes <strong className="font-mono">{unscheduledPending.length}</strong> unidades pendientes sin asignar todavía.
           </span>
@@ -1979,6 +2303,123 @@ export function StudyPlanView({
         </div>
       )}
 
+      {/* Consolidated Unlock Summary for the Currently Created Study Plan */}
+      {plans.length > 0 && (() => {
+        const planCourseUnlockRows: Array<{
+          periodLabel: string;
+          course: CourseRecord;
+          direct: CourseRecord[];
+          indirect: CourseRecord[];
+        }> = [];
+        const uniqueUnlockedNorms = new Set<string>();
+
+        for (const period of plans) {
+          for (const course of getPendingCoursesForPeriod(period)) {
+            const details = getCourseUnlockDetails(course.code);
+            if (details.pendingDirect.length > 0) {
+              planCourseUnlockRows.push({
+                periodLabel: period.label,
+                course,
+                direct: details.pendingDirect,
+                indirect: details.pendingIndirect,
+              });
+              for (const d of details.pendingTotal) {
+                uniqueUnlockedNorms.add(normalizeCodeKey(d.code));
+              }
+            }
+          }
+        }
+
+        if (planCourseUnlockRows.length === 0) return null;
+
+        return (
+          <section className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 rounded-xl overflow-hidden">
+            <div className="px-3.5 py-1.5 bg-indigo-50/70 dark:bg-indigo-950/35 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPlanUnlocksSummary((v) => !v)}
+                className="flex items-center gap-2 text-left min-w-0"
+              >
+                <GitBranch className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400 shrink-0" />
+                <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                  Clases que desbloquea este plan de estudio:
+                </span>
+                <span className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-300 tabular-nums">
+                  {planCourseUnlockRows.length}{' '}
+                  {planCourseUnlockRows.length === 1 ? 'asignatura desbloquea' : 'asignaturas desbloquean'}{' '}
+                  {uniqueUnlockedNorms.size}{' '}
+                  {uniqueUnlockedNorms.size === 1 ? 'clase pendiente' : 'clases pendientes'} en total
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPlanUnlocksSummary((v) => !v)}
+                className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700 dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                {showPlanUnlocksSummary ? (
+                  <>
+                    Ocultar resumen <ChevronUp className="w-3 h-3" />
+                  </>
+                ) : (
+                  <>
+                    Ver resumen completo <ChevronDown className="w-3 h-3" />
+                  </>
+                )}
+              </button>
+            </div>
+
+            {showPlanUnlocksSummary && (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-px bg-slate-100 dark:bg-slate-800 border-t border-indigo-100 dark:border-indigo-900/50">
+                {planCourseUnlockRows.map(({ periodLabel, course, direct, indirect }) => (
+                  <button
+                    key={`${periodLabel}-${course.id}`}
+                    type="button"
+                    onClick={() => toggleSelectedCourse(course.code)}
+                    className={`text-left px-3 py-2 space-y-0.5 transition-colors ${
+                      selectedCourseNormCode === normalizeCodeKey(course.code)
+                        ? 'bg-sky-50 dark:bg-sky-950/45'
+                        : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <p className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                      <span className="font-mono text-indigo-700 dark:text-indigo-400 mr-1">
+                        {course.code}
+                      </span>
+                      {course.name}
+                      <span className="font-normal text-slate-500 dark:text-slate-400">
+                        {' '}
+                        · {periodLabel}
+                      </span>
+                    </p>
+                    <p className="text-[10px] text-slate-700 dark:text-slate-300 leading-snug">
+                      <span className="font-semibold text-indigo-800 dark:text-indigo-300">
+                        Desbloquea directamente ({direct.length}):
+                      </span>{' '}
+                      {direct
+                        .map((d) => {
+                          const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                            normalizeCodeKey(d.code)
+                          );
+                          return `${d.code} ${d.name}${targetPeriod ? ` (${targetPeriod})` : ''}`;
+                        })
+                        .join(' · ')}
+                    </p>
+                    {indirect.length > 0 && (
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                        <span className="font-semibold text-sky-700 dark:text-sky-400">
+                          En cadena ({indirect.length}):
+                        </span>{' '}
+                        {indirect.map((d) => `${d.code} ${d.name}`).join(' · ')}
+                      </p>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* Planned Periods Grid */}
       {plans.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
@@ -1992,7 +2433,17 @@ export function StudyPlanView({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div
+          className={`grid gap-2.5 ${
+            plans.length === 1
+              ? 'grid-cols-1'
+              : plans.length === 2
+                ? 'grid-cols-1 md:grid-cols-2'
+                : plans.length === 3
+                  ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+                  : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-4'
+          }`}
+        >
           {plans.map((period, pIdx) => {
             const assignedCourses = getPendingCoursesForPeriod(period);
 
@@ -2029,39 +2480,36 @@ export function StudyPlanView({
                 key={period.id}
                 className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col overflow-hidden"
               >
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
+                <div className="px-2.5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 space-y-1.5">
+                  <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {period.label}
                         </h3>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                         <span
-                          className={`text-[11px] font-semibold whitespace-nowrap ${
+                          className={`text-[10px] font-semibold whitespace-nowrap ${
                             isManual
                               ? 'text-sky-700 dark:text-sky-400'
                               : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {isManual ? 'Manual' : 'Automático'}
+                          · {isManual ? 'Manual' : 'Automático'}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono tabular-nums whitespace-nowrap ${
+                            exceedsUv
+                              ? 'text-amber-700 dark:text-amber-400 font-bold'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          · {assignedCourses.length}/{period.targetTotal} clases · {totalUv}/{maxUvPerPeriod} unidades valorativas
                         </span>
                       </div>
 
-                      <p
-                        className={`text-xs tabular-nums mt-0.5 ${
-                          exceedsUv
-                            ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {assignedCourses.length} de {period.targetTotal} unidades · {totalUv}/{maxUvPerPeriod} UV
-                        {exceedsUv ? ' (excede límite)' : ''}
-                      </p>
-
                       {periodWindow && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                          Inicio: {formatShortSpanishDate(periodWindow.periodStartDate)} · Ajuste 2 meses antes:{' '}
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Inicio: {formatFullSpanishDate(periodWindow.periodStartDate)} · Ventana de 2 meses:{' '}
                           <span
                             className={
                               periodWindow.status === 'open'
@@ -2069,110 +2517,115 @@ export function StudyPlanView({
                                 : ''
                             }
                           >
-                            {formatShortSpanishDate(periodWindow.windowOpenDate)}
+                            {formatFullSpanishDate(periodWindow.windowOpenDate)}
                             {periodWindow.status === 'open' ? ' (abierta)' : ''}
                           </span>
                         </p>
                       )}
 
                       {period.notes?.trim() && (
-                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                        <p className="text-[10px] text-slate-600 dark:text-slate-300 truncate" title={period.notes}>
                           Nota: {period.notes}
                         </p>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-0.5 shrink-0">
                       {upcomingPacWindows.some(
                         (w) => w.label.toUpperCase() === period.label.toUpperCase()
                       ) && (
                         <button
                           type="button"
                           onClick={() => openManualBuilderForExistingPeriod(period)}
-                          title="Editar manualmente las clases, fecha y notas de este período del año en curso"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-white dark:bg-slate-800 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg whitespace-nowrap"
+                          title="Editar manualmente este período"
+                          className="p-1 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/50 rounded-md"
                         >
-                          <PencilLine className="w-3 h-3" />
-                          Editar manual
+                          <PencilLine className="w-3.5 h-3.5" />
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => handleRebalanceSinglePeriod(period)}
-                        title="Auto-llenar este período según su meta, requisitos y límite de UV"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"
+                        title="Llenar automáticamente este período según su meta, requisitos y límite de unidades valorativas"
+                        className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 rounded-md"
                       >
                         <RefreshCw className="w-3 h-3" />
-                        Auto-llenar
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeletePeriod(period.id)}
                         aria-label={`Eliminar ${period.label}`}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                        title={`Eliminar ${period.label}`}
+                        className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
 
-                  {/* Per-period Easy / Medium / Hard interactive quotas */}
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums">
-                    <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
+                  {/* Per-period Fáciles / Medias / Difíciles interactive quotas */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums">
+                    <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5">
                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                         Fáciles: {easyCount}/{period.targetEasy}
                       </span>
                       <button
                         type="button"
+                        aria-label={`Reducir fáciles en ${period.label}`}
                         onClick={() => handleUpdateQuota(period, 'targetEasy', -1)}
-                        className="px-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-bold"
+                        className="px-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
                       >
                         -
                       </button>
                       <button
                         type="button"
+                        aria-label={`Aumentar fáciles en ${period.label}`}
                         onClick={() => handleUpdateQuota(period, 'targetEasy', 1)}
-                        className="px-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-bold"
+                        className="px-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
                       >
                         +
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
+                    <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5">
                       <span className="font-semibold text-amber-700 dark:text-amber-400">
                         Medias: {medCount}/{period.targetMedium}
                       </span>
                       <button
                         type="button"
+                        aria-label={`Reducir medias en ${period.label}`}
                         onClick={() => handleUpdateQuota(period, 'targetMedium', -1)}
-                        className="px-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-bold"
+                        className="px-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
                       >
                         -
                       </button>
                       <button
                         type="button"
+                        aria-label={`Aumentar medias en ${period.label}`}
                         onClick={() => handleUpdateQuota(period, 'targetMedium', 1)}
-                        className="px-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-bold"
+                        className="px-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
                       >
                         +
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
+                    <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5">
                       <span className="font-semibold text-rose-700 dark:text-rose-400">
                         Difíciles: {hardCount}/{period.targetHard}
                       </span>
                       <button
                         type="button"
+                        aria-label={`Reducir difíciles en ${period.label}`}
                         onClick={() => handleUpdateQuota(period, 'targetHard', -1)}
-                        className="px-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-bold"
+                        className="px-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
                       >
                         -
                       </button>
                       <button
                         type="button"
+                        aria-label={`Aumentar difíciles en ${period.label}`}
                         onClick={() => handleUpdateQuota(period, 'targetHard', 1)}
-                        className="px-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-bold"
+                        className="px-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
                       >
                         +
                       </button>
@@ -2183,8 +2636,8 @@ export function StudyPlanView({
                 {/* Assigned Courses List */}
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
                   {assignedCourses.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                      Período sin asignaturas. Usa &ldquo;Editar manual&rdquo;, &ldquo;Agregar unidad&rdquo; o &ldquo;Auto-llenar&rdquo;.
+                    <div className="p-3 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                      Sin asignaturas.
                     </div>
                   ) : (
                     assignedCourses.map((course) => {
@@ -2202,67 +2655,232 @@ export function StudyPlanView({
                           knownNormCodes
                         ).length > 0;
                       const imp = importanceMap.get(course.id);
+                      const courseNorm = normalizeCodeKey(course.code);
+                      const unlockMeta = formatUnlockLabel(course.code);
+                      const isSelected = selectedCourseNormCode === courseNorm;
+                      const isDirectTarget =
+                        !isSelected &&
+                        Boolean(selectedCourseUnlockData?.directNorms.has(courseNorm));
+                      const isIndirectTarget =
+                        !isSelected &&
+                        !isDirectTarget &&
+                        Boolean(selectedCourseUnlockData?.indirectNorms.has(courseNorm));
+                      const courseUnlockDetails = isSelected
+                        ? getCourseUnlockDetails(course.code)
+                        : null;
 
                       return (
                         <div
                           key={course.id}
-                          className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/60 dark:hover:bg-slate-800/40"
+                          onClick={() => toggleSelectedCourse(course.code)}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={isSelected}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleSelectedCourse(course.code);
+                            }
+                          }}
+                          className={`px-2.5 py-2 flex items-start justify-between gap-1.5 cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-sky-50/85 dark:bg-sky-950/40 ring-1 ring-inset ring-sky-400/70 dark:ring-sky-600/70'
+                              : isDirectTarget
+                                ? 'bg-indigo-50/65 dark:bg-indigo-950/30 border-l-2 border-indigo-500'
+                                : isIndirectTarget
+                                  ? 'bg-sky-50/35 dark:bg-sky-950/20 border-l-2 border-dashed border-sky-400'
+                                  : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                          }`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 text-xs flex-wrap">
-                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className="text-[11px] font-medium text-slate-900 dark:text-slate-100 leading-snug"
+                              title={`${course.code} — ${course.name} (${getCourseTypeLabel(course.courseType)})`}
+                            >
+                              <span className="font-mono font-bold text-slate-800 dark:text-slate-100 mr-1">
                                 {course.code}
                               </span>
-                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                              {course.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 text-[10px] flex-wrap leading-tight mt-0.5">
                               <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                {course.uv} UV
+                                {course.uv} unidades valorativas
                               </span>
-                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                              <span className="text-slate-500 dark:text-slate-400">
-                                {getCourseTypeLabel(course.courseType)}
-                              </span>
-                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                              <DifficultyText difficulty={course.difficulty} showIcon={true} />
-                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                              <DifficultyText difficulty={course.difficulty} showIcon={false} />
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                               <span
-                                className={`text-[11px] font-medium ${
+                                className={
                                   imp?.level === 'relleno'
                                     ? 'text-slate-500 dark:text-slate-400'
-                                    : 'text-indigo-700 dark:text-indigo-300'
-                                }`}
+                                    : 'text-indigo-700 dark:text-indigo-300 font-medium'
+                                }
                               >
                                 {imp?.level === 'relleno' ? 'Relleno' : 'Importante'}
                               </span>
-                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                              {(() => {
-                                const unlockMeta = formatUnlockLabel(course.code);
-                                return (
-                                  <span
-                                    title={unlockMeta.title}
-                                    className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
-                                      unlockMeta.hasUnlocks
-                                        ? 'font-semibold text-indigo-700 dark:text-indigo-300'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    <GitBranch className="w-3 h-3 shrink-0" />
-                                    {unlockMeta.text}
-                                  </span>
-                                );
-                              })()}
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                              <span
+                                title={unlockMeta.title}
+                                className={`inline-flex items-center gap-0.5 font-mono tabular-nums ${
+                                  unlockMeta.hasUnlocks
+                                    ? 'font-semibold text-indigo-700 dark:text-indigo-300'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                              >
+                                <GitBranch className="w-2.5 h-2.5 shrink-0" />
+                                {unlockMeta.text}
+                              </span>
                             </div>
-                            <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                              {course.name}
-                            </p>
+
+                            {/* Always display names of classes unlocked directly by this course in the generated plan */}
+                            {(() => {
+                              const inlineUnlockDetails = getCourseUnlockDetails(course.code);
+                              if (inlineUnlockDetails.pendingDirect.length === 0) return null;
+                              return (
+                                <p className="text-[10px] text-indigo-700 dark:text-indigo-300 leading-snug mt-0.5">
+                                  <span className="font-semibold">Desbloquea directamente:</span>{' '}
+                                  {inlineUnlockDetails.pendingDirect
+                                    .map((unlocked) => {
+                                      const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                        normalizeCodeKey(unlocked.code)
+                                      );
+                                      const statusSuffix = targetPeriod
+                                        ? ` (${targetPeriod})`
+                                        : isCourseInProgress(unlocked)
+                                          ? ' (En curso)'
+                                          : ' (Sin programar)';
+                                      return `${unlocked.code} ${unlocked.name}${statusSuffix}`;
+                                    })
+                                    .join(' · ')}
+                                </p>
+                              );
+                            })()}
+
+                            {isDirectTarget && selectedCourseUnlockData?.sourceCourse && (
+                              <p className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 mt-1">
+                                Se desbloquea directamente con {selectedCourseUnlockData.sourceCourse.code} {selectedCourseUnlockData.sourceCourse.name}
+                              </p>
+                            )}
+                            {isIndirectTarget && selectedCourseUnlockData?.sourceCourse && (
+                              <p className="text-[10px] font-medium text-sky-700 dark:text-sky-300 mt-1">
+                                Se desbloquea en cadena con {selectedCourseUnlockData.sourceCourse.code} {selectedCourseUnlockData.sourceCourse.name}
+                              </p>
+                            )}
+
+                            {isSelected && courseUnlockDetails && (
+                              <div
+                                className="mt-1.5 pt-1.5 border-t border-sky-200 dark:border-sky-800/70 space-y-1 text-[10px]"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-indigo-800 dark:text-indigo-300">
+                                    Clases que desbloquea esta asignatura:
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedCourseNormCode(null)}
+                                    className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
+                                  >
+                                    Cerrar
+                                  </button>
+                                </div>
+                                {courseUnlockDetails.pendingDirect.length === 0 ? (
+                                  <p className="text-slate-600 dark:text-slate-400">
+                                    Esta asignatura no desbloquea otras clases pendientes del pensum.
+                                  </p>
+                                ) : (
+                                  <>
+                                    <div className="space-y-0.5">
+                                      <p className="font-semibold text-slate-700 dark:text-slate-300">
+                                        Directamente ({courseUnlockDetails.directCount}):
+                                      </p>
+                                      <ul className="space-y-0.5 pl-2.5 list-disc text-slate-800 dark:text-slate-200">
+                                        {courseUnlockDetails.pendingDirect.map((unlocked) => {
+                                          const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                            normalizeCodeKey(unlocked.code)
+                                          );
+                                          return (
+                                            <li key={unlocked.id} className="leading-snug">
+                                              <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                                                {unlocked.code}
+                                              </span>{' '}
+                                              {unlocked.name}
+                                              {targetPeriod ? (
+                                                <span className="text-slate-500 dark:text-slate-400">
+                                                  {' '}
+                                                  · {targetPeriod}
+                                                </span>
+                                              ) : isCourseInProgress(unlocked) ? (
+                                                <span className="text-sky-600 dark:text-sky-400">
+                                                  {' '}
+                                                  · En curso
+                                                </span>
+                                              ) : (
+                                                <span className="text-slate-500 dark:text-slate-400">
+                                                  {' '}
+                                                  · Sin programar
+                                                </span>
+                                              )}
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    </div>
+                                    {courseUnlockDetails.pendingIndirect.length > 0 && (
+                                      <div className="space-y-0.5 pt-0.5">
+                                        <p className="font-semibold text-sky-800 dark:text-sky-300">
+                                          En cadena ({courseUnlockDetails.indirectCount}):
+                                        </p>
+                                        <ul className="space-y-0.5 pl-2.5 list-disc text-slate-700 dark:text-slate-300">
+                                          {courseUnlockDetails.pendingIndirect.map((unlocked) => {
+                                            const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                              normalizeCodeKey(unlocked.code)
+                                            );
+                                            return (
+                                              <li key={unlocked.id} className="leading-snug">
+                                                <span className="font-mono font-semibold text-sky-700 dark:text-sky-400">
+                                                  {unlocked.code}
+                                                </span>{' '}
+                                                {unlocked.name}
+                                                {targetPeriod ? (
+                                                  <span className="text-slate-500 dark:text-slate-400">
+                                                    {' '}
+                                                    · {targetPeriod}
+                                                  </span>
+                                                ) : isCourseInProgress(unlocked) ? (
+                                                  <span className="text-sky-600 dark:text-sky-400">
+                                                    {' '}
+                                                    · En curso
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-slate-500 dark:text-slate-400">
+                                                    {' '}
+                                                    · Sin programar
+                                                  </span>
+                                                )}
+                                              </li>
+                                            );
+                                          })}
+                                        </ul>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            )}
+
                             {unmet.length > 0 && (
-                              <p className="text-[11px] text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 mt-0.5">
-                                <AlertTriangle className="w-3 h-3 shrink-0" />
-                                Falta requisito previo: {unmet.join(', ')}
+                              <p className="text-[10px] text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 mt-0.5">
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                Requisitos pendientes: {unmet.join(', ')}
                               </p>
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div
+                            className="flex items-center gap-0 shrink-0 pt-0.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             {pIdx > 0 && (
                               <button
                                 type="button"
@@ -2270,12 +2888,12 @@ export function StudyPlanView({
                                 onClick={() => handleMoveCourse(period, course.id, -1)}
                                 title={
                                   blockedMoveUp
-                                    ? 'No se puede adelantar: faltan requisitos previos en el período anterior'
+                                    ? 'No se puede adelantar: faltan requisitos previos'
                                     : 'Mover al período anterior'
                                 }
-                                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30 disabled:cursor-not-allowed rounded"
+                                className="p-0.5 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-25 disabled:cursor-not-allowed rounded"
                               >
-                                <ArrowUp className="w-3.5 h-3.5" />
+                                <ArrowUp className="w-3 h-3" />
                               </button>
                             )}
                             {pIdx < plans.length - 1 && (
@@ -2283,18 +2901,18 @@ export function StudyPlanView({
                                 type="button"
                                 onClick={() => handleMoveCourse(period, course.id, 1)}
                                 title="Mover al siguiente período"
-                                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 rounded"
+                                className="p-0.5 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 rounded"
                               >
-                                <ArrowDown className="w-3.5 h-3.5" />
+                                <ArrowDown className="w-3 h-3" />
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => handleRemoveCourseFromPeriod(period, course.id)}
                               title="Quitar del período"
-                              className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded"
+                              className="p-0.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded"
                             >
-                              <X className="w-3.5 h-3.5" />
+                              <X className="w-3 h-3" />
                             </button>
                           </div>
                         </div>
@@ -2303,17 +2921,17 @@ export function StudyPlanView({
                   )}
                 </div>
 
-                <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/30">
+                <div className="px-2.5 py-1.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/30">
                   <button
                     type="button"
                     onClick={() => {
                       setPickerPlanId(period.id);
                       setPickerDiffFilter('all');
                     }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    Agregar unidad pendiente a {period.label}
+                    <Plus className="w-3 h-3" />
+                    Agregar unidad
                   </button>
                 </div>
               </section>
@@ -2345,7 +2963,7 @@ export function StudyPlanView({
                     Agregar Unidad Pendiente a {pickerPeriod.label}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Carga actual: {pickerCurrentUv}/{maxUvPerPeriod} UV · Solo muestra asignaturas pendientes sin duplicar.
+                    Carga actual: {pickerCurrentUv}/{maxUvPerPeriod} unidades valorativas · Solo muestra asignaturas pendientes sin duplicar.
                   </p>
                 </div>
                 <button
@@ -2408,7 +3026,7 @@ export function StudyPlanView({
                             </span>
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                             <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              {c.uv} UV
+                              {c.uv} unidades valorativas
                             </span>
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                             <span className="text-slate-500 dark:text-slate-400">
@@ -2437,6 +3055,18 @@ export function StudyPlanView({
                           <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                             {c.name}
                           </p>
+                          {(() => {
+                            const pickerUnlockDetails = getCourseUnlockDetails(c.code);
+                            if (pickerUnlockDetails.pendingDirect.length === 0) return null;
+                            return (
+                              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5 leading-snug">
+                                <span className="font-semibold">Desbloquea directamente:</span>{' '}
+                                {pickerUnlockDetails.pendingDirect
+                                  .map((d) => `${d.code} ${d.name}`)
+                                  .join(' · ')}
+                              </p>
+                            );
+                          })()}
                           {unmet.length > 0 && (
                             <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
                               Requisito pendiente: {unmet.join(', ')}
@@ -2444,7 +3074,7 @@ export function StudyPlanView({
                           )}
                           {exceedsUv && (
                             <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
-                              Excedería el límite de {maxUvPerPeriod} UV ({pickerCurrentUv + c.uv} UV)
+                              Excedería el límite de {maxUvPerPeriod} unidades valorativas ({pickerCurrentUv + c.uv} unidades valorativas)
                             </p>
                           )}
                         </div>
@@ -2457,7 +3087,7 @@ export function StudyPlanView({
                           }}
                           className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg shrink-0"
                         >
-                          {blockedByPrereq ? 'Bloqueada' : exceedsUv ? 'Sin UV' : 'Agregar'}
+                          {blockedByPrereq ? 'Bloqueada' : exceedsUv ? 'Sin unidades valorativas' : 'Agregar'}
                         </button>
                       </div>
                     );

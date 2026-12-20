@@ -6786,7 +6786,13 @@ export function createApiApp() {
       if (acctExists) return acctId;
       if (emailId) {
         const emailExists = await loadEncryptedUnahCredentials(emailId);
-        if (emailExists) return emailId;
+        // Only reuse an email-keyed vault if it has no conflicting university account number
+        if (
+          emailExists &&
+          (!emailExists.accountNumber || emailExists.accountNumber === cleanAcct)
+        ) {
+          return emailId;
+        }
       }
       return acctId;
     }
@@ -7163,8 +7169,34 @@ export function createApiApp() {
         email: isEmail ? effectiveUser : '',
         fallbackSeed: effectiveUser,
       });
+
+      if (resolvedAccount && /^\d{8,15}$/.test(resolvedAccount)) {
+        const acctHash = await computeAccountHmac(resolvedAccount);
+        const bindings = await readAccountBindings();
+        const boundOwner = bindings[acctHash];
+        if (boundOwner && boundOwner.uid !== instId && !anyPortalSynced) {
+          return res.status(409).json({
+            error:
+              'Esta cuenta universitaria ya está vinculada a otro perfil. Verifica tu contraseña oficial de Registro UNAH.',
+          });
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const existingCreds = await loadEncryptedUnahCredentials(instId);
+      const matchedQrSecret = Boolean(
+        existingCreds &&
+          (matchesExistingVaultPassword(cleanPass, existingCreds) ||
+            matchesExistingVaultPassword(cleanRegPass, existingCreds))
+      );
+      if (existingCreds && !anyPortalSynced && !matchedQrSecret) {
+        return res.status(401).json({
+          error:
+            'Esta cuenta ya está protegida. Ingresa la contraseña correcta de Registro UNAH para acceder a su información personal.',
+          detectedAccount: resolvedAccount || detectedAcct,
+          requiresPassword: true,
+        });
+      }
       const bestQrEmail = pickBestInstitutionalEmail([
         extraction.institutionalEmail,
         qrInspect.institutionalEmail,
@@ -7250,38 +7282,39 @@ export function createApiApp() {
       accountNumber: detectedAcct,
       fallbackSeed: qrInspect.url || cleanQr,
     });
-    const existingCreds = await loadEncryptedUnahCredentials(instId);
+    const [existingCreds, existingWorkspace] = await Promise.all([
+      loadEncryptedUnahCredentials(instId),
+      readInternalWorkspace(instId),
+    ]);
+    if (existingCreds || existingWorkspace) {
+      return res.status(401).json({
+        requiresPassword: true,
+        detectedAccount: detectedAcct || existingCreds?.accountNumber || '',
+        error:
+          'Esta cuenta universitaria ya está vinculada en UNAH Score. Por privacidad, ingresa tu contraseña oficial de Registro UNAH para abrir tu perfil sin mezclar datos.',
+      });
+    }
     const nowIso = new Date().toISOString();
-    const resolvedAccount = detectedAcct || existingCreds?.accountNumber || '';
-    const bestPublicQrEmail = pickBestInstitutionalEmail([
-      qrInspect.institutionalEmail,
-      existingCreds?.institutionalEmail,
-    ]);
-    const bestPublicQrDni = pickBestIdentityNumber([
-      qrInspect.identityNumber,
-      existingCreds?.identityNumber,
-    ]);
-    const bestPublicQrName = pickBestStudentName([
-      qrInspect.studentName,
-      existingCreds?.studentName,
-    ]);
+    const resolvedAccount = detectedAcct || '';
+    const bestPublicQrEmail = pickBestInstitutionalEmail([qrInspect.institutionalEmail]);
+    const bestPublicQrDni = pickBestIdentityNumber([qrInspect.identityNumber]);
+    const bestPublicQrName = pickBestStudentName([qrInspect.studentName]);
 
     await saveEncryptedUnahCredentials(instId, {
-      unahUser: existingCreds?.unahUser || resolvedAccount || 'qr_unah',
-      unahPassword: existingCreds?.unahPassword || '',
-      registroPassword: existingCreds?.registroPassword,
+      unahUser: resolvedAccount || 'qr_unah',
+      unahPassword: '',
       accountNumber: resolvedAccount,
       identityNumber: bestPublicQrDni || undefined,
       institutionalEmail: bestPublicQrEmail || undefined,
       studentName: bestPublicQrName || undefined,
       qrProfileUrl: qrInspect.url || cleanQr,
-      linkedAt: existingCreds?.linkedAt || nowIso,
+      linkedAt: nowIso,
       lastSyncAt: nowIso,
     });
 
     const token = await signInstitutionalSessionToken({
       instId,
-      email: bestPublicQrEmail || existingCreds?.institutionalEmail || '',
+      email: bestPublicQrEmail || '',
       accountNumber: resolvedAccount,
     });
     setInstitutionalCookie(req, res, token);
@@ -8504,9 +8537,21 @@ export function createApiApp() {
 
     let carnetImageUrl = '';
     let source = '';
+    let detectedCareer = '';
+    let detectedFaculty = '';
+    const candidateNames: Array<string | undefined> = [];
+    const candidateDnis: Array<string | undefined> = [];
+    const candidateEmails: Array<string | undefined> = [];
+    const candidateAccounts: Array<string | undefined> = [];
+    const sourcesUsed: string[] = [];
     const notes: string[] = [];
 
     if (stored) {
+      candidateNames.push(stored.studentName);
+      candidateDnis.push(stored.identityNumber);
+      candidateEmails.push(stored.institutionalEmail);
+      candidateAccounts.push(stored.accountNumber);
+
       const [registroSync, campusSync] = await Promise.all([
         attemptRegistroUnahSync(
           stored.accountNumber,
@@ -8519,10 +8564,41 @@ export function createApiApp() {
           []
         ),
       ]);
-      if (registroSync.carnetImageUrl) {
+
+      const regValid =
+        !registroSync.studentAccountNumber ||
+        !stored.accountNumber ||
+        sanitizeUniversityAccountNumber(registroSync.studentAccountNumber) ===
+          sanitizeUniversityAccountNumber(stored.accountNumber);
+      if (regValid) {
+        if (registroSync.studentName) candidateNames.push(registroSync.studentName);
+        if (registroSync.identityNumber) candidateDnis.push(registroSync.identityNumber);
+        if (registroSync.institutionalEmail) candidateEmails.push(registroSync.institutionalEmail);
+        if (registroSync.studentAccountNumber) candidateAccounts.push(registroSync.studentAccountNumber);
+        if (!detectedCareer && registroSync.detectedCareer) detectedCareer = registroSync.detectedCareer;
+        if (!detectedFaculty && registroSync.detectedFaculty) detectedFaculty = registroSync.detectedFaculty;
+        if (registroSync.status === 'synced') sourcesUsed.push('Registro UNAH');
+      }
+
+      const campusValid =
+        !campusSync.studentAccountNumber ||
+        !stored.accountNumber ||
+        sanitizeUniversityAccountNumber(campusSync.studentAccountNumber) ===
+          sanitizeUniversityAccountNumber(stored.accountNumber);
+      if (campusValid) {
+        if (campusSync.studentName) candidateNames.push(campusSync.studentName);
+        if (campusSync.identityNumber) candidateDnis.push(campusSync.identityNumber);
+        if (campusSync.institutionalEmail) candidateEmails.push(campusSync.institutionalEmail);
+        if (campusSync.studentAccountNumber) candidateAccounts.push(campusSync.studentAccountNumber);
+        if (!detectedCareer && campusSync.detectedCareer) detectedCareer = campusSync.detectedCareer;
+        if (!detectedFaculty && campusSync.detectedFaculty) detectedFaculty = campusSync.detectedFaculty;
+        if (campusSync.status === 'synced') sourcesUsed.push('Campus Virtual UNAH');
+      }
+
+      if (regValid && registroSync.carnetImageUrl) {
         carnetImageUrl = registroSync.carnetImageUrl;
         source = 'Registro UNAH';
-      } else if (campusSync.carnetImageUrl) {
+      } else if (campusValid && campusSync.carnetImageUrl) {
         carnetImageUrl = campusSync.carnetImageUrl;
         source = 'Campus Virtual UNAH';
       } else {
@@ -8532,16 +8608,28 @@ export function createApiApp() {
     }
 
     const cleanQr = String(qrProfileUrl || stored?.qrProfileUrl || '').trim();
-    if (!carnetImageUrl && cleanQr) {
+    if (cleanQr) {
       try {
         const qrOutcome = await inspectQrTargetWithCreds({
           qrUrl: cleanQr,
           storedCreds: stored,
           authUser,
         });
-        if (qrOutcome.ok && qrOutcome.carnetImageUrl) {
-          carnetImageUrl = qrOutcome.carnetImageUrl;
-          source = 'Código QR UNAH';
+        const qrAcct = sanitizeUniversityAccountNumber(qrOutcome.studentAccountNumber);
+        const boundAcct = sanitizeUniversityAccountNumber(stored?.accountNumber);
+        const qrMatchesOwner = !boundAcct || !qrAcct || qrAcct === boundAcct;
+        if (qrOutcome.ok && qrMatchesOwner) {
+          if (qrOutcome.studentName) candidateNames.push(qrOutcome.studentName);
+          if (qrOutcome.identityNumber) candidateDnis.push(qrOutcome.identityNumber);
+          if (qrOutcome.institutionalEmail) candidateEmails.push(qrOutcome.institutionalEmail);
+          if (qrOutcome.studentAccountNumber) candidateAccounts.push(qrOutcome.studentAccountNumber);
+          if (!detectedCareer && qrOutcome.detectedCareer) detectedCareer = qrOutcome.detectedCareer;
+          if (!detectedFaculty && qrOutcome.detectedFaculty) detectedFaculty = qrOutcome.detectedFaculty;
+          if (!carnetImageUrl && qrOutcome.carnetImageUrl) {
+            carnetImageUrl = qrOutcome.carnetImageUrl;
+            source = 'Código QR UNAH';
+          }
+          sourcesUsed.push('Código QR UNAH');
         }
       } catch {
         // Ignore QR fallback error
@@ -8551,19 +8639,58 @@ export function createApiApp() {
     if (!stored && !cleanQr) {
       return res.status(400).json({
         error:
-          'Vincula tu cuenta UNAH o guarda el enlace de tu código QR UNAH para obtener automáticamente tu foto de carnet.',
+          'Vincula tu cuenta UNAH o guarda el enlace de tu código QR UNAH para actualizar automáticamente tu carné digital.',
       });
     }
 
+    const studentName = pickBestStudentName(candidateNames);
+    const identityNumber = pickBestIdentityNumber(candidateDnis);
+    const institutionalEmail = pickBestInstitutionalEmail(candidateEmails);
+    const studentAccountNumber =
+      candidateAccounts.map((a) => sanitizeUniversityAccountNumber(a || '')).find(Boolean) || '';
+
+    const hasAnyCarnetData = Boolean(
+      carnetImageUrl ||
+        studentName ||
+        identityNumber ||
+        institutionalEmail ||
+        studentAccountNumber ||
+        detectedCareer ||
+        detectedFaculty
+    );
+
+    if (stored && (studentName || identityNumber || institutionalEmail || studentAccountNumber)) {
+      const nowIso = new Date().toISOString();
+      await saveEncryptedUnahCredentials(authUser.uid, {
+        ...stored,
+        accountNumber: studentAccountNumber || stored.accountNumber,
+        studentName: studentName || stored.studentName,
+        identityNumber: identityNumber || stored.identityNumber,
+        institutionalEmail: institutionalEmail || stored.institutionalEmail,
+        lastSyncAt: nowIso,
+      }).catch(() => undefined);
+    }
+
+    const finalSource = source || Array.from(new Set(sourcesUsed)).join(' · ');
+
     return res.json({
       ok: true,
-      found: Boolean(carnetImageUrl),
+      found: hasAnyCarnetData,
       carnetImageUrl,
-      source,
+      studentName,
+      identityNumber,
+      institutionalEmail,
+      studentAccountNumber,
+      detectedCareer,
+      detectedFaculty,
+      source: finalSource,
+      syncedAt: new Date().toISOString(),
       message: carnetImageUrl
-        ? `Fotografía del carnet obtenida automáticamente desde ${source}.`
-        : notes[0] ||
-          'Los portales de la UNAH solicitaron verificación interactiva (reCAPTCHA/SSO) y no expusieron la fotografía automáticamente. Puedes subirla o enlazar tu QR de carnet.',
+        ? `Carné digital y fotografía actualizados automáticamente desde ${finalSource || 'tus portales UNAH'}.`
+        : hasAnyCarnetData
+          ? `Datos del carné digital actualizados desde ${finalSource || 'tu cuenta vinculada'}.`
+          : notes[0] ||
+            'Los portales de la UNAH solicitaron verificación interactiva (reCAPTCHA/SSO) y no expusieron nuevos datos del carné en este momento.',
     });
   });
 

@@ -11,7 +11,6 @@ import {
   FileSpreadsheet,
   GraduationCap,
   HelpCircle,
-  IdCard,
   ImagePlus,
   Layers,
   Link2,
@@ -34,6 +33,7 @@ import { DifficultyText } from '../components/DifficultyText';
 import { FacultyEmblem } from '../components/FacultyEmblem';
 import { PeriodIndexChart } from '../components/PeriodIndexChart';
 import { PeriodProjectionCard } from '../components/PeriodProjectionCard';
+import { UnahDigitalCarnet } from '../components/UnahDigitalCarnet';
 import { UvCircularProgress } from '../components/UvCircularProgress';
 import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
 import { filterCompletedVoaeActivities } from '../utils/voaeFilter';
@@ -133,6 +133,12 @@ export function OverviewView({
   const [uploadingCarnet, setUploadingCarnet] = useState(false);
   const [carnetNote, setCarnetNote] = useState<{ found: boolean; text: string } | null>(null);
   const [carnetLightboxOpen, setCarnetLightboxOpen] = useState(false);
+  const [carnetLightboxMode, setCarnetLightboxMode] = useState<'digital' | 'back' | 'original'>('digital');
+
+  const currentPeriodLabel = useMemo(() => {
+    const active = courses.find((c) => isCourseInProgress(c) && c.approvedPeriod?.trim());
+    return active?.approvedPeriod?.trim() || '';
+  }, [courses]);
 
   const resolvedStudentName = resolveStudentDisplayName(
     [profile?.displayName, fallbackDisplayName],
@@ -292,40 +298,81 @@ export function OverviewView({
     profile?.careerLogoUrl
   );
 
-  const carnetLightbox =
-    carnetLightboxOpen && profile?.carnetImageUrl ? (
+  const resolvedFacultyLogoUrl =
+    profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl;
+
+  const carnetLightbox = carnetLightboxOpen ? (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/70 dark:bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Vista ampliada de credencial estudiantil"
+      onClick={() => setCarnetLightboxOpen(false)}
+    >
       <div
-        className="fixed inset-0 z-50 bg-slate-900/70 dark:bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Vista ampliada de credencial estudiantil"
-        onClick={() => setCarnetLightboxOpen(false)}
+        className="dash-scale-in bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
       >
-        <div
-          className="dash-scale-in bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Credencial Estudiantil UNAH
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {resolvedStudentName}
-                {resolvedIdentityNumber ? ` · Identidad ${resolvedIdentityNumber}` : ''}
-                {profile.studentAccountNumber ? ` · Cuenta ${profile.studentAccountNumber}` : ''}
-                {resolvedInstitutionalEmail ? ` · ${resolvedInstitutionalEmail}` : ''}
-              </p>
-            </div>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Credencial Estudiantil UNAH — Carnet Digital
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {resolvedStudentName}
+              {resolvedIdentityNumber ? ` · Identidad ${resolvedIdentityNumber}` : ''}
+              {profile?.studentAccountNumber ? ` · Cuenta ${profile.studentAccountNumber}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCarnetLightboxOpen(false)}
+            aria-label="Cerrar vista ampliada"
+            className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setCarnetLightboxMode('digital')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              carnetLightboxMode === 'digital'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Frente Oficial
+          </button>
+          <button
+            type="button"
+            onClick={() => setCarnetLightboxMode('back')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              carnetLightboxMode === 'back'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Reverso
+          </button>
+          {profile?.carnetImageUrl && (
             <button
               type="button"
-              onClick={() => setCarnetLightboxOpen(false)}
-              aria-label="Cerrar vista ampliada"
-              className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+              onClick={() => setCarnetLightboxMode('original')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                carnetLightboxMode === 'original'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
             >
-              <X className="w-5 h-5" />
+              Imagen Original
             </button>
-          </div>
+          )}
+        </div>
+
+        {carnetLightboxMode === 'original' && profile?.carnetImageUrl ? (
           <div className="bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex items-center justify-center">
             <img
               src={profile.carnetImageUrl}
@@ -334,28 +381,48 @@ export function OverviewView({
               className="max-h-[70vh] w-auto object-contain rounded-lg"
             />
           </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setCarnetLightboxOpen(false);
-                openCarnetConfig();
-              }}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
-            >
-              Cambiar o Configurar
-            </button>
-            <button
-              type="button"
-              onClick={() => setCarnetLightboxOpen(false)}
-              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
-            >
-              Cerrar
-            </button>
+        ) : (
+          <div className="py-1">
+            <UnahDigitalCarnet
+              studentName={resolvedStudentName}
+              studentAccountNumber={profile?.studentAccountNumber}
+              identityNumber={resolvedIdentityNumber}
+              institutionalEmail={resolvedInstitutionalEmail}
+              careerName={profile?.careerName}
+              facultyName={profile?.facultyName || visual.matchedLabel}
+              currentPeriodLabel={currentPeriodLabel}
+              carnetImageUrl={profile?.carnetImageUrl}
+              facultyLogoUrl={resolvedFacultyLogoUrl}
+              isLinked={Boolean(profile?.unahLinked)}
+              isRegistroLinked={Boolean(profile?.registroLinked)}
+              size="expanded"
+              side={carnetLightboxMode === 'back' ? 'back' : 'front'}
+            />
           </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setCarnetLightboxOpen(false);
+              openCarnetConfig();
+            }}
+            className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+          >
+            Cambiar foto o configurar
+          </button>
+          <button
+            type="button"
+            onClick={() => setCarnetLightboxOpen(false)}
+            className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
+          >
+            Cerrar
+          </button>
         </div>
       </div>
-    ) : null;
+    </div>
+  ) : null;
 
   if (courses.length === 0) {
     return (
@@ -418,54 +485,53 @@ export function OverviewView({
           </div>
         </div>
 
-        {/* Credencial Estudiantil (Auto + Manual Option 2) even before pensum upload */}
-        <div className="dash-enter dash-delay-2 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
+        {/* Credencial Estudiantil con Carnet Digital UNAH */}
+        <div className="dash-enter dash-delay-2 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Credencial Estudiantil — Carnet Digital
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setCarnetLightboxMode('digital');
+                setCarnetLightboxOpen(true);
+              }}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap"
+            >
+              <Maximize2 className="w-3 h-3" />
+              Ampliar
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
-              if (profile?.carnetImageUrl) {
-                setCarnetLightboxOpen(true);
-              } else {
-                openCarnetConfig();
-              }
+              setCarnetLightboxMode('digital');
+              setCarnetLightboxOpen(true);
             }}
-            aria-label={
-              profile?.carnetImageUrl
-                ? 'Ampliar imagen de credencial universitaria'
-                : 'Configurar credencial o carnet universitario'
-            }
-            className="w-full sm:w-56 h-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 overflow-hidden flex flex-col items-center justify-center shrink-0 hover:opacity-95 transition-opacity p-1.5 relative group"
+            aria-label="Ampliar carnet estudiantil digital UNAH"
+            className="w-full max-w-[460px] mx-auto text-left hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-sky-500 rounded-xl"
           >
-            {profile?.carnetImageUrl ? (
-              <>
-                <img
-                  src={profile.carnetImageUrl}
-                  alt="Credencial Universitaria UNAH"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain rounded-lg"
-                />
-                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
-                  <Maximize2 className="w-3 h-3" />
-                  Ampliar
-                </span>
-              </>
-            ) : (
-              <div className="flex flex-col items-center gap-2 text-slate-400 dark:text-slate-500">
-                <IdCard className="w-12 h-12" />
-                <span className="text-xs font-medium">Vista de Credencial</span>
-              </div>
-            )}
+            <UnahDigitalCarnet
+              studentName={resolvedStudentName}
+              studentAccountNumber={profile?.studentAccountNumber}
+              identityNumber={resolvedIdentityNumber}
+              institutionalEmail={resolvedInstitutionalEmail}
+              careerName={profile?.careerName}
+              facultyName={profile?.facultyName || visual.matchedLabel}
+              currentPeriodLabel={currentPeriodLabel}
+              carnetImageUrl={profile?.carnetImageUrl}
+              facultyLogoUrl={resolvedFacultyLogoUrl}
+              isLinked={Boolean(profile?.unahLinked)}
+              isRegistroLinked={Boolean(profile?.registroLinked)}
+            />
           </button>
 
-          <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left w-full">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                Credencial Estudiantil (Carnet)
-              </p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                Puedes obtenerla automáticamente vinculando tu cuenta desde Sincronización UNAH (Opción 1) o cargar la imagen manualmente desde tu dispositivo (Opción 2).
-              </p>
-            </div>
+          <div className="flex-1 min-w-0 space-y-2 text-center w-full">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Puedes obtener tu foto automáticamente vinculando tu cuenta desde Sincronización UNAH (Opción 1) o cargar la imagen manualmente desde tu dispositivo (Opción 2).
+            </p>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
               {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
                 <button
@@ -655,128 +721,110 @@ export function OverviewView({
           </div>
         </div>
 
-        {/* Credencial / Carnet Universitario right next to Facultad */}
-        <div className="dash-card-hover lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5">
+        {/* Credencial Estudiantil — Carnet Digital UNAH right next to Facultad */}
+        <div className="dash-card-hover lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Credencial Estudiantil
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setCarnetLightboxMode('digital');
+                setCarnetLightboxOpen(true);
+              }}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap"
+            >
+              <Maximize2 className="w-3 h-3" />
+              Ampliar carnet
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
-              if (profile?.carnetImageUrl) {
-                setCarnetLightboxOpen(true);
-              } else {
-                openCarnetConfig();
-              }
+              setCarnetLightboxMode('digital');
+              setCarnetLightboxOpen(true);
             }}
-            aria-label={
-              profile?.carnetImageUrl
-                ? 'Ampliar credencial universitaria'
-                : 'Actualizar credencial o carnet universitario'
-            }
-            className="w-full sm:w-52 h-48 sm:min-h-[196px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 overflow-hidden flex flex-col items-center justify-center shrink-0 hover:opacity-95 transition-opacity p-1.5 relative group"
+            aria-label="Ampliar carnet estudiantil digital UNAH"
+            className="w-full text-left hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-sky-500 rounded-xl"
           >
-            {profile?.carnetImageUrl ? (
-              <>
-                <img
-                  src={profile.carnetImageUrl}
-                  alt="Credencial Universitaria UNAH"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain rounded-lg"
-                />
-                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
-                  <Maximize2 className="w-3 h-3" />
-                  Ampliar
-                </span>
-              </>
-            ) : (
-              <div className="flex flex-col items-center gap-2 text-slate-400 dark:text-slate-500">
-                <IdCard className="w-11 h-11" />
-                <span className="text-[11px] font-medium">Sin credencial</span>
-              </div>
-            )}
+            <UnahDigitalCarnet
+              studentName={resolvedStudentName}
+              studentAccountNumber={profile?.studentAccountNumber}
+              identityNumber={resolvedIdentityNumber}
+              institutionalEmail={resolvedInstitutionalEmail}
+              careerName={profile?.careerName}
+              facultyName={profile?.facultyName || visual.matchedLabel}
+              currentPeriodLabel={currentPeriodLabel}
+              carnetImageUrl={profile?.carnetImageUrl}
+              facultyLogoUrl={resolvedFacultyLogoUrl}
+              isLinked={Boolean(profile?.unahLinked)}
+              isRegistroLinked={Boolean(profile?.registroLinked)}
+            />
           </button>
 
-          <div className="min-w-0 flex-1 flex flex-col justify-between space-y-2 w-full">
-            <div className="space-y-1">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                Credencial Estudiantil
-              </p>
-              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                {resolvedStudentName}
-              </p>
-              <p className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums truncate">
-                {profile?.studentAccountNumber
-                  ? `Cuenta: ${profile.studentAccountNumber}`
-                  : 'Sin cuenta vinculada'}
-                {resolvedIdentityNumber ? ` · DNI: ${resolvedIdentityNumber}` : ''}
-              </p>
-              {resolvedInstitutionalEmail && (
-                <p className="text-[11px] font-mono text-sky-700 dark:text-sky-400 truncate">
-                  {resolvedInstitutionalEmail}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
-                  <button
-                    type="button"
-                    disabled={syncingCarnet}
-                    onClick={handleSyncCarnetClick}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg disabled:opacity-60"
-                  >
-                    {syncingCarnet ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    )}
-                    Auto UNAH
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onOpenUnahLink}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                    Vincular UNAH
-                  </button>
-                )}
-
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
-                  {uploadingCarnet ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  2 · {profile?.carnetImageUrl ? 'Cambiar manual' : 'Cargar imagen'}
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="sr-only"
-                    onChange={(e) => void handleDirectCarnetFileChange(e)}
-                  />
-                </label>
-
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
                 <button
                   type="button"
-                  onClick={openCarnetConfig}
-                  className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:underline px-1"
+                  disabled={syncingCarnet}
+                  onClick={handleSyncCarnetClick}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg disabled:opacity-60"
                 >
-                  Opciones
+                  {syncingCarnet ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  Auto UNAH
                 </button>
-              </div>
-              {carnetNote && (
-                <p
-                  className={`text-[11px] leading-snug ${
-                    carnetNote.found
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-amber-700 dark:text-amber-400'
-                  }`}
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenUnahLink}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
                 >
-                  {carnetNote.text}
-                </p>
+                  <Link2 className="w-3.5 h-3.5" />
+                  Vincular UNAH
+                </button>
               )}
+
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
+                {uploadingCarnet ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                2 · {profile?.carnetImageUrl ? 'Cambiar foto' : 'Cargar foto'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  onChange={(e) => void handleDirectCarnetFileChange(e)}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={openCarnetConfig}
+                className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:underline px-1"
+              >
+                Opciones
+              </button>
             </div>
+            {carnetNote && (
+              <p
+                className={`text-[11px] leading-snug ${
+                  carnetNote.found
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
+                }`}
+              >
+                {carnetNote.text}
+              </p>
+            )}
           </div>
         </div>
       </section>

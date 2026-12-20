@@ -190,10 +190,12 @@ export function QrEnrollmentPanel({
 
       const normBound = boundAccountNumber.replace(/\D/g, '').trim();
       const normIncoming = String(extracted?.studentAccountNumber || '').replace(/\D/g, '').trim();
-      const safeIncomingAcct =
-        normBound && normIncoming && normBound !== normIncoming
-          ? ''
-          : extracted?.studentAccountNumber || '';
+      if (normBound && normIncoming && normBound !== normIncoming) {
+        setAccountConflict(true);
+        throw new Error(
+          `Este carnet pertenece a la cuenta universitaria ${normIncoming}, distinta a la sesión actual (${normBound}). Para no cruzar datos personales, cambia de cuenta e inicia con ${normIncoming}.`
+        );
+      }
 
       if (onQrProfileDataDetected) {
         await onQrProfileDataDetected({
@@ -201,7 +203,7 @@ export function QrEnrollmentPanel({
           studentName: extracted?.studentName,
           identityNumber: extracted?.identityNumber,
           institutionalEmail: extracted?.institutionalEmail,
-          studentAccountNumber: safeIncomingAcct || undefined,
+          studentAccountNumber: extracted?.studentAccountNumber || undefined,
           detectedCareer: extracted?.detectedCareer,
           detectedFaculty: extracted?.detectedFaculty,
         });
@@ -214,7 +216,9 @@ export function QrEnrollmentPanel({
       if (extracted?.studentName) detectedSummary.push(`nombre (${extracted.studentName})`);
       if (extracted?.identityNumber) detectedSummary.push(`identidad ${extracted.identityNumber}`);
       if (extracted?.institutionalEmail) detectedSummary.push(extracted.institutionalEmail);
-      if (safeIncomingAcct) detectedSummary.push(`cuenta ${safeIncomingAcct}`);
+      if (extracted?.studentAccountNumber) {
+        detectedSummary.push(`cuenta ${extracted.studentAccountNumber}`);
+      }
 
       if (detectedSummary.length > 0) {
         setLastExtracted((prev) => ({
@@ -223,7 +227,7 @@ export function QrEnrollmentPanel({
           studentName: extracted?.studentName || prev?.studentName,
           identityNumber: extracted?.identityNumber || prev?.identityNumber,
           institutionalEmail: extracted?.institutionalEmail || prev?.institutionalEmail,
-          studentAccountNumber: safeIncomingAcct || prev?.studentAccountNumber,
+          studentAccountNumber: extracted?.studentAccountNumber || prev?.studentAccountNumber,
           detectedCareer: extracted?.detectedCareer || prev?.detectedCareer,
           detectedFaculty: extracted?.detectedFaculty || prev?.detectedFaculty,
         }));

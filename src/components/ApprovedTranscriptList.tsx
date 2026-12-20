@@ -57,7 +57,7 @@ export function ApprovedTranscriptList({
   onOpenCampusImport,
   onGoToPensum,
 }: ApprovedTranscriptListProps) {
-  const [groupByPeriod, setGroupByPeriod] = useState(true);
+  const [groupByPeriod, setGroupByPeriod] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
   const [exportingPdf, setExportingPdf] = useState(false);
 
@@ -878,17 +878,6 @@ export function ApprovedTranscriptList({
           <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
             <button
               type="button"
-              onClick={() => setGroupByPeriod(true)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                groupByPeriod
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              Agrupado por Período PAC ({groupedSections.length})
-            </button>
-            <button
-              type="button"
               onClick={() => setGroupByPeriod(false)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                 !groupByPeriod
@@ -897,6 +886,17 @@ export function ApprovedTranscriptList({
               }`}
             >
               Lista Corrida ({visibleCourses.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setGroupByPeriod(true)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                groupByPeriod
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Agrupado por Período PAC ({groupedSections.length})
             </button>
           </div>
 

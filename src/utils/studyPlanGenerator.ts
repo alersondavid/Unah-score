@@ -103,6 +103,28 @@ export function formatShortSpanishDate(isoDate: string): string {
   return `${parts.day} ${monthLabel} ${parts.year}`;
 }
 
+const SPANISH_FULL_MONTHS = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+] as const;
+
+export function formatFullSpanishDate(isoDate: string): string {
+  const parts = parseIsoDateLocal(isoDate);
+  if (!parts) return isoDate;
+  const monthLabel = SPANISH_FULL_MONTHS[parts.month - 1] ?? '';
+  return `${parts.day} de ${monthLabel} de ${parts.year}`;
+}
+
 export type ManualPlanningWindowStatus = 'open' | 'upcoming' | 'started';
 
 export interface ManualPlanningWindowInfo {
@@ -156,7 +178,7 @@ export function getManualPlanningWindowInfo(
         : `Ventana abierta · Faltan ${daysUntilStart} ${daysUntilStart === 1 ? 'día' : 'días'} para iniciar`;
   } else {
     status = 'upcoming';
-    statusLabel = `Abre en ${daysUntilWindowOpen} ${daysUntilWindowOpen === 1 ? 'día' : 'días'} (${formatShortSpanishDate(windowOpenDate)})`;
+    statusLabel = `Abre en ${daysUntilWindowOpen} ${daysUntilWindowOpen === 1 ? 'día' : 'días'} (${formatFullSpanishDate(windowOpenDate)})`;
   }
 
   return {
@@ -462,6 +484,7 @@ const BIDIRECTIONAL_UNAH_EQUIVALENTS: ReadonlyArray<ReadonlyArray<string>> = [
   ['FF101', 'FI101', 'FL101'], // Filosofía General
   ['SC101', 'CS101', 'SO101'], // Sociología General
   ['HH101', 'HI101'], // Historia de Honduras
+  ['ELLE1', 'ELLE', 'IN101', 'LE101'], // Electiva Lenguas Extranjeras <-> Inglés I
 ];
 
 const ELECTIVE_FULFILLMENT_GROUPS: ReadonlyArray<{
@@ -470,7 +493,7 @@ const ELECTIVE_FULFILLMENT_GROUPS: ReadonlyArray<{
 }> = [
   {
     placeholder: 'ELLE1', // Electiva Lenguas Extranjeras
-    candidates: ['IN101', 'IN102', 'IN103', 'FR101', 'FR102', 'IT101', 'AL101', 'PT101'],
+    candidates: ['IN101', 'LE101', 'IN102', 'IN103', 'FR101', 'FR102', 'IT101', 'AL101', 'PT101'],
   },
   {
     placeholder: 'ELCN1', // Electiva Campo de las Ciencias Naturales
@@ -860,29 +883,66 @@ function compareCoursesForUnlockDisplay(a: CourseRecord, b: CourseRecord): numbe
   return a.code.localeCompare(b.code);
 }
 
+function extractPrereqNormTokens(raw: string): string[] {
+  const tokens = new Set<string>();
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return [];
+  const fullNorm = normalizeCodeKey(trimmed);
+  if (fullNorm) tokens.add(fullNorm);
+  // Extract standard UNAH-like course code patterns when extra text is attached (e.g. "MM-110 Matemática I" or "MM-110 / MM-111")
+  const matches = trimmed.toUpperCase().match(/[A-Z]{2,6}[\s-]?\d{2,4}[A-Z]?/g);
+  if (matches) {
+    for (const m of matches) {
+      const norm = normalizeCodeKey(m);
+      if (norm) tokens.add(norm);
+    }
+  }
+  return Array.from(tokens);
+}
+
 /**
  * Computes for every course in the pensum the exact direct and transitive
- * (chain) courses it unlocks, respecting equivalent UNAH course codes and
- * guarding against duplicate records, self-references, and cycles.
+ * (chain) courses it unlocks, respecting equivalent UNAH course codes,
+ * merging prerequisites across duplicate records, extracting code tokens,
+ * and guarding against self-references and cycles.
  */
 export function computeCourseUnlockMap(courses: CourseRecord[]): Map<string, CourseUnlockInfo> {
   const representativeByNorm = new Map<string, CourseRecord>();
+  const mergedPrereqsByNorm = new Map<string, Set<string>>();
   const rank = (c: CourseRecord) => (c.approved ? 2 : isCourseInProgress(c) ? 1 : 0);
 
   for (const c of courses) {
     const norm = normalizeCodeKey(c.code);
     if (!norm) continue;
+
+    // Merge prerequisites from every copy sharing this normalized code so an approved record
+    // with empty prerequisites never erases the real prerequisites from the pensum copy.
+    let prereqSet = mergedPrereqsByNorm.get(norm);
+    if (!prereqSet) {
+      prereqSet = new Set<string>();
+      mergedPrereqsByNorm.set(norm, prereqSet);
+    }
+    for (const rawReq of c.prerequisites || []) {
+      const cleanReq = String(rawReq ?? '').trim();
+      if (cleanReq) prereqSet.add(cleanReq);
+    }
+
     const prev = representativeByNorm.get(norm);
     if (!prev || rank(c) > rank(prev)) {
       representativeByNorm.set(norm, c);
+    } else if (prev && !prev.name && c.name) {
+      representativeByNorm.set(norm, { ...prev, name: c.name });
     }
   }
 
-  // Build adjacency map: prerequisite normalized code -> Set of dependent normalized codes
+  // Build adjacency map: prerequisite normalized code (or equivalent alias) -> Set of dependent normalized codes
   const directChildrenByNorm = new Map<string, Set<string>>();
-  for (const [depNorm, depCourse] of representativeByNorm.entries()) {
-    for (const req of depCourse.prerequisites || []) {
-      const expandedReqs = expandEquivalentNormCodes([req]);
+  for (const [depNorm] of representativeByNorm.entries()) {
+    const mergedReqs = mergedPrereqsByNorm.get(depNorm);
+    if (!mergedReqs || mergedReqs.size === 0) continue;
+    for (const req of mergedReqs) {
+      const reqTokens = extractPrereqNormTokens(req);
+      const expandedReqs = expandEquivalentNormCodes(reqTokens);
       for (const reqKey of expandedReqs) {
         if (!reqKey || reqKey === depNorm) continue;
         let set = directChildrenByNorm.get(reqKey);
