@@ -56,6 +56,15 @@ export interface AccountStatementEntry {
   createdAt: string;
 }
 
+export interface HistoricalCourseAttempt {
+  code: string;
+  name: string;
+  uv: number;
+  grade: number;
+  period: string;
+  observation: 'RPB' | 'ABD' | 'NSP' | 'REP';
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -81,6 +90,7 @@ export interface UserProfile {
   voaeLinked?: boolean;
   autoSyncEnabled?: boolean;
   lastSyncSummary?: string;
+  historicalFailedAttempts?: HistoricalCourseAttempt[];
 }
 
 export interface CourseRecord {
@@ -144,7 +154,14 @@ export interface AcademicStats {
   pendingCourses: number;
   totalUv: number;
   approvedUv: number;
+  /** Official UNAH Global Index: Σ(Nota × UV) ÷ Σ(UV), rounded to 2 decimals */
   weightedAverage: number;
+  /** Numerator Σ(Nota × UV) of the official UNAH Global Index */
+  globalWeightedPoints: number;
+  /** Denominator Σ(UV) of the official UNAH Global Index (approved + historical failed attempts) */
+  globalEvaluatedUv: number;
+  /** Count of historical failed/abandoned/NSP attempts included in the UNAH Global Index */
+  historicalFailedCount: number;
   progressPercent: number;
   easyApproved: number;
   easyPending: number;
@@ -213,15 +230,77 @@ export function parseUnahPeriodSortKey(label: string): number {
   return (year ?? 9999) * 10 + (pac ?? 9);
 }
 
-export function computeAcademicStats(courses: CourseRecord[]): AcademicStats {
+export function getUnahPeriodRank(label?: string): number | null {
+  if (!label || !label.trim()) return null;
+  const { year, pac } = extractYearAndPac(label);
+  if (year === null || pac === null) return null;
+  return year * 10 + pac;
+}
+
+export function getCurrentUnahPacLabel(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const pac = month <= 4 ? 'I' : month <= 8 ? 'II' : 'III';
+  return `${year} - ${pac} PAC`;
+}
+
+export function getNextUnahPacLabel(currentLabel?: string): string {
+  const { year, pac } = extractYearAndPac(currentLabel || '');
+  if (year !== null && pac !== null) {
+    if (pac === 1) return `${year} - II PAC`;
+    if (pac === 2) return `${year} - III PAC`;
+    return `${year + 1} - I PAC`;
+  }
+  return getCurrentUnahPacLabel();
+}
+
+function roundUnahTwoDecimals(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function summarizeFailedAttemptsForUnahIndex(
+  failedAttempts: HistoricalCourseAttempt[] = []
+): { weightedPoints: number; totalUv: number; count: number } {
+  const seen = new Set<string>();
+  let weightedPoints = 0;
+  let totalUv = 0;
+  let count = 0;
+
+  for (const att of failedAttempts) {
+    if (!att || att.uv <= 0) continue;
+    const normCode = (att.code || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const normPeriod = (att.period || '').trim().toUpperCase();
+    const clampedGrade = Math.min(64, Math.max(0, Math.round(Number(att.grade) || 0)));
+    const key = `${normCode}|${normPeriod}|${clampedGrade}|${att.observation}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    weightedPoints += clampedGrade * att.uv;
+    totalUv += att.uv;
+    count += 1;
+  }
+
+  return { weightedPoints, totalUv, count };
+}
+
+export function computeAcademicStats(
+  courses: CourseRecord[],
+  failedAttempts: HistoricalCourseAttempt[] = []
+): AcademicStats {
   const totalCourses = courses.length;
   const approvedList = courses.filter((c) => c.approved && c.grade >= 65);
   const pendingList = courses.filter((c) => !c.approved);
 
   const totalUv = courses.reduce((sum, c) => sum + c.uv, 0);
   const approvedUv = approvedList.reduce((sum, c) => sum + c.uv, 0);
-  const weightedSum = approvedList.reduce((sum, c) => sum + c.grade * c.uv, 0);
-  const weightedAverage = approvedUv > 0 ? weightedSum / approvedUv : 0;
+  const approvedWeightedSum = approvedList.reduce((sum, c) => sum + c.grade * c.uv, 0);
+
+  const failedSummary = summarizeFailedAttemptsForUnahIndex(failedAttempts);
+  const globalWeightedPoints = approvedWeightedSum + failedSummary.weightedPoints;
+  const globalEvaluatedUv = approvedUv + failedSummary.totalUv;
+  const weightedAverage =
+    globalEvaluatedUv > 0 ? roundUnahTwoDecimals(globalWeightedPoints / globalEvaluatedUv) : 0;
   const progressPercent = totalUv > 0 ? (approvedUv / totalUv) * 100 : 0;
 
   return {
@@ -231,6 +310,9 @@ export function computeAcademicStats(courses: CourseRecord[]): AcademicStats {
     totalUv,
     approvedUv,
     weightedAverage,
+    globalWeightedPoints,
+    globalEvaluatedUv,
+    historicalFailedCount: failedSummary.count,
     progressPercent,
     easyApproved: approvedList.filter((c) => c.difficulty === 'facil').length,
     easyPending: pendingList.filter((c) => c.difficulty === 'facil').length,
@@ -265,26 +347,41 @@ export interface ProjectedPeriodStats {
   activePeriodLabel: string;
 }
 
-export function computeProjectedPeriodStats(courses: CourseRecord[]): ProjectedPeriodStats {
+export function computeProjectedPeriodStats(
+  courses: CourseRecord[],
+  failedAttempts: HistoricalCourseAttempt[] = []
+): ProjectedPeriodStats {
   const approvedList = courses.filter((c) => c.approved && c.grade >= 65);
   const inProgressCourses = courses.filter(isCourseInProgress);
   const gradedCourses = inProgressCourses.filter((c) => c.grade > 0);
 
   const approvedUv = approvedList.reduce((sum, c) => sum + c.uv, 0);
   const approvedWeighted = approvedList.reduce((sum, c) => sum + c.grade * c.uv, 0);
-  const officialGeneralIndex = approvedUv > 0 ? approvedWeighted / approvedUv : 0;
+  const failedSummary = summarizeFailedAttemptsForUnahIndex(failedAttempts);
+
+  const officialEvaluatedUv = approvedUv + failedSummary.totalUv;
+  const officialWeightedSum = approvedWeighted + failedSummary.weightedPoints;
+  const officialGeneralIndex =
+    officialEvaluatedUv > 0
+      ? roundUnahTwoDecimals(officialWeightedSum / officialEvaluatedUv)
+      : 0;
 
   const enrolledUv = inProgressCourses.reduce((sum, c) => sum + c.uv, 0);
   const inProgressUv = gradedCourses.reduce((sum, c) => sum + c.uv, 0);
   const inProgressWeighted = gradedCourses.reduce((sum, c) => sum + c.grade * c.uv, 0);
-  const currentPeriodIndex = inProgressUv > 0 ? inProgressWeighted / inProgressUv : 0;
+  const currentPeriodIndex =
+    inProgressUv > 0 ? roundUnahTwoDecimals(inProgressWeighted / inProgressUv) : 0;
 
-  const combinedUv = approvedUv + inProgressUv;
+  const combinedUv = officialEvaluatedUv + inProgressUv;
   const projectedGeneralIndex =
-    combinedUv > 0 ? (approvedWeighted + inProgressWeighted) / combinedUv : 0;
+    combinedUv > 0
+      ? roundUnahTwoDecimals((officialWeightedSum + inProgressWeighted) / combinedUv)
+      : 0;
 
   const generalIndexDelta =
-    approvedUv > 0 && inProgressUv > 0 ? projectedGeneralIndex - officialGeneralIndex : 0;
+    officialEvaluatedUv > 0 && inProgressUv > 0
+      ? roundUnahTwoDecimals(projectedGeneralIndex - officialGeneralIndex)
+      : 0;
 
   const activePeriodLabel =
     inProgressCourses.find((c) => c.approvedPeriod.trim())?.approvedPeriod.trim() ||

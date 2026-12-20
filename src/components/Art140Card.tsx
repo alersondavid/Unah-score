@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   ExternalLink,
+  FileDown,
   FlaskConical,
   HeartHandshake,
   KeyRound,
@@ -18,6 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { EMPTY_ART140_HOURS, type Art140Areas, type UserProfile } from '../types/academic';
+import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
+import { exportArt140HistoryPdf } from '../utils/art140Pdf';
+import { filterCompletedVoaeActivities } from '../utils/voaeFilter';
 
 export interface VoaeActivitySummary {
   title: string;
@@ -47,6 +51,7 @@ export interface SyncVoaeResponse {
 
 interface Art140CardProps {
   profile: UserProfile | null;
+  fallbackDisplayName?: string;
   voaeActivities?: VoaeActivitySummary[];
   autoSyncFeedback?: { ok: boolean; text: string; openPortalForm?: boolean } | null;
   onSaveArt140: (
@@ -108,6 +113,7 @@ const TARGET_TOTAL_HOURS = 60;
 
 export const Art140Card: React.FC<Art140CardProps> = ({
   profile,
+  fallbackDisplayName,
   voaeActivities: externalActivities,
   autoSyncFeedback,
   onSaveArt140,
@@ -117,21 +123,24 @@ export const Art140Card: React.FC<Art140CardProps> = ({
     profile?.art140Hours ?? EMPTY_ART140_HOURS
   );
   const [syncing, setSyncing] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [savingArea, setSavingArea] = useState<keyof Art140Areas | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [portalLinkOpen, setPortalLinkOpen] = useState(() => !profile?.voaeLinked);
   const [voaeAccount, setVoaeAccount] = useState(profile?.studentAccountNumber || '');
   const [voaePassword, setVoaePassword] = useState('');
+  const { ref: cardSectionRef, inView: cardInView, prefersReducedMotion } =
+    useInViewScroll<HTMLElement>({ threshold: 0.14, replayOnReenter: true });
   const [rawConstanciaText, setRawConstanciaText] = useState('');
   const [activities, setActivities] = useState<VoaeActivitySummary[]>(() => {
     if (externalActivities && externalActivities.length > 0) {
-      return externalActivities;
+      return filterCompletedVoaeActivities(externalActivities);
     }
     try {
       const storageKey = `unah-voae-activities-${profile?.uid || 'anon'}`;
       const raw = localStorage.getItem(storageKey);
-      return raw ? (JSON.parse(raw) as VoaeActivitySummary[]) : [];
+      return raw ? filterCompletedVoaeActivities(JSON.parse(raw) as VoaeActivitySummary[]) : [];
     } catch {
       return [];
     }
@@ -165,14 +174,20 @@ export const Art140Card: React.FC<Art140CardProps> = ({
 
   useEffect(() => {
     if (externalActivities && externalActivities.length > 0) {
-      setActivities(externalActivities);
+      setActivities(filterCompletedVoaeActivities(externalActivities));
       return;
     }
     if (!profile?.uid) return;
     try {
-      const raw = localStorage.getItem(`unah-voae-activities-${profile.uid}`);
+      const storageKey = `unah-voae-activities-${profile.uid}`;
+      const raw = localStorage.getItem(storageKey);
       if (raw) {
-        setActivities(JSON.parse(raw) as VoaeActivitySummary[]);
+        const parsed = JSON.parse(raw) as VoaeActivitySummary[];
+        const completedOnly = filterCompletedVoaeActivities(parsed);
+        setActivities(completedOnly);
+        if (Array.isArray(parsed) && completedOnly.length !== parsed.length) {
+          localStorage.setItem(storageKey, JSON.stringify(completedOnly));
+        }
       }
     } catch {
       // Ignore storage error
@@ -180,10 +195,11 @@ export const Art140Card: React.FC<Art140CardProps> = ({
   }, [profile?.uid, externalActivities]);
 
   const persistActivitiesCache = (items: VoaeActivitySummary[]) => {
-    setActivities(items);
+    const completedOnly = filterCompletedVoaeActivities(items);
+    setActivities(completedOnly);
     if (!profile?.uid) return;
     try {
-      localStorage.setItem(`unah-voae-activities-${profile.uid}`, JSON.stringify(items));
+      localStorage.setItem(`unah-voae-activities-${profile.uid}`, JSON.stringify(completedOnly));
     } catch {
       // Ignore storage quota error
     }
@@ -196,6 +212,35 @@ export const Art140Card: React.FC<Art140CardProps> = ({
     (hours.social || 0);
   const progressPct = Math.min(100, Math.round((totalHours / TARGET_TOTAL_HOURS) * 100));
   const remainingHours = Math.max(0, TARGET_TOTAL_HOURS - totalHours);
+  const animatedTotalHours = Math.round(
+    useScrollAnimatedNumber(totalHours, cardInView, 820, prefersReducedMotion)
+  );
+  const animatedProgressPct = Math.round(
+    useScrollAnimatedNumber(progressPct, cardInView, 820, prefersReducedMotion)
+  );
+
+  const handleDownloadPdf = async () => {
+    setExportingPdf(true);
+    setStatusMessage(null);
+    try {
+      await exportArt140HistoryPdf({
+        profile,
+        fallbackDisplayName,
+        hours,
+        activities,
+      });
+    } catch (err) {
+      setStatusMessage({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo generar el PDF del historial de Horas VOAE Artículo 140.',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   const persistHours = async (next: Art140Areas, area?: keyof Art140Areas) => {
     setSavingArea(area ?? 'cientifico');
@@ -324,6 +369,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
 
   return (
     <section
+      ref={cardSectionRef}
       aria-label="Horas Artículo 140 VOAE"
       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
     >
@@ -390,6 +436,20 @@ export const Art140Card: React.FC<Art140CardProps> = ({
             <ClipboardPaste className="w-3.5 h-3.5" />
             Importar Constancia
           </button>
+
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => void handleDownloadPdf()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-950/70 rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            {exportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5" />
+            )}
+            Historial PDF
+          </button>
         </div>
       </div>
 
@@ -408,15 +468,15 @@ export const Art140Card: React.FC<Art140CardProps> = ({
             )}
           </div>
           <div className="font-mono tabular-nums text-slate-900 dark:text-slate-100 font-bold">
-            {totalHours} / {TARGET_TOTAL_HOURS} horas ({progressPct}%)
+            {animatedTotalHours} / {TARGET_TOTAL_HOURS} horas ({animatedProgressPct}%)
           </div>
         </div>
         <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
           <div
-            className={`h-full rounded-full transition-all duration-500 ${
+            className={`h-full rounded-full transition-[width] duration-800 ease-out ${
               totalHours >= TARGET_TOTAL_HOURS ? 'bg-emerald-500' : 'bg-amber-500'
             }`}
-            style={{ width: `${progressPct}%` }}
+            style={{ width: `${cardInView || prefersReducedMotion ? progressPct : 0}%` }}
           />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
@@ -590,7 +650,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
 
       {/* 4 Areas Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {ART140_AREAS.map((area) => {
+        {ART140_AREAS.map((area, areaIdx) => {
           const val = hours[area.key] || 0;
           const pct = Math.min(100, Math.round((val / area.suggestedTarget) * 100));
           const Icon = area.Icon;
@@ -623,8 +683,11 @@ export const Art140Card: React.FC<Art140CardProps> = ({
               <div className="space-y-2.5">
                 <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${area.barClass}`}
-                    style={{ width: `${pct}%` }}
+                    className={`h-full rounded-full transition-[width] duration-700 ease-out ${area.barClass}`}
+                    style={{
+                      width: `${cardInView || prefersReducedMotion ? pct : 0}%`,
+                      transitionDelay: prefersReducedMotion ? undefined : `${areaIdx * 90}ms`,
+                    }}
                   />
                 </div>
 
@@ -669,18 +732,38 @@ export const Art140Card: React.FC<Art140CardProps> = ({
       {activities.length > 0 && (
         <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-              Historial de Actividades Artículo 140 ({activities.length})
-            </h3>
-            <a
-              href="https://articulo140-voae.unah.edu.hn/st/activities"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
-            >
-              Ver en Portal VOAE
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            <div>
+              <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                Actividades Realizadas Artículo 140 ({activities.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Resguardo exclusivo de actividades realizadas y acreditadas (se omiten inscripciones sin realizar).
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleDownloadPdf()}
+                className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer"
+              >
+                {exportingPdf ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <FileDown className="w-3 h-3" />
+                )}
+                Descargar PDF
+              </button>
+              <a
+                href="https://articulo140-voae.unah.edu.hn/st/activities"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
+              >
+                Ver en Portal VOAE
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
           </div>
           <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
             {activities.map((act, idx) => (

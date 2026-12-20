@@ -130,3 +130,74 @@ export function playHarpLoginSound(): void {
 export function playHarpLogoutSound(): void {
   playHarpArpeggio(DESCENDING_HARP_FREQS, 0.058);
 }
+
+/**
+ * Plays a short, refined two-note chime when selecting an item from the main menu.
+ */
+export function playMenuSelectSound(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const scheduleClick = () => {
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(0.09, ctx.currentTime);
+      masterGain.connect(ctx.destination);
+
+      const notes = [
+        { freq: 523.25, delay: 0, duration: 0.14, peak: 0.42 }, // C5
+        { freq: 783.99, delay: 0.032, duration: 0.22, peak: 0.34 }, // G5
+      ];
+
+      const baseStart = ctx.currentTime + 0.005;
+
+      notes.forEach(({ freq, delay, duration, peak }) => {
+        const start = baseStart + delay;
+
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+
+        const shimmer = ctx.createOscillator();
+        shimmer.type = 'triangle';
+        shimmer.frequency.setValueAtTime(freq * 2, start);
+
+        const shimmerGain = ctx.createGain();
+        shimmerGain.gain.setValueAtTime(0.12, start);
+        shimmerGain.gain.exponentialRampToValueAtTime(0.001, start + duration * 0.6);
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(3200, start);
+        filter.frequency.exponentialRampToValueAtTime(950, start + duration);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(peak, start + 0.006);
+        env.gain.exponentialRampToValueAtTime(0.0008, start + duration);
+
+        osc.connect(filter);
+        shimmer.connect(shimmerGain);
+        shimmerGain.connect(filter);
+        filter.connect(env);
+        env.connect(masterGain);
+
+        osc.start(start);
+        shimmer.start(start);
+        osc.stop(start + duration + 0.03);
+        shimmer.stop(start + duration + 0.03);
+      });
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(scheduleClick)
+        .catch(() => {});
+    } else {
+      scheduleClick();
+    }
+  } catch {
+    // Ignore audio errors gracefully
+  }
+}

@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calculator,
-  CheckCircle2,
   Link2,
   Loader2,
   RefreshCw,
@@ -12,10 +11,12 @@ import {
   computeProjectedPeriodStats,
   formatInstructorAsLic,
   type CourseRecord,
+  type HistoricalCourseAttempt,
 } from '../types/academic';
 
 interface PeriodProjectionCardProps {
   courses: CourseRecord[];
+  failedAttempts?: HistoricalCourseAttempt[];
   unahLinked?: boolean;
   onSyncUnahNow?: () => Promise<void>;
   onPromoteInProgress: (inProgressCourses: CourseRecord[]) => Promise<void>;
@@ -26,15 +27,17 @@ interface PeriodProjectionCardProps {
 
 export function PeriodProjectionCard({
   courses,
+  failedAttempts,
   unahLinked = false,
   onSyncUnahNow,
-  onPromoteInProgress,
   onOpenCampusImport,
   onOpenUnahLink,
   onNavigateToInProgress,
 }: PeriodProjectionCardProps) {
-  const projected = useMemo(() => computeProjectedPeriodStats(courses), [courses]);
-  const [promoting, setPromoting] = useState(false);
+  const projected = useMemo(
+    () => computeProjectedPeriodStats(courses, failedAttempts),
+    [courses, failedAttempts]
+  );
   const [syncingNow, setSyncingNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,19 +54,6 @@ export function PeriodProjectionCard({
       setError(err instanceof Error ? err.message : 'No se pudo sincronizar Campus Virtual y Registro.');
     } finally {
       setSyncingNow(false);
-    }
-  };
-
-  const handlePromote = async () => {
-    if (projected.inProgressCourses.length === 0) return;
-    setPromoting(true);
-    setError(null);
-    try {
-      await onPromoteInProgress(projected.inProgressCourses);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo cerrar el período.');
-    } finally {
-      setPromoting(false);
     }
   };
 
@@ -84,7 +74,7 @@ export function PeriodProjectionCard({
             </h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
-            Clases cursándose actualmente en Campus Virtual. Se visualizan aquí con sus puntos acumulados esperando aprobación a partir del 65% hasta pasar oficialmente al portal de Registro UNAH.
+            Clases activas del período actual. Al aprobarse (≥65% o en Registro UNAH) pasan automáticamente a Clases Aprobadas, y al iniciar un nuevo período se actualizan con tus nuevas clases matriculadas.
           </p>
         </div>
 
@@ -118,22 +108,6 @@ export function PeriodProjectionCard({
             <RefreshCw className="w-3.5 h-3.5" />
             Leer Campus Virtual
           </button>
-          {projected.inProgressCourses.length > 0 && (
-            <button
-              type="button"
-              disabled={promoting || projected.passingCount === 0}
-              onClick={() => void handlePromote()}
-              title="Usar únicamente cuando Registro UNAH ya cerró y aprobó estas clases"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap"
-            >
-              {promoting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              )}
-              Pasar a Registro (≥65% ya aprobadas)
-            </button>
-          )}
         </div>
       </div>
 
@@ -141,21 +115,21 @@ export function PeriodProjectionCard({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Promedio Campus · {projected.activePeriodLabel}
+            Índice de Período · {projected.activePeriodLabel}
           </p>
           <p className="mt-1.5 text-3xl font-bold font-mono tabular-nums text-sky-700 dark:text-sky-400">
             {projected.inProgressUv > 0 ? `${projected.currentPeriodIndex.toFixed(2)}%` : '—'}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {projected.inProgressCourses.length > 0
-              ? `${projected.inProgressCourses.length} clases activas · ${projected.enrolledUv} UV matriculadas`
-              : 'Sincroniza Campus Virtual o tu QR para consultar'}
+              ? `${projected.inProgressCourses.length} clases activas · ${projected.enrolledUv} UV · Σ(Nota×UV) ÷ ΣUV`
+              : 'Sincroniza tu cuenta UNAH para consultar'}
           </p>
         </div>
 
         <div className="dash-card-hover border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-800/50">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Índice General Proyectado
+            Índice Global Proyectado (UNAH)
           </p>
           <div className="mt-1.5 flex items-baseline gap-2.5">
             <span className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
@@ -169,14 +143,14 @@ export function PeriodProjectionCard({
                   delta >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                 }`}
               >
-                {deltaFormatted} vs. oficial
+                {deltaFormatted} vs. global
               </span>
             )}
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {projected.officialGeneralIndex > 0
-              ? `Índice oficial actual: ${projected.officialGeneralIndex.toFixed(2)}%`
-              : 'Basado únicamente en puntajes oficiales'}
+              ? `Índice Global UNAH actual: ${projected.officialGeneralIndex.toFixed(2)}%`
+              : 'Fórmula UNAH: Σ(Nota × UV) ÷ ΣUV'}
           </p>
         </div>
 
@@ -200,7 +174,7 @@ export function PeriodProjectionCard({
           </div>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>Pasan a Registro al aprobarse ≥65%</span>
+            <span>Pasan automáticamente a Clases Aprobadas al llegar a ≥65%</span>
           </p>
         </div>
       </div>
@@ -246,7 +220,7 @@ export function PeriodProjectionCard({
                             : 'text-indigo-700 dark:text-indigo-400'
                         }
                       >
-                        {course.grade}% ({course.grade}/100 · {course.grade >= 65 ? '≥65% · Esperando Registro' : `faltan ${65 - course.grade}`})
+                        {course.grade}% ({course.grade}/100 · {course.grade >= 65 ? 'Aprobada ≥65%' : `faltan ${65 - course.grade}`})
                       </span>
                     ) : (
                       <span className="text-slate-400 dark:text-slate-500 font-normal">

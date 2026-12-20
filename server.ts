@@ -2555,12 +2555,22 @@ interface VoaeActivitySummary {
   date: string;
 }
 
+interface HistoricalCourseAttemptServer {
+  code: string;
+  name: string;
+  uv: number;
+  grade: number;
+  period: string;
+  observation: 'RPB' | 'ABD' | 'NSP' | 'REP';
+}
+
 interface PortalSyncOutcome {
   portal: 'registro' | 'campus';
   status: 'synced' | 'portal_challenge' | 'invalid_credentials' | 'unreachable';
   message: string;
   courses: UnahSyncCourse[];
   enrolledCourses?: UnahSyncCourse[];
+  failedAttempts?: HistoricalCourseAttemptServer[];
   campusHandoffOutcome?: PortalSyncOutcome | null;
   art140Hours?: Art140HoursServer;
   voaeActivities?: VoaeActivitySummary[];
@@ -2958,7 +2968,12 @@ function extractArt140HoursDeterministic(rawInput: string): {
         if (/^(?:actividad|descripci[oó]n|nombre|proyecto|[áa]mbito|[áa]rea)$/i.test(titleCandidate)) continue;
         const dateCandidate = cols.find((c) => /\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(c)) || '';
         const statusCandidate =
-          cols.find((c) => /aprob|final|complet|valid|constanc/i.test(c)) || 'Registrada';
+          cols.find((c) =>
+            /inscri|pendient|ausent|no\s*asist|cancel|rechaz|reprob|aprob|final|complet|valid|constanc/i.test(c)
+          ) || 'Registrada';
+        if (!isCompletedVoaeActivityServer({ hours: rowHours, status: statusCandidate })) {
+          continue;
+        }
         const dedupKey = `${titleCandidate.toLowerCase()}|${dateCandidate}`;
         if (!seenActs.has(dedupKey)) {
           seenActs.add(dedupKey);
@@ -2992,6 +3007,28 @@ function extractArt140HoursDeterministic(rawInput: string): {
 }
 
 const ART140_VOAE_API_BASE = 'https://gt2f3y3yg6.execute-api.us-east-1.amazonaws.com/prod';
+
+const SERVER_NON_COMPLETED_VOAE_STATUS_RE =
+  /(?:^|\b)(inscri\w*|preinscri\w*|matricul\w*|pendiente\w*|en\s*curso|en\s*proceso|en\s*ejecucion|en\s*espera|programad\w*|por\s*realizar|por\s*iniciar|proxim\w*|publicad\w*|abiert\w*|disponibl\w*|vigente|borrador|no\s*asist\w*|ausent\w*|inasist\w*|sin\s*asist\w*|rechaz\w*|cancel\w*|anulad\w*|descart\w*|reprob\w*|no\s*aprob\w*|sin\s*aprob\w*|no\s*realiz\w*|sin\s*realiz\w*|no\s*complet\w*|sin\s*complet\w*|incomplet\w*|no\s*finaliz\w*|sin\s*finaliz\w*|sin\s*acredit\w*|retirad\w*|desinscri\w*|expirad\w*)/i;
+
+const SERVER_COMPLETED_VOAE_STATUS_RE =
+  /(?:^|\b)(aprob\w*|finaliz\w*|complet\w*|valid\w*|certif\w*|constanc\w*|historic\w*|asisti\w*|realiz\w*|acredit\w*|conclui\w*|culmin\w*|cerrad\w*|otorgad\w*|asignad\w*|cumplid\w*|registrad\w*|tomad\w*)/i;
+
+function isCompletedVoaeActivityServer(act: {
+  hours?: number | string | null;
+  status?: string | null;
+}): boolean {
+  const actHours = Math.max(0, Math.round(Number(act.hours) || 0));
+  if (actHours <= 0) return false;
+  const normStatus = String(act.status || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!normStatus) return false;
+  if (SERVER_NON_COMPLETED_VOAE_STATUS_RE.test(normStatus)) return false;
+  return SERVER_COMPLETED_VOAE_STATUS_RE.test(normStatus);
+}
 
 function mapAmbitNameToArt140Key(
   rawName: string,
@@ -3276,10 +3313,10 @@ async function fetchVoaeDataWithToken(
       }
     }
 
+    // Fetch ONLY completed/finalized activities (omit status code '3' / Inscrita sin realizar)
     const statusChecks: Array<{ code: string; fallbackLabel: string }> = [
       { code: '9', fallbackLabel: 'Aprobada / Completada' },
       { code: '8', fallbackLabel: 'Finalizada' },
-      { code: '3', fallbackLabel: 'Inscrita' },
     ];
 
     await Promise.all([
@@ -3309,7 +3346,17 @@ async function fetchVoaeDataWithToken(
               .trim()
               .slice(0, 24);
             const statusObj = item.idStatus as { statusName?: string } | undefined;
-            const statusLabel = String(statusObj?.statusName || fallbackLabel).slice(0, 48);
+            const rawStatusName = String(statusObj?.statusName || '').trim();
+            const studentAttendanceExplicitlyFalse =
+              item.attended === false ||
+              item.asistio === false ||
+              item.attendance === false ||
+              item.asistencia === false ||
+              item.asistencia === 0 ||
+              item.attendance === 0;
+            if (studentAttendanceExplicitlyFalse) continue;
+
+            const statusLabel = (rawStatusName || fallbackLabel).slice(0, 48);
 
             const ambitList = Array.isArray(item.actionAmbits)
               ? (item.actionAmbits as Array<{
@@ -3342,7 +3389,14 @@ async function fetchVoaeDataWithToken(
               ambitList.reduce(
                 (acc, a) => acc + (Number(a.assignedHours ?? a.hours ?? 0) || 0),
                 0
-              ) || Number(item.totalHours ?? item.assignedHours ?? item.hours ?? 0) || 0;
+              ) ||
+              Number(item.totalHours ?? item.assignedHours ?? item.hours ?? 0) ||
+              0;
+
+            const roundedHours = Math.max(0, Math.round(sumHours));
+            if (!isCompletedVoaeActivityServer({ hours: roundedHours, status: statusLabel })) {
+              continue;
+            }
 
             const dedupKey = `${title.toLowerCase()}|${date}`;
             if (!seenActivityKeys.has(dedupKey)) {
@@ -3350,7 +3404,7 @@ async function fetchVoaeDataWithToken(
               activities.push({
                 title,
                 ambit,
-                hours: Math.max(0, Math.round(sumHours)),
+                hours: roundedHours,
                 status: statusLabel,
                 date,
               });
@@ -4468,6 +4522,38 @@ async function attemptRegistroUnahSync(
         matchedExistingCode: r.matchedExistingCode,
       }));
 
+    const failedAttempts: HistoricalCourseAttemptServer[] = rows
+      .filter((r) => {
+        const obs = (r.observation || '').trim().toUpperCase();
+        return (
+          r.uv > 0 &&
+          (obs === 'RPB' ||
+            obs === 'REP' ||
+            obs === 'ABD' ||
+            obs === 'NSP' ||
+            (r.grade !== null && r.grade < 65 && obs !== 'EQV' && obs !== 'SUF'))
+        );
+      })
+      .map((r) => {
+        const rawObs = (r.observation || '').trim().toUpperCase();
+        const observation: 'RPB' | 'ABD' | 'NSP' | 'REP' =
+          rawObs === 'ABD'
+            ? 'ABD'
+            : rawObs === 'NSP'
+              ? 'NSP'
+              : rawObs === 'REP'
+                ? 'REP'
+                : 'RPB';
+        return {
+          code: r.code,
+          name: r.name,
+          uv: Math.min(12, Math.max(1, Math.round(Number(r.uv) || 4))),
+          grade: Math.min(64, Math.max(0, Math.round(Number(r.grade ?? 0)))),
+          period: r.period || 'Historial UNAH',
+          observation,
+        };
+      });
+
     // Automatic official Registro -> Campus Virtual Moodle SSO handoff via Forma 03 links (CampusVirtualCurso.ashx)
     let campusHandoffOutcome: PortalSyncOutcome | null = null;
     if (campusHandoffUrls.size > 0) {
@@ -4519,6 +4605,7 @@ async function attemptRegistroUnahSync(
             : 'Sesión en Registro UNAH verificada y vinculada.',
       courses: approvedCourses,
       enrolledCourses: forma03Courses,
+      failedAttempts,
       campusHandoffOutcome,
       art140Hours,
       voaeActivities,
@@ -6539,15 +6626,62 @@ export function createApiApp() {
       });
     };
 
+    const parsePeriodRankServer = (label?: string): number | null => {
+      if (!label) return null;
+      const yearMatch = label.match(/(20\d{2}|19\d{2})/);
+      if (!yearMatch) return null;
+      const year = Number(yearMatch[1]);
+      const upper = label.toUpperCase();
+      let pac: number | null = null;
+      if (/\bIII\b|3\s*PAC|PAC\s*3|TERCER/.test(upper)) pac = 3;
+      else if (/\bII\b|2\s*PAC|PAC\s*2|SEGUND/.test(upper)) pac = 2;
+      else if (/\bI\b|1\s*PAC|PAC\s*1|PRIMER/.test(upper)) pac = 1;
+      return pac !== null ? year * 10 + pac : null;
+    };
+
+    const approvedRegistroCodeSet = new Set(
+      (registroSync.courses || []).map((c) => normalizeCourseCode(c.code)).filter(Boolean)
+    );
+
+    let activeEnrollmentPeriodRank: number | null = null;
     for (const c of registroSync.enrolledCourses || []) {
+      const key = normalizeCourseCode(c.code);
+      if (approvedRegistroCodeSet.has(key)) continue;
+      const rank = parsePeriodRankServer(c.period);
+      if (rank !== null && (activeEnrollmentPeriodRank === null || rank > activeEnrollmentPeriodRank)) {
+        activeEnrollmentPeriodRank = rank;
+      }
       upsertInProgress(c, 'forma03');
     }
     if (qrResult?.ok && Array.isArray(qrResult.courses)) {
       for (const c of qrResult.courses) {
+        const key = normalizeCourseCode(c.code);
+        if (approvedRegistroCodeSet.has(key)) continue;
+        const rank = parsePeriodRankServer(c.period);
+        if (
+          activeEnrollmentPeriodRank !== null &&
+          rank !== null &&
+          rank < activeEnrollmentPeriodRank
+        ) {
+          continue;
+        }
+        if (rank !== null && (activeEnrollmentPeriodRank === null || rank > activeEnrollmentPeriodRank)) {
+          activeEnrollmentPeriodRank = rank;
+        }
         upsertInProgress(c, 'qr');
       }
     }
     for (const c of effectiveCampusSync.courses) {
+      const key = normalizeCourseCode(c.code);
+      if (approvedRegistroCodeSet.has(key)) continue;
+      const rank = parsePeriodRankServer(c.period);
+      if (
+        activeEnrollmentPeriodRank !== null &&
+        rank !== null &&
+        rank < activeEnrollmentPeriodRank
+      ) {
+        continue;
+      }
       upsertInProgress(c, 'campus');
     }
 
@@ -6594,6 +6728,7 @@ export function createApiApp() {
       qrProfileUrl: qrResult?.url || cleanQr,
       approvedCourses: registroSync.courses,
       inProgressCourses: Array.from(mergedInProgressMap.values()),
+      historicalFailedAttempts: registroSync.failedAttempts || [],
       art140Hours: resolvedArt140,
       voaeLinked: resolvedVoaeLinked,
       voaeActivities: resolvedVoaeActivities,
@@ -7792,7 +7927,8 @@ export function createApiApp() {
           hours: clampHour(a.hours),
           status: String(a.status ?? '').trim().slice(0, 48),
           date: String(a.date ?? '').trim().slice(0, 32),
-        })),
+        }))
+        .filter((a) => isCompletedVoaeActivityServer(a)),
       accountStatement: hasAccountStatementField
         ? rawAccountStatement
             .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))

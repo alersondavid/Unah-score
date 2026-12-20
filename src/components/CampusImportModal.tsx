@@ -21,6 +21,7 @@ import { DifficultyText } from './DifficultyText';
 import type { UnifiedSyncCompletedPayload } from './UnahLinkModal';
 import type { ImportGradesSummary } from '../services/internalStorageService';
 import type { CourseRecord, CourseType, DifficultyLevel } from '../types/academic';
+import { calculateUnahWeightedIndex } from '../utils/unahIndexFormula';
 
 export const CAMPUS_VIRTUAL_GRADES_URL =
   'https://campusvirtualtrimestral.unah.edu.hn/grade/report/overview/index.php';
@@ -139,11 +140,10 @@ function deduplicateInProgressRows(rows: ParsedCampusGrade[]): ParsedCampusGrade
   return Array.from(byKey.values());
 }
 
-function computeRowsWeightedIndex(rows: Array<{ grade: number | null; uv: number }>): number {
-  const totalUv = rows.reduce((s, r) => s + (r.uv || 0), 0);
-  if (totalUv <= 0) return 0;
-  const weighted = rows.reduce((s, r) => s + (r.grade ?? 0) * (r.uv || 0), 0);
-  return weighted / totalUv;
+function computeRowsWeightedIndex(
+  rows: Array<{ grade: number | null; uv: number; observation?: string }>
+): number {
+  return calculateUnahWeightedIndex(rows).index;
 }
 
 export function CampusImportModal({
@@ -1168,7 +1168,7 @@ export function CampusImportModal({
                                   ) : importTargetMode === 'in_progress' ? (
                                     row.grade >= 65 ? (
                                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                                        Meta ≥65% · Esperando Registro
+                                        Aprobada ≥65% · Pasa a Aprobadas
                                       </span>
                                     ) : (
                                       <span className="font-semibold text-indigo-700 dark:text-indigo-400">

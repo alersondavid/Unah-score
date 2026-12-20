@@ -13,7 +13,14 @@ import {
   Unlink2,
   X,
 } from 'lucide-react';
-import type { Art140Areas, CourseRecord, CourseType, DifficultyLevel, UserProfile } from '../types/academic';
+import type {
+  Art140Areas,
+  CourseRecord,
+  CourseType,
+  DifficultyLevel,
+  HistoricalCourseAttempt,
+  UserProfile,
+} from '../types/academic';
 import type { VoaeActivitySummary } from './Art140Card';
 import { QrEnrollmentPanel, type QrProfileExtractedInfo } from './QrEnrollmentPanel';
 
@@ -40,6 +47,7 @@ export interface UnifiedSyncCompletedPayload {
   studentName?: string;
   approvedCourses: SyncCoursePayload[];
   inProgressCourses: SyncCoursePayload[];
+  historicalFailedAttempts?: HistoricalCourseAttempt[];
   detectedCareer?: string;
   detectedFaculty?: string;
   carnetImageUrl?: string;
@@ -112,6 +120,7 @@ interface SyncApiResponse {
   qrSync?: { status: string; message: string; url?: string };
   approvedCourses: SyncCoursePayload[];
   inProgressCourses: SyncCoursePayload[];
+  historicalFailedAttempts?: HistoricalCourseAttempt[];
   detectedCareer?: string;
   detectedFaculty?: string;
   carnetImageUrl?: string;
@@ -332,6 +341,7 @@ export function UnahLinkModal({
         studentName: data.studentName,
         approvedCourses: data.approvedCourses || [],
         inProgressCourses: data.inProgressCourses || [],
+        historicalFailedAttempts: data.historicalFailedAttempts,
         detectedCareer: data.detectedCareer,
         detectedFaculty: data.detectedFaculty,
         carnetImageUrl: data.carnetImageUrl,
@@ -413,6 +423,7 @@ export function UnahLinkModal({
         studentName: data.studentName,
         approvedCourses: data.approvedCourses || [],
         inProgressCourses: data.inProgressCourses || [],
+        historicalFailedAttempts: data.historicalFailedAttempts,
         detectedCareer: data.detectedCareer,
         detectedFaculty: data.detectedFaculty,
         carnetImageUrl: data.carnetImageUrl,

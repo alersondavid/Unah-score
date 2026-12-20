@@ -21,7 +21,6 @@ import {
   Maximize2,
   Minimize2,
   Play,
-  QrCode,
   RefreshCw,
   RotateCcw,
   Search,
@@ -33,6 +32,7 @@ import {
 } from 'lucide-react';
 import campusDayImg from '../assets/images/trayectoria_campus_day_1796115412881.jpg';
 import campusNightImg from '../assets/images/trayectoria_campus_night_1796115413479.jpg';
+import { CourseSubjectIcon } from '../components/CourseSubjectIcon';
 import { DifficultyText } from '../components/DifficultyText';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
 import type { SamplePensum } from '../data/samplePensums';
@@ -55,7 +55,6 @@ interface TrayectoriaViewProps {
   onOpenUploadPensum: () => void;
   onOpenFacultyModal?: () => void;
   onOpenUnahLink?: () => void;
-  onOpenUnahQrLink?: () => void;
   onLookupCampusCourse?: (course: CourseRecord) => void;
   onAutoSyncCarnet?: () => Promise<{ found: boolean; message: string }>;
   onSaveTrayectoriaAvatar?: (input: {
@@ -106,7 +105,6 @@ export function TrayectoriaView({
   onOpenUploadPensum,
   onOpenFacultyModal,
   onOpenUnahLink,
-  onOpenUnahQrLink,
   onLookupCampusCourse,
   onAutoSyncCarnet,
   onSaveTrayectoriaAvatar,
@@ -689,17 +687,6 @@ export function TrayectoriaView({
               </button>
             )}
 
-            {onOpenUnahQrLink && (
-              <button
-                type="button"
-                onClick={onOpenUnahQrLink}
-                className="group inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shadow-xs cursor-pointer"
-              >
-                <QrCode className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
-                Código QR UNAH
-              </button>
-            )}
-
             {onSaveTrayectoriaAvatar && (
               <button
                 type="button"
@@ -1230,13 +1217,21 @@ export function TrayectoriaView({
                         : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-600'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="font-mono font-bold text-[11px] text-slate-700 dark:text-slate-300">
-                        #{st.index + 1} · {st.course.code} · Bloque {st.course.blockOrder || 1}
-                      </p>
-                      <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {st.course.name}
-                      </p>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CourseSubjectIcon
+                        code={st.course.code}
+                        name={st.course.name}
+                        courseType={st.course.courseType}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-[11px] text-slate-700 dark:text-slate-300">
+                          #{st.index + 1} · {st.course.code} · Bloque {st.course.blockOrder || 1}
+                        </p>
+                        <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {st.course.name}
+                        </p>
+                      </div>
                     </div>
                     <span
                       className={`text-[10px] font-semibold shrink-0 ${

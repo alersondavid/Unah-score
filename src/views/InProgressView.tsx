@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
-  CheckCircle2,
+  CalendarRange,
   Clock,
   Compass,
   ExternalLink,
@@ -20,7 +20,6 @@ import {
   User,
 } from 'lucide-react';
 import { DifficultyText } from '../components/DifficultyText';
-import { QrEnrollmentPanel, type QrProfileExtractedInfo } from '../components/QrEnrollmentPanel';
 import {
   PEDAGOGIA_PROFESIONALIZANTES,
   type PedagogiaCatalogCourse,
@@ -33,6 +32,8 @@ import {
   computeProjectedPeriodStats,
   formatInstructorAsLic,
   getCourseTypeLabel,
+  getCurrentUnahPacLabel,
+  getNextUnahPacLabel,
   isCourseInProgress,
   type CourseRecord,
   type CourseType,
@@ -54,31 +55,14 @@ interface InProgressViewProps {
     periodLabel: string,
     initialGrade?: number
   ) => Promise<void>;
-  onPromoteInProgress: (inProgressCourses: CourseRecord[]) => Promise<void>;
+  onStartNewPeriod: (nextPeriodLabel: string) => Promise<void>;
   onOpenGradeModal: (course: CourseRecord) => void;
   onOpenCourseForm: (course: CourseRecord | null) => void;
   onOpenCampusImport: () => void;
   onOpenUnahLink: () => void;
   onSyncUnahNow?: () => Promise<void>;
   onLookupCampusCourse: (course: CourseRecord) => void;
-  onSaveQrProfileUrl: (url: string) => Promise<void>;
-  onSyncQrCourses: (
-    items: Array<{
-      code: string;
-      name: string;
-      uv: number;
-      period?: string;
-      grade?: number;
-      courseType?: CourseType;
-    }>,
-    periodLabel: string,
-    detectedCareer?: string
-  ) => Promise<void>;
-  onCarnetDetected?: (carnetUrl: string) => Promise<void>;
-  onQrProfileDataDetected?: (info: QrProfileExtractedInfo) => Promise<void>;
-  onSwitchAccount?: () => Promise<void> | void;
   onNavigateToApproved: () => void;
-  getAuthHeaders?: () => Promise<Record<string, string>>;
 }
 
 const PEDAGOGIA_ORIENTATIONS: Array<'all' | PedagogiaOrientation> = [
@@ -99,22 +83,19 @@ export function InProgressView({
   courses,
   onRecordCourseGrade,
   onEnrollCourseInProgress,
-  onPromoteInProgress,
+  onStartNewPeriod,
   onOpenGradeModal,
   onOpenCourseForm,
   onOpenCampusImport,
   onOpenUnahLink,
   onSyncUnahNow,
   onLookupCampusCourse,
-  onSaveQrProfileUrl,
-  onSyncQrCourses,
-  onCarnetDetected,
-  onQrProfileDataDetected,
-  onSwitchAccount,
   onNavigateToApproved,
-  getAuthHeaders,
 }: InProgressViewProps) {
-  const projected = useMemo(() => computeProjectedPeriodStats(courses), [courses]);
+  const projected = useMemo(
+    () => computeProjectedPeriodStats(courses, profile?.historicalFailedAttempts),
+    [courses, profile?.historicalFailedAttempts]
+  );
   const importanceMap = useMemo(
     () => analyzePensumImportance(courses, profile?.careerName),
     [courses, profile?.careerName]
@@ -127,12 +108,21 @@ export function InProgressView({
   const [activePeriodInput, setActivePeriodInput] = useState(
     projected.activePeriodLabel !== 'Período en curso'
       ? projected.activePeriodLabel
-      : '2026 - III PAC'
+      : getCurrentUnahPacLabel()
   );
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [promoting, setPromoting] = useState(false);
+  const [startingNewPeriod, setStartingNewPeriod] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      projected.activePeriodLabel &&
+      projected.activePeriodLabel !== 'Período en curso'
+    ) {
+      setActivePeriodInput(projected.activePeriodLabel);
+    }
+  }, [projected.activePeriodLabel]);
 
   // Enrollment catalog tabs
   const [catalogTab, setCatalogTab] = useState<'pensum' | 'pedagogia'>(() => {
@@ -189,7 +179,8 @@ export function InProgressView({
     });
   }, [pedagogiaOrientation, pedagogiaSearch]);
 
-  const currentPeriod = activePeriodInput.trim() || '2026 - III PAC';
+  const currentPeriod = activePeriodInput.trim() || getCurrentUnahPacLabel();
+  const nextPeriodLabel = getNextUnahPacLabel(currentPeriod);
 
   const handleEnrollPending = async (course: CourseRecord) => {
     setBusyKey(course.id);
@@ -220,27 +211,6 @@ export function InProgressView({
     }
   };
 
-  const handleApproveSingle = async (course: CourseRecord) => {
-    if (course.grade < 65) {
-      onOpenGradeModal(course);
-      return;
-    }
-    setBusyKey(course.id);
-    setError(null);
-    try {
-      await onRecordCourseGrade(
-        course.id,
-        true,
-        course.grade,
-        course.approvedPeriod || currentPeriod
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo aprobar la clase.');
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const handleRemoveFromInProgress = async (course: CourseRecord) => {
     setBusyKey(course.id);
     setError(null);
@@ -253,16 +223,16 @@ export function InProgressView({
     }
   };
 
-  const handlePromoteAll = async () => {
-    if (projected.inProgressCourses.length === 0) return;
-    setPromoting(true);
+  const handleStartNextPeriod = async () => {
+    setStartingNewPeriod(true);
     setError(null);
     try {
-      await onPromoteInProgress(projected.inProgressCourses);
+      setActivePeriodInput(nextPeriodLabel);
+      await onStartNewPeriod(nextPeriodLabel);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo cerrar el período.');
+      setError(err instanceof Error ? err.message : 'No se pudo iniciar el nuevo período.');
     } finally {
-      setPromoting(false);
+      setStartingNewPeriod(false);
     }
   };
 
@@ -281,7 +251,7 @@ export function InProgressView({
             </h1>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Aquí se muestran las clases que estás cursando en el Campus Virtual con sus puntos acumulados. Permanecen siempre visibles en este apartado esperando la aprobación a partir del 65% hasta pasar oficialmente al portal de Registro UNAH.
+            Aquí se muestran las clases activas del período actual. Al alcanzar nota aprobatoria (≥65%) o aprobarse en Registro UNAH pasan automáticamente a Clases Aprobadas, y al iniciar un nuevo período esta lista se actualiza con tus nuevas clases matriculadas.
           </p>
         </div>
 
@@ -350,26 +320,6 @@ export function InProgressView({
         </div>
       </section>
 
-      {/* QR Code Enrollment + Guided Access Panel */}
-      <QrEnrollmentPanel
-        qrProfileUrl={profile?.qrProfileUrl}
-        boundAccountNumber={profile?.studentAccountNumber}
-        currentCarnetImageUrl={profile?.carnetImageUrl}
-        studentName={profile?.displayName}
-        identityNumber={profile?.identityNumber}
-        institutionalEmail={profile?.institutionalEmail}
-        careerName={profile?.careerName}
-        facultyName={profile?.facultyName}
-        existingCourses={courses}
-        currentPeriodLabel={currentPeriod}
-        getAuthHeaders={getAuthHeaders}
-        onSaveQrProfileUrl={onSaveQrProfileUrl}
-        onSyncQrCourses={onSyncQrCourses}
-        onCarnetDetected={onCarnetDetected}
-        onQrProfileDataDetected={onQrProfileDataDetected}
-        onSwitchAccount={onSwitchAccount}
-      />
-
       {/* 3-Card Live Summary */}
       <section aria-label="Resumen del período en curso" className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
@@ -381,27 +331,27 @@ export function InProgressView({
             </span>
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {projected.passingCount} con ≥65% esperando Registro · {projected.atRiskCount} acumulando (&lt;65%) · {projected.ungradedCount} sin puntaje
+            {projected.atRiskCount} acumulando (&lt;65%) · {projected.ungradedCount} sin puntaje · Las aprobadas (≥65%) pasan automáticamente a Clases Aprobadas
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Promedio Acumulado Campus · {projected.activePeriodLabel}
+            Índice de Período (UNAH) · {projected.activePeriodLabel}
           </p>
           <p className="mt-1.5 text-3xl font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400">
             {projected.inProgressUv > 0 ? `${projected.currentPeriodIndex.toFixed(2)}%` : '—'}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {projected.inProgressUv > 0
-              ? `Promedio sobre ${projected.inProgressUv} UV con puntos acumulados en Campus`
+              ? `Fórmula UNAH: Σ(Nota×UV) ÷ ΣUV sobre ${projected.inProgressUv} UV con puntaje`
               : 'Sincroniza tu cuenta o importa tus puntos acumulados de Campus Virtual'}
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Índice General Proyectado
+            Índice Global Proyectado (UNAH)
           </p>
           <div className="mt-1.5 flex items-baseline gap-2.5">
             <span className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
@@ -421,7 +371,7 @@ export function InProgressView({
           </div>
           <div className="mt-1 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span className="font-mono tabular-nums">
-              Oficial: {projected.officialGeneralIndex > 0 ? `${projected.officialGeneralIndex.toFixed(2)}%` : '—'}
+              Global actual: {projected.officialGeneralIndex > 0 ? `${projected.officialGeneralIndex.toFixed(2)}%` : '—'}
             </span>
             <button
               type="button"
@@ -480,26 +430,24 @@ export function InProgressView({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
               <Lock className="w-3 h-3 shrink-0" />
-              Siempre visibles aquí con sus puntos acumulados esperando la aprobación a partir del 65%. Al aprobarse en el portal de Registro UNAH pasarán a Clases Aprobadas.
+              Las clases aprobadas (≥65% o registradas en Registro UNAH) pasan automáticamente a Clases Aprobadas. Al iniciar un nuevo período, esta lista se renueva con tus nuevas clases matriculadas.
             </p>
           </div>
 
-          {projected.inProgressCourses.length > 0 && (
-            <button
-              type="button"
-              disabled={promoting || projected.passingCount === 0}
-              onClick={() => void handlePromoteAll()}
-              title="Usar únicamente cuando Registro UNAH ya haya cerrado y aprobado estas clases"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap"
-            >
-              {promoting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              )}
-              Pasar a Registro (≥65% ya aprobadas)
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={startingNewPeriod}
+            onClick={() => void handleStartNextPeriod()}
+            title={`Iniciar ${nextPeriodLabel} y actualizar con tus nuevas clases matriculadas`}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+          >
+            {startingNewPeriod ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <CalendarRange className="w-3.5 h-3.5" />
+            )}
+            {startingNewPeriod ? 'Actualizando período...' : `Iniciar ${nextPeriodLabel}`}
+          </button>
         </div>
 
         {projected.inProgressCourses.length === 0 ? (
@@ -509,7 +457,7 @@ export function InProgressView({
               No tienes clases activas en Campus Virtual en este momento
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Usa tu código QR arriba, sincroniza tu cuenta vinculada UNAH, importa tus puntos acumulados desde Campus Virtual o selecciona clases pendientes de tu pensum abajo.
+              Sincroniza tu cuenta vinculada UNAH, importa tus puntos acumulados desde Campus Virtual o selecciona clases pendientes de tu pensum abajo.
             </p>
           </div>
         ) : (
@@ -684,7 +632,7 @@ export function InProgressView({
                           </span>
                         ) : isPassing ? (
                           <span className="text-emerald-700 dark:text-emerald-400">
-                            ≥65% logrado · Esperando Registro
+                            Aprobada (≥65%) · Pasa a Clases Aprobadas
                           </span>
                         ) : (
                           <span className="text-amber-700 dark:text-amber-400">
@@ -702,17 +650,6 @@ export function InProgressView({
                             <Search className="w-3 h-3" />
                             Ver Campus
                           </button>
-                          {course.grade >= 65 && (
-                            <button
-                              type="button"
-                              disabled={busyKey === course.id}
-                              onClick={() => void handleApproveSingle(course)}
-                              title="Marcar aprobada solo si ya aparece en el portal de Registro UNAH"
-                              className="px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-md transition-colors"
-                            >
-                              Ya en Registro
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => onOpenGradeModal(course)}

@@ -17,7 +17,6 @@ import {
   KeyRound,
   LayoutDashboard,
   Link2,
-  QrCode,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
@@ -40,7 +39,6 @@ interface AyudaViewProps {
   plannedCount?: number;
   art140Total?: number;
   onOpenUnahLink: () => void;
-  onOpenUnahQrLink?: () => void;
   onOpenUploadPensum: () => void;
   onGoToOverview?: () => void;
   onGoToGrades?: () => void;
@@ -83,7 +81,6 @@ export function AyudaView({
   plannedCount = 0,
   art140Total = 0,
   onOpenUnahLink,
-  onOpenUnahQrLink,
   onOpenUploadPensum,
   onGoToOverview,
   onGoToGrades,
@@ -213,26 +210,26 @@ export function AyudaView({
     },
     {
       id: 'qr_curso',
-      tabLabel: 'En Curso y QR',
-      heading: 'Cómo seguir tus clases matriculadas con QR y Campus Virtual',
+      tabLabel: 'Clases en Curso',
+      heading: 'Cómo seguir tus clases matriculadas con Campus Virtual y Sincronización',
       summary:
-        'Carga tu Forma 03 o carnet mediante cámara o imagen QR para detectar tus asignaturas matriculadas aunque todavía no tengan nota final en Registro.',
+        'Consulta tus asignaturas matriculadas del período actual, registra puntajes parciales desde Campus Virtual y promuévelas al aprobar.',
       primaryCta: 'Ir a Clases en Curso',
       onPrimary: onGoToInProgress,
-      secondaryCta: 'Abrir Escáner QR',
-      onSecondary: onOpenUnahQrLink || onGoToInProgress,
+      secondaryCta: 'Abrir Sincronización UNAH',
+      onSecondary: onOpenUnahLink,
       callouts: [
         {
           num: '1',
-          title: 'Escanea o sube la imagen del código QR',
+          title: 'Sincroniza tu matrícula desde Sincronización UNAH',
           detail:
-            'Pulsa "Código QR" en la barra superior o dentro de Clases en Curso y carga la imagen de tu Carnet o Forma 03.',
+            'Abre "Sincronización UNAH" para conectar tu cuenta o usar el acceso por código QR exclusivamente dentro de ese apartado.',
         },
         {
           num: '2',
-          title: 'Lectura automática de foto y clases actuales',
+          title: 'Seguimiento de clases activas del período',
           detail:
-            'Si el enlace apunta a tu ficha o Forma 03 oficial de Registro, extrae tu fotografía de carnet, carrera y asignaturas del período.',
+            'Revisa tus materias actuales, unidades valorativas matriculadas y promedio proyectado del período en curso.',
         },
         {
           num: '3',
@@ -378,13 +375,13 @@ export function AyudaView({
     {
       step: 'Paso 04',
       sectionLabel: 'Matrícula Actual',
-      title: 'Escanea tu Código QR y Consulta Campus Virtual',
+      title: 'Da Seguimiento a tus Clases en Curso y Campus Virtual',
       description:
-        'Usa el lector QR con tu Forma 03 o carnet para importar asignaturas en curso y consultar avances parciales en Campus Virtual antes del cierre del período.',
+        'Sincroniza tu matrícula desde Sincronización UNAH y consulta tus avances parciales en Campus Virtual antes del cierre del período.',
       image: ayudaQrImg,
-      imageAlt: 'Guía visual de lectura de código QR de matrícula y Campus Virtual',
+      imageAlt: 'Guía visual de seguimiento de clases en curso y Campus Virtual',
       actionLabel: 'Ir a Clases en Curso',
-      icon: QrCode,
+      icon: Clock,
       onAction: onGoToInProgress,
     },
     {
@@ -440,7 +437,7 @@ export function AyudaView({
     },
     {
       label: 'Clases en Curso',
-      detail: 'Materias actuales, lector QR y consulta Campus',
+      detail: 'Materias actuales y consulta Campus Virtual',
       icon: Clock,
       onClick: onGoToInProgress,
     },
@@ -487,9 +484,9 @@ export function AyudaView({
     {
       question: '¿Cómo pongo mi fotografía en la app y en el PDF de Clases Aprobadas?',
       answer:
-        'Puedes hacerlo de dos formas: vinculando Registro UNAH para descargarla automáticamente desde tu Carnet Estudiantil, o escaneando/subiendo el código QR de tu carnet o Forma 03. También puedes ajustarla en la tarjeta del estudiante.',
-      actionLabel: 'Abrir Escáner QR',
-      onAction: onOpenUnahQrLink || onOpenUnahLink,
+        'Puedes descargarla automáticamente desde Sincronización UNAH (vinculando tu cuenta o el código QR dentro de ese apartado), o subirla manualmente en la tarjeta de Credencial Estudiantil.',
+      actionLabel: 'Abrir Sincronización UNAH',
+      onAction: onOpenUnahLink,
     },
     {
       question: '¿Qué diferencia hay entre Clases Aprobadas y Clases en Curso?',
@@ -771,22 +768,22 @@ export function AyudaView({
                 <div className="p-3.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-lg bg-sky-100 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center relative shrink-0">
-                      <QrCode className="w-5 h-5 text-sky-700 dark:text-sky-300" />
+                      <Link2 className="w-5 h-5 text-sky-700 dark:text-sky-300" />
                       <span className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-sky-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
                         1
                       </span>
                     </div>
                     <div>
                       <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        Lector QR de Carnet o Forma 03
+                        Sincronización UNAH
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Acepta cámara en vivo o imagen capturada desde Registro UNAH
+                        Conecta tu cuenta o acceso QR exclusivamente desde Sincronización UNAH
                       </p>
                     </div>
                   </div>
                   <span className="px-2.5 py-1 rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-[11px] font-semibold">
-                    Código QR
+                    Sincronización
                   </span>
                 </div>
 
@@ -796,10 +793,10 @@ export function AyudaView({
                       <span className="w-4 h-4 rounded-full bg-sky-600 text-white text-[10px] font-mono font-bold inline-flex items-center justify-center">
                         2
                       </span>
-                      <span>Foto y Datos</span>
+                      <span>Matrícula Activa</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Detecta automáticamente fotografía de carnet y carrera si el enlace QR lo permite.
+                      Visualiza tus materias actuales, unidades valorativas y promedio proyectado.
                     </p>
                   </div>
                   <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
@@ -839,7 +836,7 @@ export function AyudaView({
                       2. Período Actual
                     </span>
                     <span className="text-sky-700 dark:text-sky-400 font-semibold block">
-                      En Curso (QR/Campus)
+                      En Curso (Campus)
                     </span>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1">

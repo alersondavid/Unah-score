@@ -17,6 +17,10 @@ import {
   type UserProfile,
 } from '../types/academic';
 import { FacultyEmblem } from './FacultyEmblem';
+import {
+  calculateUnahGlobalIndex,
+  calculateUnahWeightedIndex,
+} from '../utils/unahIndexFormula';
 
 interface ApprovedTranscriptListProps {
   profile: UserProfile | null;
@@ -176,24 +180,53 @@ export function ApprovedTranscriptList({
         return a.localeCompare(b);
       })
       .map(([period, list]) => {
-        const uv = list.reduce((s, c) => s + c.uv, 0);
-        const weighted = list.reduce((s, c) => s + c.grade * c.uv, 0);
-        const index = uv > 0 ? weighted / uv : 0;
-        return { period, list, uv, index };
+        const periodFailed = (profile?.historicalFailedAttempts || []).filter(
+          (att) => (att.period || 'Sin período').trim() === period
+        );
+        const calc = calculateUnahWeightedIndex([
+          ...list.map((c) => ({ grade: c.grade, uv: c.uv })),
+          ...periodFailed.map((att) => ({
+            grade: att.grade,
+            uv: att.uv,
+            observation: att.observation,
+          })),
+        ]);
+        const approvedPeriodUv = list.reduce((s, c) => s + c.uv, 0);
+        return {
+          period,
+          list,
+          uv: approvedPeriodUv,
+          evaluatedUv: calc.totalUv,
+          weightedPoints: calc.weightedPoints,
+          index: calc.index,
+        };
       });
-  }, [visibleCourses]);
+  }, [visibleCourses, profile?.historicalFailedAttempts]);
 
   const totals = useMemo(() => {
-    const uv = visibleCourses.reduce((s, c) => s + c.uv, 0);
-    const weighted = visibleCourses.reduce((s, c) => s + c.grade * c.uv, 0);
-    const average = uv > 0 ? weighted / uv : 0;
+    const approvedUv = visibleCourses.reduce((s, c) => s + c.uv, 0);
+    const calc =
+      selectedPeriod === 'all'
+        ? calculateUnahGlobalIndex(visibleCourses, profile?.historicalFailedAttempts)
+        : calculateUnahWeightedIndex([
+            ...visibleCourses.map((c) => ({ grade: c.grade, uv: c.uv })),
+            ...(profile?.historicalFailedAttempts || [])
+              .filter((att) => (att.period || 'Sin período').trim() === selectedPeriod)
+              .map((att) => ({
+                grade: att.grade,
+                uv: att.uv,
+                observation: att.observation,
+              })),
+          ]);
     return {
       count: visibleCourses.length,
-      uv,
-      average,
+      uv: approvedUv,
+      evaluatedUv: calc.totalUv,
+      weightedPoints: calc.weightedPoints,
+      average: calc.index,
       periodsCount: groupedSections.length,
     };
-  }, [visibleCourses, groupedSections]);
+  }, [visibleCourses, groupedSections, selectedPeriod, profile?.historicalFailedAttempts]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -826,7 +859,9 @@ export function ApprovedTranscriptList({
             </p>
           </div>
           <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-3">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Índice Ponderado</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {selectedPeriod === 'all' ? 'Índice Global UNAH' : 'Índice del Período'}
+            </p>
             <p className="mt-1 text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
               {totals.average.toFixed(2)}%
             </p>
@@ -905,7 +940,7 @@ export function ApprovedTranscriptList({
                   <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                   <span>
                     Índice del período:{' '}
-                    <strong className="font-mono text-slate-900 dark:text-slate-100">{section.index.toFixed(1)}%</strong>
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">{section.index.toFixed(2)}%</strong>
                   </span>
                 </div>
               </div>

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
 import type { CourseRecord } from '../types/academic';
+import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
 
 interface UvCircularProgressProps {
   approvedUv: number;
@@ -25,18 +25,12 @@ export function UvCircularProgress({
   const circumference = 2 * Math.PI * radius;
   const targetDashoffset = circumference - (Math.min(100, percent) / 100) * circumference;
 
-  const [ringMounted, setRingMounted] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const { ref: sectionRef, inView, prefersReducedMotion } = useInViewScroll<HTMLElement>({
+    threshold: 0.2,
+    replayOnReenter: true,
   });
 
-  useEffect(() => {
-    if (ringMounted) return;
-    const rafId = window.requestAnimationFrame(() => setRingMounted(true));
-    return () => window.cancelAnimationFrame(rafId);
-  }, [ringMounted]);
-
-  const strokeDashoffset = ringMounted ? targetDashoffset : circumference;
+  const strokeDashoffset = inView || prefersReducedMotion ? targetDashoffset : circumference;
 
   const approvedCourses = courses.filter((c) => c.approved && c.grade >= 65);
   const easyUvApproved = approvedCourses
@@ -49,8 +43,26 @@ export function UvCircularProgress({
     .filter((c) => c.difficulty === 'dificil')
     .reduce((sum, c) => sum + c.uv, 0);
 
+  const animatedPercent = useScrollAnimatedNumber(percent, inView, 900, prefersReducedMotion);
+  const animatedApproved = Math.round(
+    useScrollAnimatedNumber(safeApproved, inView, 900, prefersReducedMotion)
+  );
+  const animatedRemaining = Math.round(
+    useScrollAnimatedNumber(remainingUv, inView, 900, prefersReducedMotion)
+  );
+  const animatedEasyUv = Math.round(
+    useScrollAnimatedNumber(easyUvApproved, inView, 850, prefersReducedMotion)
+  );
+  const animatedMediumUv = Math.round(
+    useScrollAnimatedNumber(mediumUvApproved, inView, 900, prefersReducedMotion)
+  );
+  const animatedHardUv = Math.round(
+    useScrollAnimatedNumber(hardUvApproved, inView, 950, prefersReducedMotion)
+  );
+
   return (
     <section
+      ref={sectionRef}
       aria-label="Progreso circular de Unidades Valorativas"
       className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6"
     >
@@ -88,15 +100,15 @@ export function UvCircularProgress({
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={strokeDashoffset}
-                className="transition-[stroke-dashoffset] duration-700 ease-out"
+                className="transition-[stroke-dashoffset] duration-1000 ease-out"
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
               <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 leading-none">
-                {percent.toFixed(1)}%
+                {animatedPercent.toFixed(1)}%
               </span>
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-1.5 font-mono tabular-nums">
-                {safeApproved} / {safeTotal} UV
+                {animatedApproved} / {safeTotal} UV
               </span>
             </div>
           </div>
@@ -113,7 +125,7 @@ export function UvCircularProgress({
               </p>
             </div>
             <span className="text-xs font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-300">
-              {remainingUv} UV restantes
+              {animatedRemaining} UV restantes
             </span>
           </div>
 
@@ -121,26 +133,26 @@ export function UvCircularProgress({
             <div>
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">UV Aprobadas</p>
               <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {safeApproved}
+                {animatedApproved}
                 <span className="text-xs font-normal text-slate-400 dark:text-slate-500"> / {safeTotal}</span>
               </p>
             </div>
             <div>
               <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">UV en Fáciles</p>
               <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {easyUvApproved}
+                {animatedEasyUv}
               </p>
             </div>
             <div>
               <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">UV en Medias</p>
               <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {mediumUvApproved}
+                {animatedMediumUv}
               </p>
             </div>
             <div>
               <p className="text-[11px] font-medium text-rose-700 dark:text-rose-400">UV en Difíciles</p>
               <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {hardUvApproved}
+                {animatedHardUv}
               </p>
             </div>
           </div>

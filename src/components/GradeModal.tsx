@@ -70,7 +70,7 @@ export function GradeModal({
                   ? 'Aprobada Oficial'
                   : inProgress
                     ? course.grade >= 65
-                      ? 'En Campus (≥65% · Esperando Registro)'
+                      ? 'Aprobada (≥65%) · Pasa a Aprobadas'
                       : 'En Curso (Campus Virtual)'
                     : 'Pendiente'}
               </p>

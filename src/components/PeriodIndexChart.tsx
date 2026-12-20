@@ -11,10 +11,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { extractYearAndPac, isCourseInProgress, type CourseRecord } from '../types/academic';
+import {
+  extractYearAndPac,
+  isCourseInProgress,
+  type CourseRecord,
+  type HistoricalCourseAttempt,
+} from '../types/academic';
+import {
+  buildUnahEvaluatedHistory,
+  calculateUnahPeriodIndices,
+  calculateUnahWeightedIndex,
+  roundUnahIndex,
+} from '../utils/unahIndexFormula';
+import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
 
 interface PeriodIndexChartProps {
   courses: CourseRecord[];
+  failedAttempts?: HistoricalCourseAttempt[];
   overallAverage: number;
   isDark?: boolean;
   onNavigateToGrades: () => void;
@@ -24,6 +37,7 @@ interface PeriodMetricPoint {
   period: string;
   periodIndex: number;
   cumulativeIndex: number;
+  weightedPoints: number;
   uv: number;
   courseCount: number;
   isProjected?: boolean;
@@ -36,6 +50,9 @@ interface ArchivedYearRow {
   pac2: number;
   pac3: number;
   annualIndex: number;
+  pac1Weighted: number;
+  pac2Weighted: number;
+  pac3Weighted: number;
   pac1Uv: number;
   pac2Uv: number;
   pac3Uv: number;
@@ -45,36 +62,32 @@ interface ArchivedYearRow {
 
 type ChartMode = 'full_year' | 'yearly_archive' | 'periods';
 
-function parseUnahPeriodSortKey(label: string): number {
-  const { year, pac } = extractYearAndPac(label);
-  return (year ?? 9999) * 10 + (pac ?? 9);
-}
-
 export function PeriodIndexChart({
   courses,
+  failedAttempts = [],
   overallAverage,
   isDark = false,
   onNavigateToGrades,
 }: PeriodIndexChartProps) {
   const [chartMode, setChartMode] = useState<ChartMode>('full_year');
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return false;
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = (ev: MediaQueryListEvent) => setPrefersReducedMotion(ev.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
+  const {
+    ref: chartSectionRef,
+    inView: chartInView,
+    animationKey: chartAnimKey,
+    prefersReducedMotion,
+  } = useInViewScroll<HTMLElement>({ threshold: 0.18, replayOnReenter: true });
+  const animatedOverallAverage = useScrollAnimatedNumber(
+    overallAverage,
+    chartInView,
+    820,
+    prefersReducedMotion
+  );
 
   const { data, hasProjected, years, yearlyArchiveData } = useMemo(() => {
-    const approved = courses.filter((c) => c.approved && c.grade >= 65);
+    const evaluatedHistory = buildUnahEvaluatedHistory(courses, failedAttempts);
     const inProgress = courses.filter((c) => isCourseInProgress(c) && c.grade > 0);
 
-    if (approved.length === 0 && inProgress.length === 0) {
+    if (evaluatedHistory.length === 0 && inProgress.length === 0) {
       return {
         data: [] as PeriodMetricPoint[],
         hasProjected: false,
@@ -83,60 +96,42 @@ export function PeriodIndexChart({
       };
     }
 
-    const grouped = new Map<string, CourseRecord[]>();
-    for (const c of approved) {
-      const label = (c.approvedPeriod || 'Sin período').trim();
-      const list = grouped.get(label) ?? [];
-      list.push(c);
-      grouped.set(label, list);
-    }
+    const periodSummaries = calculateUnahPeriodIndices(courses, failedAttempts);
+    const lastSummary = periodSummaries[periodSummaries.length - 1];
+    const runningWeightedSum = lastSummary ? lastSummary.cumulativeWeightedPoints : 0;
+    const runningUv = lastSummary ? lastSummary.cumulativeUv : 0;
 
-    const sortedPeriods = Array.from(grouped.keys()).sort((a, b) => {
-      const ka = parseUnahPeriodSortKey(a);
-      const kb = parseUnahPeriodSortKey(b);
-      if (ka !== kb) return ka - kb;
-      return a.localeCompare(b);
-    });
-
-    let runningWeightedSum = 0;
-    let runningUv = 0;
-
-    const points: PeriodMetricPoint[] = sortedPeriods.map((period) => {
-      const list = grouped.get(period) ?? [];
-      const periodUv = list.reduce((s, c) => s + c.uv, 0);
-      const periodWeighted = list.reduce((s, c) => s + c.grade * c.uv, 0);
-      runningWeightedSum += periodWeighted;
-      runningUv += periodUv;
-
-      return {
-        period,
-        periodIndex: periodUv > 0 ? Number((periodWeighted / periodUv).toFixed(1)) : 0,
-        cumulativeIndex: runningUv > 0 ? Number((runningWeightedSum / runningUv).toFixed(1)) : 0,
-        uv: periodUv,
-        courseCount: list.length,
-        isProjected: false,
-      };
-    });
+    const points: PeriodMetricPoint[] = periodSummaries.map((ps) => ({
+      period: ps.period,
+      periodIndex: ps.periodIndex,
+      cumulativeIndex: ps.cumulativeGlobalIndex,
+      weightedPoints: ps.periodWeightedPoints,
+      uv: ps.periodUv,
+      courseCount: ps.courseCount,
+      isProjected: false,
+    }));
 
     if (inProgress.length > 0) {
-      const projUv = inProgress.reduce((s, c) => s + c.uv, 0);
-      const projWeighted = inProgress.reduce((s, c) => s + c.grade * c.uv, 0);
+      const projStats = calculateUnahWeightedIndex(
+        inProgress.map((c) => ({ grade: c.grade, uv: c.uv }))
+      );
       const activeLabel =
         inProgress.find((c) => c.approvedPeriod.trim())?.approvedPeriod.trim() || 'Actual';
-      const nextSum = runningWeightedSum + projWeighted;
-      const nextUv = runningUv + projUv;
+      const nextSum = runningWeightedSum + projStats.weightedPoints;
+      const nextUv = runningUv + projStats.totalUv;
 
       points.push({
         period: `${activeLabel} (Campus)`,
-        periodIndex: projUv > 0 ? Number((projWeighted / projUv).toFixed(1)) : 0,
-        cumulativeIndex: nextUv > 0 ? Number((nextSum / nextUv).toFixed(1)) : 0,
-        uv: projUv,
-        courseCount: inProgress.length,
+        periodIndex: projStats.index,
+        cumulativeIndex: nextUv > 0 ? roundUnahIndex(nextSum / nextUv) : 0,
+        weightedPoints: projStats.weightedPoints,
+        uv: projStats.totalUv,
+        courseCount: projStats.courseCount,
         isProjected: true,
       });
     }
 
-    // Build complete 3-PAC annual archive records across years
+    // Build complete 3-PAC annual archive records across years using exact UNAH formula
     const yearMap = new Map<
       number,
       Record<
@@ -158,12 +153,12 @@ export function PeriodIndexChart({
 
     const currentFallbackYear = new Date().getFullYear();
 
-    for (const c of approved) {
-      const { year, pac } = extractYearAndPac(c.approvedPeriod || '');
+    for (const item of evaluatedHistory) {
+      const { year, pac } = extractYearAndPac(item.period);
       if (year && pac) {
         const entry = ensureYearEntry(year);
-        entry[pac].weighted += c.grade * c.uv;
-        entry[pac].uv += c.uv;
+        entry[pac].weighted += item.grade * item.uv;
+        entry[pac].uv += item.uv;
         entry[pac].courses += 1;
       }
     }
@@ -182,9 +177,9 @@ export function PeriodIndexChart({
     const sortedYears = Array.from(yearMap.keys()).sort((a, b) => a - b);
     const archivedRows: ArchivedYearRow[] = sortedYears.map((y) => {
       const pacData = yearMap.get(y)!;
-      const p1 = pacData[1].uv > 0 ? Number((pacData[1].weighted / pacData[1].uv).toFixed(1)) : 0;
-      const p2 = pacData[2].uv > 0 ? Number((pacData[2].weighted / pacData[2].uv).toFixed(1)) : 0;
-      const p3 = pacData[3].uv > 0 ? Number((pacData[3].weighted / pacData[3].uv).toFixed(1)) : 0;
+      const p1 = pacData[1].uv > 0 ? roundUnahIndex(pacData[1].weighted / pacData[1].uv) : 0;
+      const p2 = pacData[2].uv > 0 ? roundUnahIndex(pacData[2].weighted / pacData[2].uv) : 0;
+      const p3 = pacData[3].uv > 0 ? roundUnahIndex(pacData[3].weighted / pacData[3].uv) : 0;
       const totalUv = pacData[1].uv + pacData[2].uv + pacData[3].uv;
       const totalWeighted = pacData[1].weighted + pacData[2].weighted + pacData[3].weighted;
       return {
@@ -192,7 +187,10 @@ export function PeriodIndexChart({
         pac1: p1,
         pac2: p2,
         pac3: p3,
-        annualIndex: totalUv > 0 ? Number((totalWeighted / totalUv).toFixed(1)) : 0,
+        annualIndex: totalUv > 0 ? roundUnahIndex(totalWeighted / totalUv) : 0,
+        pac1Weighted: pacData[1].weighted,
+        pac2Weighted: pacData[2].weighted,
+        pac3Weighted: pacData[3].weighted,
         pac1Uv: pacData[1].uv,
         pac2Uv: pacData[2].uv,
         pac3Uv: pacData[3].uv,
@@ -207,7 +205,7 @@ export function PeriodIndexChart({
       years: sortedYears,
       yearlyArchiveData: archivedRows,
     };
-  }, [courses]);
+  }, [courses, failedAttempts]);
 
   const [selectedYear, setSelectedYear] = useState<number>(() =>
     years.length > 0 ? years[years.length - 1] : new Date().getFullYear()
@@ -223,31 +221,38 @@ export function PeriodIndexChart({
     const row = yearlyArchiveData.find((r) => Number(r.year) === selectedYear);
     if (!row) {
       return [
-        { period: `${selectedYear} - I PAC`, periodIndex: 0, cumulativeIndex: 0, uv: 0, courseCount: 0, isEmptySlot: true },
-        { period: `${selectedYear} - II PAC`, periodIndex: 0, cumulativeIndex: 0, uv: 0, courseCount: 0, isEmptySlot: true },
-        { period: `${selectedYear} - III PAC`, periodIndex: 0, cumulativeIndex: 0, uv: 0, courseCount: 0, isEmptySlot: true },
+        { period: `${selectedYear} - I PAC`, periodIndex: 0, cumulativeIndex: 0, weightedPoints: 0, uv: 0, courseCount: 0, isEmptySlot: true },
+        { period: `${selectedYear} - II PAC`, periodIndex: 0, cumulativeIndex: 0, weightedPoints: 0, uv: 0, courseCount: 0, isEmptySlot: true },
+        { period: `${selectedYear} - III PAC`, periodIndex: 0, cumulativeIndex: 0, weightedPoints: 0, uv: 0, courseCount: 0, isEmptySlot: true },
       ];
     }
 
     const activeClasses = courses.filter((c) => isCourseInProgress(c) && c.grade > 0);
+    const evaluatedHistory = buildUnahEvaluatedHistory(courses, failedAttempts);
     const hasProjectedInPac = (pacNum: 1 | 2 | 3) =>
       activeClasses.some((c) => {
         const parsed = extractYearAndPac(c.approvedPeriod || '');
         return (parsed.year ?? selectedYear) === selectedYear && (parsed.pac ?? 3) === pacNum;
       });
 
-    const countInPac = (pacNum: 1 | 2 | 3) =>
-      courses.filter((c) => {
-        if (!c.approved && !(isCourseInProgress(c) && c.grade > 0)) return false;
-        const parsed = extractYearAndPac(c.approvedPeriod || '');
+    const countInPac = (pacNum: 1 | 2 | 3) => {
+      const histCount = evaluatedHistory.filter((item) => {
+        const parsed = extractYearAndPac(item.period);
         return parsed.year === selectedYear && parsed.pac === pacNum;
       }).length;
+      const inProgCount = activeClasses.filter((c) => {
+        const parsed = extractYearAndPac(c.approvedPeriod || '');
+        return (parsed.year ?? selectedYear) === selectedYear && (parsed.pac ?? 3) === pacNum;
+      }).length;
+      return histCount + inProgCount;
+    };
 
     return [
       {
         period: `${selectedYear} - I PAC`,
         periodIndex: row.pac1,
         cumulativeIndex: row.annualIndex,
+        weightedPoints: row.pac1Weighted,
         uv: row.pac1Uv,
         courseCount: countInPac(1),
         isProjected: hasProjectedInPac(1),
@@ -257,6 +262,7 @@ export function PeriodIndexChart({
         period: `${selectedYear} - II PAC`,
         periodIndex: row.pac2,
         cumulativeIndex: row.annualIndex,
+        weightedPoints: row.pac2Weighted,
         uv: row.pac2Uv,
         courseCount: countInPac(2),
         isProjected: hasProjectedInPac(2),
@@ -266,19 +272,22 @@ export function PeriodIndexChart({
         period: `${selectedYear} - III PAC`,
         periodIndex: row.pac3,
         cumulativeIndex: row.annualIndex,
+        weightedPoints: row.pac3Weighted,
         uv: row.pac3Uv,
         courseCount: countInPac(3),
         isProjected: hasProjectedInPac(3),
         isEmptySlot: row.pac3Uv === 0,
       },
     ];
-  }, [yearlyArchiveData, selectedYear, courses]);
+  }, [yearlyArchiveData, selectedYear, courses, failedAttempts]);
 
   const officialPoints = data.filter((p) => !p.isProjected);
   const latest = officialPoints.length > 0 ? officialPoints[officialPoints.length - 1] : null;
   const previous = officialPoints.length > 1 ? officialPoints[officialPoints.length - 2] : null;
   const delta =
-    latest && previous ? Number((latest.periodIndex - previous.periodIndex).toFixed(1)) : null;
+    latest && previous
+      ? Math.round((latest.periodIndex - previous.periodIndex) * 100) / 100
+      : null;
 
   const gridStroke = isDark ? '#1e293b' : '#e2e8f0';
   const tickColor = isDark ? '#94a3b8' : '#475569';
@@ -286,27 +295,42 @@ export function PeriodIndexChart({
   const barDefaultColor = isDark ? '#38bdf8' : '#0f172a';
   const cursorFill = isDark ? 'rgba(30, 41, 59, 0.5)' : '#f8fafc';
 
+  const animatedYearlyArchiveData = useMemo(
+    () =>
+      chartInView || prefersReducedMotion
+        ? yearlyArchiveData
+        : yearlyArchiveData.map((row) => ({
+            ...row,
+            pac1: 0,
+            pac2: 0,
+            pac3: 0,
+            annualIndex: 0,
+          })),
+    [yearlyArchiveData, chartInView, prefersReducedMotion]
+  );
+
   return (
     <section
+      ref={chartSectionRef}
       aria-label="Historial de índices académicos por año completo y períodos PAC"
       className="dash-enter dash-delay-4 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            Evolución y Archivo Gráfico Anual (3 Períodos PAC)
+            Índices por Período y Evolución Global UNAH (3 PAC)
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Visualiza el año completo (I PAC, II PAC, III PAC) y compara años académicos archivados barra por barra (mínimo: 65%)
+            Calculado con fórmula oficial UNAH: Σ(Nota × UV) ÷ ΣUV por período académico y acumulado global (mínimo: 65%)
           </p>
         </div>
 
         {data.length > 0 && (
           <div className="flex items-center gap-4 text-xs tabular-nums">
             <span className="text-slate-500 dark:text-slate-400">
-              Índice oficial:{' '}
+              Índice Global UNAH:{' '}
               <strong className="font-mono text-slate-900 dark:text-slate-100">
-                {overallAverage > 0 ? `${overallAverage.toFixed(1)}%` : '—'}
+                {overallAverage > 0 ? `${animatedOverallAverage.toFixed(2)}%` : '—'}
               </strong>
             </span>
             {delta !== null && (
@@ -317,7 +341,7 @@ export function PeriodIndexChart({
                     delta >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                   }`}
                 >
-                  {delta >= 0 ? `+${delta.toFixed(1)}%` : `${delta.toFixed(1)}%`} vs. PAC anterior
+                  {delta >= 0 ? `+${delta.toFixed(2)}%` : `${delta.toFixed(2)}%`} vs. PAC anterior
                 </span>
               </>
             )}
@@ -410,7 +434,8 @@ export function PeriodIndexChart({
               <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={yearlyArchiveData}
+                    key={`archive-${chartAnimKey}`}
+                    data={animatedYearlyArchiveData}
                     margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
                     barCategoryGap="20%"
                   >
@@ -451,33 +476,33 @@ export function PeriodIndexChart({
                               Año Académico {row.year}
                             </p>
                             <p className="font-mono tabular-nums text-sky-700 dark:text-sky-400">
-                              I PAC: <strong>{row.pac1Uv > 0 ? `${row.pac1}% (${row.pac1Uv} UV)` : 'Sin cursar'}</strong>
+                              I PAC: <strong>{row.pac1Uv > 0 ? `${row.pac1.toFixed(2)}% (${row.pac1Uv} UV)` : 'Sin cursar'}</strong>
                             </p>
                             <p className="font-mono tabular-nums text-indigo-700 dark:text-indigo-400">
-                              II PAC: <strong>{row.pac2Uv > 0 ? `${row.pac2}% (${row.pac2Uv} UV)` : 'Sin cursar'}</strong>
+                              II PAC: <strong>{row.pac2Uv > 0 ? `${row.pac2.toFixed(2)}% (${row.pac2Uv} UV)` : 'Sin cursar'}</strong>
                             </p>
                             <p className="font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                              III PAC: <strong>{row.pac3Uv > 0 ? `${row.pac3}% (${row.pac3Uv} UV)` : 'Sin cursar'}</strong>
+                              III PAC: <strong>{row.pac3Uv > 0 ? `${row.pac3.toFixed(2)}% (${row.pac3Uv} UV)` : 'Sin cursar'}</strong>
                             </p>
                             <p className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-                              Índice Anual: <strong>{row.annualIndex}%</strong> ({row.totalCourses} clases · {row.totalUv} UV)
+                              Índice Anual: <strong>{row.annualIndex.toFixed(2)}%</strong> ({row.totalCourses} clases · {row.totalUv} UV)
                             </p>
                           </div>
                         );
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar dataKey="pac1" name="I PAC" fill="#0ea5e9" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={550} animationEasing="ease-out" />
-                    <Bar dataKey="pac2" name="II PAC" fill="#6366f1" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={600} animationEasing="ease-out" />
-                    <Bar dataKey="pac3" name="III PAC" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={650} animationEasing="ease-out" />
-                    <Bar dataKey="annualIndex" name="Índice Anual" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationDuration={700} animationEasing="ease-out" />
+                    <Bar dataKey="pac1" name="I PAC" fill="#0ea5e9" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={0} animationDuration={850} animationEasing="ease-out" />
+                    <Bar dataKey="pac2" name="II PAC" fill="#6366f1" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={110} animationDuration={850} animationEasing="ease-out" />
+                    <Bar dataKey="pac3" name="III PAC" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={220} animationDuration={850} animationEasing="ease-out" />
+                    <Bar dataKey="annualIndex" name="Índice Anual" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={330} animationDuration={850} animationEasing="ease-out" />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
 
               {/* Annual Archive Cards for Quick Comparison */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
-                {yearlyArchiveData.map((row) => (
+                {yearlyArchiveData.map((row, idx) => (
                   <button
                     key={row.year}
                     type="button"
@@ -485,33 +510,42 @@ export function PeriodIndexChart({
                       setSelectedYear(Number(row.year));
                       setChartMode('full_year');
                     }}
-                    className="dash-card-hover text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-sky-300 dark:hover:border-sky-700 p-3.5 active:scale-[0.985] space-y-2 cursor-pointer"
+                    style={
+                      prefersReducedMotion
+                        ? undefined
+                        : { transitionDelay: `${Math.min(idx, 5) * 65}ms` }
+                    }
+                    className={`dash-card-hover text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-sky-300 dark:hover:border-sky-700 p-3.5 active:scale-[0.985] space-y-2 cursor-pointer transition-all duration-500 ease-out ${
+                      chartInView || prefersReducedMotion
+                        ? 'opacity-100 translate-y-0'
+                        : 'opacity-0 translate-y-3'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
                         Año {row.year}
                       </span>
                       <span className="font-mono font-bold text-xs text-emerald-700 dark:text-emerald-400">
-                        Anual: {row.annualIndex}%
+                        Anual: {row.annualIndex.toFixed(2)}%
                       </span>
                     </div>
                     <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
                       <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-200 dark:border-slate-700">
                         <span className="text-slate-400 block text-[10px]">I PAC</span>
                         <strong className="text-sky-700 dark:text-sky-400">
-                          {row.pac1Uv > 0 ? `${row.pac1}%` : '—'}
+                          {row.pac1Uv > 0 ? `${row.pac1.toFixed(2)}%` : '—'}
                         </strong>
                       </div>
                       <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-200 dark:border-slate-700">
                         <span className="text-slate-400 block text-[10px]">II PAC</span>
                         <strong className="text-indigo-700 dark:text-indigo-400">
-                          {row.pac2Uv > 0 ? `${row.pac2}%` : '—'}
+                          {row.pac2Uv > 0 ? `${row.pac2.toFixed(2)}%` : '—'}
                         </strong>
                       </div>
                       <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-200 dark:border-slate-700">
                         <span className="text-slate-400 block text-[10px]">III PAC</span>
                         <strong className="text-amber-700 dark:text-amber-400">
-                          {row.pac3Uv > 0 ? `${row.pac3}%` : '—'}
+                          {row.pac3Uv > 0 ? `${row.pac3.toFixed(2)}%` : '—'}
                         </strong>
                       </div>
                     </div>
@@ -523,12 +557,17 @@ export function PeriodIndexChart({
             (() => {
               const activePoints =
                 chartMode === 'full_year' ? fullYearThreePeriodsData : data;
+              const animatedPoints =
+                chartInView || prefersReducedMotion
+                  ? activePoints
+                  : activePoints.map((pt) => ({ ...pt, periodIndex: 0 }));
               return (
                 <>
                   <div className="h-72 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
-                        data={activePoints}
+                        key={`${chartMode}-${selectedYear}-${chartAnimKey}`}
+                        data={animatedPoints}
                         margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
                         barCategoryGap="24%"
                       >
@@ -575,21 +614,21 @@ export function PeriodIndexChart({
                                 ) : (
                                   <>
                                     <p className="text-slate-700 dark:text-slate-300 font-mono tabular-nums">
-                                      {item.isProjected ? 'Puntaje Campus:' : 'Índice del período:'}{' '}
+                                      {item.isProjected ? 'Índice Período (Campus):' : 'Índice del Período:'}{' '}
                                       <strong className="text-slate-900 dark:text-white">
-                                        {item.periodIndex}%
+                                        {item.periodIndex.toFixed(2)}%
                                       </strong>
                                     </p>
                                     <p className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                                       {chartMode === 'full_year'
                                         ? 'Índice anual:'
                                         : item.isProjected
-                                          ? 'Índice general proyectado:'
-                                          : 'Índice acumulado:'}{' '}
-                                      {item.cumulativeIndex}%
+                                          ? 'Índice Global proyectado:'
+                                          : 'Índice Global acumulado:'}{' '}
+                                      {item.cumulativeIndex.toFixed(2)}%
                                     </p>
-                                    <p className="text-slate-500 dark:text-slate-400 tabular-nums pt-0.5 border-t border-slate-100 dark:border-slate-800">
-                                      {item.courseCount} {item.courseCount === 1 ? 'clase' : 'clases'} · {item.uv} UV
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-0.5 border-t border-slate-100 dark:border-slate-800">
+                                      Σ(Nota×UV) ÷ ΣUV = {item.weightedPoints.toLocaleString('es-HN')} ÷ {item.uv} UV ({item.courseCount} {item.courseCount === 1 ? 'clase' : 'clases'})
                                     </p>
                                   </>
                                 )}
@@ -602,7 +641,7 @@ export function PeriodIndexChart({
                           radius={[6, 6, 0, 0]}
                           maxBarSize={64}
                           isAnimationActive={!prefersReducedMotion}
-                          animationDuration={550}
+                          animationDuration={850}
                           animationEasing="ease-out"
                         >
                           {activePoints.map((entry, idx) => {

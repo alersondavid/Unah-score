@@ -2,7 +2,10 @@ import {
   EMPTY_ART140_HOURS,
   evaluateCourseDifficultyAndComplexity,
   formatInstructorAsLic,
+  getCurrentUnahPacLabel,
+  getUnahPeriodRank,
   inferCourseType,
+  isCourseInProgress,
   sanitizeDocId,
   type AccountStatementEntry,
   type Art140Areas,
@@ -11,6 +14,7 @@ import {
   type DifficultyLevel,
   type EnrollmentMovementType,
   type EnrollmentPaymentStatus,
+  type HistoricalCourseAttempt,
   type PensumCheckCourseCopy,
   type PensumCheckSnapshot,
   type StudyPlanPeriod,
@@ -18,6 +22,7 @@ import {
   type UserProfile,
   type VoaeActivityRecord,
 } from '../types/academic';
+import { filterCompletedVoaeActivities } from '../utils/voaeFilter';
 import type { SampleCourseSeed, SamplePensum } from '../data/samplePensums';
 
 export interface ImportGradesSummary {
@@ -233,6 +238,25 @@ export function normalizeWorkspaceSnapshot(
         trayectoriaAvatarMode: avatarMode,
         art140Hours: sanitizeArt140Hours(rawProfile.art140Hours),
         autoSyncEnabled: rawProfile.autoSyncEnabled !== false,
+        historicalFailedAttempts: Array.isArray(rawProfile.historicalFailedAttempts)
+          ? rawProfile.historicalFailedAttempts
+              .filter((att) => att && typeof att.code === 'string' && Number(att.uv) > 0)
+              .map(
+                (att): HistoricalCourseAttempt => ({
+                  code: String(att.code).trim().toUpperCase().slice(0, 24),
+                  name: String(att.name ?? '').trim().slice(0, 160),
+                  uv: Math.min(12, Math.max(1, Math.round(Number(att.uv) || 4))),
+                  grade: Math.min(64, Math.max(0, Math.round(Number(att.grade) || 0))),
+                  period: String(att.period ?? 'Historial UNAH').trim().slice(0, 48),
+                  observation:
+                    att.observation === 'ABD' ||
+                    att.observation === 'NSP' ||
+                    att.observation === 'REP'
+                      ? att.observation
+                      : 'RPB',
+                })
+              )
+          : [],
       }
     : defaults;
 
@@ -265,6 +289,10 @@ export function normalizeWorkspaceSnapshot(
             })
           : null;
 
+        const clampedGrade = Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0)));
+        const isAutoApproved = Boolean(c.approved) || clampedGrade >= 65;
+        const normalizedPeriod = String(c.approvedPeriod ?? '').trim();
+
         return {
           id: String(c.id || sanitizeDocId(code || 'curso')),
           ownerId: uid,
@@ -277,16 +305,15 @@ export function normalizeWorkspaceSnapshot(
           difficultyReason: evaluated ? evaluated.difficultyReason : rawReason,
           prerequisites,
           blockOrder,
-          approved: Boolean(c.approved),
-          grade: Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0))),
-          approvedPeriod: String(c.approvedPeriod ?? ''),
+          approved: isAutoApproved,
+          grade: clampedGrade,
+          approvedPeriod: normalizedPeriod || (isAutoApproved ? 'Historial UNAH' : ''),
           campusSummary: (() => {
             const rawSum = String(c.campusSummary ?? '').trim();
             if (!rawSum) return '';
-            const cleanGrade = Math.min(100, Math.max(0, Math.round(Number(c.grade) || 0)));
             if (/^Puntos acumulados Campus\s*\(\d+\/100 pts\):/i.test(rawSum)) {
-              return cleanGrade > 0
-                ? `Puntos acumulados en Campus Virtual: ${cleanGrade}/100 pts`
+              return clampedGrade > 0
+                ? `Puntos acumulados en Campus Virtual: ${clampedGrade}/100 pts`
                 : '';
             }
             return rawSum;
@@ -324,15 +351,17 @@ export function normalizeWorkspaceSnapshot(
     : [];
 
   const voaeActivities: VoaeActivityRecord[] = Array.isArray(raw?.voaeActivities)
-    ? raw.voaeActivities.map((a, idx) => ({
-        id: String(a.id || sanitizeDocId(`${a.title}-${a.date}-${idx}`)),
-        ownerId: uid,
-        title: String(a.title ?? 'Actividad Artículo 140'),
-        ambit: String(a.ambit ?? 'VOAE'),
-        hours: Math.min(200, Math.max(0, Math.round(Number(a.hours) || 0))),
-        status: String(a.status ?? ''),
-        date: String(a.date ?? ''),
-      }))
+    ? filterCompletedVoaeActivities(
+        raw.voaeActivities.map((a, idx) => ({
+          id: String(a.id || sanitizeDocId(`${a.title}-${a.date}-${idx}`)),
+          ownerId: uid,
+          title: String(a.title ?? 'Actividad Artículo 140'),
+          ambit: String(a.ambit ?? 'VOAE'),
+          hours: Math.min(200, Math.max(0, Math.round(Number(a.hours) || 0))),
+          status: String(a.status ?? ''),
+          date: String(a.date ?? ''),
+        }))
+      )
     : [];
 
   const rawCheck = raw?.pensumCheck;
@@ -556,7 +585,8 @@ export function mergeSyncCoursesIntoList(
   ownerId: string,
   existingCourses: CourseRecord[],
   approvedItems: SyncCourseMergeItem[],
-  inProgressItems: SyncCourseMergeItem[]
+  inProgressItems: SyncCourseMergeItem[],
+  options: { replaceInProgress?: boolean } = {}
 ): CourseRecord[] {
   const byId = new Map<string, CourseRecord>();
   const idByKey = new Map<string, string>();
@@ -567,8 +597,15 @@ export function mergeSyncCoursesIntoList(
     }
   };
   for (const c of deduplicateCoursesList(existingCourses)) {
-    byId.set(c.id, { ...c });
-    registerExistingKeys(c);
+    const normalizedApproved = Boolean(c.approved) || c.grade >= 65;
+    const normalizedRec: CourseRecord = {
+      ...c,
+      approved: normalizedApproved,
+      approvedPeriod:
+        (c.approvedPeriod || '').trim() || (normalizedApproved ? 'Historial UNAH' : ''),
+    };
+    byId.set(c.id, normalizedRec);
+    registerExistingKeys(normalizedRec);
   }
 
   for (const item of approvedItems) {
@@ -626,6 +663,50 @@ export function mergeSyncCoursesIntoList(
     registerExistingKeys(nextRec);
   }
 
+  // When a new period's enrolled classes arrive (or an authoritative portal sync runs),
+  // automatically clear previous-period unapproved in-progress classes back to pending
+  // so "Clases en Curso" reflects only the newly enrolled courses of the active period.
+  if (inProgressItems.length > 0) {
+    let incomingMaxPeriodRank: number | null = null;
+    const incomingKeySet = new Set<string>();
+    for (const item of inProgressItems) {
+      const rank = getUnahPeriodRank(item.period);
+      if (rank !== null && (incomingMaxPeriodRank === null || rank > incomingMaxPeriodRank)) {
+        incomingMaxPeriodRank = rank;
+      }
+      if (item.matchedExistingCode) {
+        for (const k of getCourseDedupKeys(item.matchedExistingCode, item.name)) {
+          incomingKeySet.add(k);
+        }
+      }
+      for (const k of getCourseDedupKeys(item.code, item.name)) {
+        incomingKeySet.add(k);
+      }
+    }
+
+    for (const [id, rec] of byId.entries()) {
+      if (rec.approved || !isCourseInProgress(rec)) continue;
+      const recKeys = getCourseDedupKeys(rec.code, rec.name);
+      const stillEnrolled = recKeys.some((k) => incomingKeySet.has(k));
+      if (stillEnrolled) continue;
+
+      const existingRank = getUnahPeriodRank(rec.approvedPeriod);
+      const isOlderPeriod =
+        incomingMaxPeriodRank !== null &&
+        (existingRank === null || existingRank < incomingMaxPeriodRank);
+
+      if (options.replaceInProgress || isOlderPeriod) {
+        byId.set(id, {
+          ...rec,
+          approved: false,
+          grade: 0,
+          approvedPeriod: '',
+          campusSummary: '',
+        });
+      }
+    }
+  }
+
   for (const item of inProgressItems) {
     const matchLookupKeys = [
       ...(item.matchedExistingCode
@@ -646,6 +727,7 @@ export function mergeSyncCoursesIntoList(
     const incomingGrade = Math.min(100, Math.max(0, Math.round(Number(item.grade) || 0)));
     const preservedGrade =
       incomingGrade > 0 ? incomingGrade : existing && existing.grade > 0 ? existing.grade : 0;
+    const isAutoApproved = preservedGrade >= 65;
     const preservedSummary =
       incomingGrade > 0 && item.campusSummary
         ? item.campusSummary
@@ -683,9 +765,9 @@ export function mergeSyncCoursesIntoList(
         existing?.difficultyReason || evaluated?.difficultyReason || item.difficultyReason || '',
       prerequisites: existing?.prerequisites || [],
       blockOrder: existing?.blockOrder ?? 1,
-      approved: false,
+      approved: isAutoApproved,
       grade: preservedGrade,
-      approvedPeriod: item.period || existing?.approvedPeriod || 'Período Actual',
+      approvedPeriod: item.period || existing?.approvedPeriod || getCurrentUnahPacLabel(),
       campusSummary: preservedSummary,
       instructorName: preservedInstructor,
     };

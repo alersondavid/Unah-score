@@ -10,7 +10,6 @@ import {
   ImagePlus,
   Link2,
   Loader2,
-  QrCode,
   RefreshCw,
   Search,
   Trash2,
@@ -56,7 +55,6 @@ interface FacultyImageModalProps {
   }) => Promise<void>;
   onAutoSyncCarnet?: () => Promise<{ found: boolean; message: string }>;
   onOpenUnahLink?: () => void;
-  onOpenQrAccess?: () => void;
 }
 
 export function FacultyImageModal({
@@ -67,7 +65,6 @@ export function FacultyImageModal({
   onSave,
   onAutoSyncCarnet,
   onOpenUnahLink,
-  onOpenQrAccess,
 }: FacultyImageModalProps) {
   const [careerName, setCareerName] = useState(profile?.careerName || '');
   const [facultyName, setFacultyName] = useState(profile?.facultyName || '');
@@ -968,23 +965,13 @@ export function FacultyImageModal({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                            Opción 1 · Automática (Registro / QR UNAH)
+                            Opción 1 · Automática (Registro UNAH)
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Obtiene tu fotografía estudiantil directamente desde tu cuenta UNAH vinculada o tu QR de matrícula.
+                            Obtiene tu fotografía estudiantil directamente desde tu cuenta UNAH vinculada en Sincronización.
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {onOpenQrAccess && (
-                            <button
-                              type="button"
-                              onClick={onOpenQrAccess}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg"
-                            >
-                              <QrCode className="w-3.5 h-3.5" />
-                              Código QR UNAH
-                            </button>
-                          )}
                           {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
                             <button
                               type="button"

@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Award, CheckCircle2, Info, Link2, RefreshCw } from 'lucide-react';
+import { Award, CheckCircle2, FileDown, Info, Link2, Loader2, RefreshCw } from 'lucide-react';
 import {
   Art140Card,
   type SyncVoaeInput,
   type SyncVoaeResponse,
   type VoaeActivitySummary,
 } from '../components/Art140Card';
+import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
 import { EMPTY_ART140_HOURS, type Art140Areas, type UserProfile } from '../types/academic';
+import { exportArt140HistoryPdf } from '../utils/art140Pdf';
+import { filterCompletedVoaeActivities } from '../utils/voaeFilter';
 
 interface Art140ViewProps {
   profile: UserProfile | null;
+  fallbackDisplayName?: string;
   voaeActivities?: VoaeActivitySummary[];
   onSaveArt140: (
     hours: Art140Areas,
@@ -23,12 +27,14 @@ const TARGET_TOTAL_HOURS = 60;
 
 export function Art140View({
   profile,
+  fallbackDisplayName,
   voaeActivities,
   onSaveArt140,
   onSyncVoae,
   onOpenUnahLink,
 }: Art140ViewProps) {
   const autoSyncedRef = useRef(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [autoSyncFeedback, setAutoSyncFeedback] = useState<{
     ok: boolean;
     text: string;
@@ -45,6 +51,60 @@ export function Art140View({
     hours.deportivo,
     hours.social,
   ].filter((v) => v > 0).length;
+
+  const {
+    ref: metricsRef,
+    inView: metricsInView,
+    prefersReducedMotion,
+  } = useInViewScroll<HTMLElement>({ threshold: 0.2, replayOnReenter: true });
+
+  const animatedTotalHours = Math.round(
+    useScrollAnimatedNumber(totalHours, metricsInView, 820, prefersReducedMotion)
+  );
+  const animatedProgressPct = Math.round(
+    useScrollAnimatedNumber(progressPct, metricsInView, 850, prefersReducedMotion)
+  );
+  const animatedAreasCompleted = Math.round(
+    useScrollAnimatedNumber(areasCompleted, metricsInView, 750, prefersReducedMotion)
+  );
+
+  const completedVoaeActivities = filterCompletedVoaeActivities(voaeActivities);
+
+  const handleDownloadHistoryPdf = async () => {
+    setExportingPdf(true);
+    try {
+      let resolvedActivities: VoaeActivitySummary[] = completedVoaeActivities;
+      if (resolvedActivities.length === 0) {
+        try {
+          const raw = localStorage.getItem(`unah-voae-activities-${profile?.uid || 'anon'}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              resolvedActivities = filterCompletedVoaeActivities(parsed as VoaeActivitySummary[]);
+            }
+          }
+        } catch {
+          // Ignore storage error
+        }
+      }
+      await exportArt140HistoryPdf({
+        profile,
+        fallbackDisplayName,
+        hours,
+        activities: resolvedActivities,
+      });
+    } catch (err) {
+      setAutoSyncFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo generar el PDF del historial de Horas VOAE Artículo 140.',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   useEffect(() => {
     if (autoSyncedRef.current) return;
@@ -94,28 +154,44 @@ export function Art140View({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenUnahLink}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
-        >
-          {profile?.voaeLinked || profile?.unahLinked ? (
-            <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-          ) : (
-            <Link2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-          )}
-          {profile?.voaeLinked || profile?.unahLinked
-            ? 'Gestionar Vinculación UNAH'
-            : 'Vincular Cuenta UNAH'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => void handleDownloadHistoryPdf()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer"
+          >
+            {exportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5" />
+            )}
+            Descargar Historial PDF
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenUnahLink}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            {profile?.voaeLinked || profile?.unahLinked ? (
+              <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Link2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            )}
+            {profile?.voaeLinked || profile?.unahLinked
+              ? 'Gestionar Vinculación UNAH'
+              : 'Vincular Cuenta UNAH'}
+          </button>
+        </div>
       </section>
 
       {/* Summary Metrics */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section ref={metricsRef} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Horas Acumuladas</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {totalHours}
+            {animatedTotalHours}
             <span className="text-base font-normal text-slate-400 dark:text-slate-500">
               {' '}
               / {TARGET_TOTAL_HOURS}h
@@ -131,14 +207,14 @@ export function Art140View({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Avance Global</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {progressPct.toFixed(0)}%
+            {animatedProgressPct}%
           </p>
           <div className="mt-2.5 h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
             <div
-              className={`h-full rounded-full transition-all duration-300 ${
+              className={`h-full rounded-full transition-[width] duration-800 ease-out ${
                 totalHours >= TARGET_TOTAL_HOURS ? 'bg-emerald-500' : 'bg-sky-600'
               }`}
-              style={{ width: `${progressPct}%` }}
+              style={{ width: `${metricsInView || prefersReducedMotion ? progressPct : 0}%` }}
             />
           </div>
         </div>
@@ -146,7 +222,7 @@ export function Art140View({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Áreas Participadas</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {areasCompleted}
+            {animatedAreasCompleted}
             <span className="text-base font-normal text-slate-400 dark:text-slate-500"> / 4</span>
           </p>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
@@ -169,8 +245,8 @@ export function Art140View({
             )}
           </p>
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {voaeActivities && voaeActivities.length > 0
-              ? `${voaeActivities.length} actividades registradas`
+            {completedVoaeActivities.length > 0
+              ? `${completedVoaeActivities.length} actividades realizadas`
               : 'Sincronización automática con cuenta UNAH'}
           </p>
         </div>
@@ -179,7 +255,8 @@ export function Art140View({
       {/* Main Art 140 Card with Portal Sync, Area Controls & Activities */}
       <Art140Card
         profile={profile}
-        voaeActivities={voaeActivities}
+        fallbackDisplayName={fallbackDisplayName}
+        voaeActivities={completedVoaeActivities}
         autoSyncFeedback={autoSyncFeedback}
         onSaveArt140={onSaveArt140}
         onSyncVoae={onSyncVoae}

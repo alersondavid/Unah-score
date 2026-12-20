@@ -1,19 +1,19 @@
-import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
-  CheckCircle2,
   Eye,
   EyeOff,
-  ImagePlus,
   KeyRound,
-  Loader2,
   Moon,
-  QrCode,
   Sun,
-  Trash2,
 } from 'lucide-react';
-import type { Art140Areas, CourseType, DifficultyLevel } from '../types/academic';
+import type {
+  Art140Areas,
+  CourseType,
+  DifficultyLevel,
+  HistoricalCourseAttempt,
+} from '../types/academic';
 import { unlockHarpAudio } from '../utils/harpSound';
-import { decodeQrImageFile } from '../utils/qrImageDecoder';
+import { UnahSpinningCircle } from './UnahSpinningCircle';
 
 export interface UnifiedSyncCoursePayload {
   code: string;
@@ -44,6 +44,7 @@ export interface UnifiedUnahExtractionPayload {
   qrProfileUrl?: string;
   approvedCourses: UnifiedSyncCoursePayload[];
   inProgressCourses: UnifiedSyncCoursePayload[];
+  historicalFailedAttempts?: HistoricalCourseAttempt[];
   art140Hours?: Art140Areas | null;
   voaeLinked?: boolean;
   voaeActivities?: Array<{
@@ -92,76 +93,13 @@ export function AuthView({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const [qrImagePreview, setQrImagePreview] = useState<string | null>(null);
-  const [qrUrl, setQrUrl] = useState('');
-  const [decodingQr, setDecodingQr] = useState(false);
-  const [qrDragging, setQrDragging] = useState(false);
-
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const qrFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleQrImagePick = async (blob: Blob) => {
-    setDecodingQr(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const { decodedText, previewDataUrl } = await decodeQrImageFile(blob);
-      setQrImagePreview(previewDataUrl || null);
-      setQrUrl(decodedText);
-      setNotice('Imagen del código QR cargada correctamente.');
-    } catch (err) {
-      setQrImagePreview(null);
-      setQrUrl('');
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo leer el código QR de la imagen seleccionada.'
-      );
-    } finally {
-      setDecodingQr(false);
-    }
-  };
-
-  const handleFormPaste = async (e: ClipboardEvent<HTMLFormElement>) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const item of Array.from(items)) {
-      if (item.type.startsWith('image/')) {
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (file) {
-          await handleQrImagePick(file);
-        }
-        return;
-      }
-    }
-  };
-
-  const handleQrDrop = async (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setQrDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      await handleQrImagePick(file);
-    } else if (file) {
-      setError('Selecciona o arrastra una imagen válida del código QR (PNG, JPG o WEBP).');
-    }
-  };
-
-  const clearQrImage = () => {
-    setQrImagePreview(null);
-    setQrUrl('');
-    setNotice(null);
-  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     unlockHarpAudio();
     setError(null);
-    setNotice(null);
 
     const cleanLogin = accountInput.trim().toLowerCase();
     if (!cleanLogin) {
@@ -190,7 +128,6 @@ export function AuthView({
           institutionalEmail: cleanLogin,
           password,
           accountNumber: effectiveAcct,
-          qrProfileUrl: qrUrl.trim(),
           existingCourses: [],
         }),
       });
@@ -240,9 +177,27 @@ export function AuthView({
         </button>
       </div>
 
-      <div className="w-full max-w-md mx-auto my-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-5">
+      <div className="animate-login-card-enter relative w-full max-w-md mx-auto my-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-5 overflow-hidden shadow-lg shadow-slate-900/5 dark:shadow-black/30">
+        {loading && (
+          <div className="dash-scale-in absolute inset-0 z-20 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs flex flex-col items-center justify-center gap-4 p-6 text-center">
+            <UnahSpinningCircle
+              size="lg"
+              showShield
+              label="Iniciando sesión y cargando página"
+            />
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Cargando tu espacio académico...
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Verificando credenciales UNAH
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+        <div className="dash-enter flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
           <div className="min-w-0">
             <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
               UNAH Score
@@ -258,8 +213,8 @@ export function AuthView({
           />
         </div>
 
-        <form onSubmit={handleSubmit} onPaste={handleFormPaste} className="space-y-4">
-          <div>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="dash-enter dash-delay-1">
             <label
               htmlFor="unah-account-input"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
@@ -274,11 +229,11 @@ export function AuthView({
               onChange={(e) => setAccountInput(e.target.value)}
               placeholder="Ej. 20211001234"
               required
-              className="w-full px-3 py-2.5 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600"
+              className="w-full px-3 py-2.5 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600 transition-shadow"
             />
           </div>
 
-          <div>
+          <div className="dash-enter dash-delay-2">
             <label
               htmlFor="unah-password-input"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
@@ -294,7 +249,7 @@ export function AuthView({
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
                 required
-                className="w-full pl-3 pr-10 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600"
+                className="w-full pl-3 pr-10 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-600 transition-shadow"
               />
               <button
                 type="button"
@@ -306,135 +261,34 @@ export function AuthView({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Usa tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro UNAH. También puedes adjuntar el QR de tu carnet o Forma 03.
+              Usa tu número de cuenta (11 dígitos) y tu contraseña oficial de Registro UNAH.
             </p>
           </div>
 
-          {/* Optional QR image upload */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Imagen del código QR <span className="font-normal text-slate-400">(opcional)</span>
-              </span>
-              {qrImagePreview && (
-                <button
-                  type="button"
-                  onClick={clearQrImage}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Quitar
-                </button>
-              )}
-            </div>
-
-            <input
-              ref={qrFileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleQrImagePick(file);
-                e.target.value = '';
-              }}
-            />
-
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setQrDragging(true);
-              }}
-              onDragLeave={() => setQrDragging(false)}
-              onDrop={handleQrDrop}
-              onClick={() => {
-                if (!decodingQr) qrFileInputRef.current?.click();
-              }}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if ((e.key === 'Enter' || e.key === ' ') && !decodingQr) {
-                  e.preventDefault();
-                  qrFileInputRef.current?.click();
-                }
-              }}
-              className={`flex items-center gap-3 p-3 rounded-xl border border-dashed cursor-pointer transition-colors ${
-                qrDragging
-                  ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/30'
-                  : qrUrl
-                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20'
-                    : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 hover:border-slate-400 dark:hover:border-slate-600'
-              }`}
-            >
-              {qrImagePreview ? (
-                <img
-                  src={qrImagePreview}
-                  alt="Imagen del código QR"
-                  className="w-12 h-12 rounded-lg object-contain bg-white border border-slate-200 dark:border-slate-700 shrink-0 p-0.5"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400 shrink-0">
-                  {decodingQr ? (
-                    <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
-                  ) : (
-                    <QrCode className="w-5 h-5" />
-                  )}
-                </div>
-              )}
-
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  {qrUrl && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
-                  <span className="truncate">
-                    {decodingQr
-                      ? 'Leyendo imagen del código QR...'
-                      : qrUrl
-                        ? 'Código QR adjuntado'
-                        : 'Subir o arrastrar imagen del código QR'}
-                  </span>
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {qrUrl
-                    ? 'Se vinculará automáticamente al iniciar sesión'
-                    : 'También puedes pegar una captura con Ctrl+V'}
-                </p>
-              </div>
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shrink-0">
-                <ImagePlus className="w-3.5 h-3.5" />
-                {qrImagePreview ? 'Cambiar' : 'Subir'}
-              </span>
-            </div>
-          </div>
-
           {error && (
-            <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-3 py-2">
+            <div className="dash-enter text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-3 py-2">
               {error}
             </div>
           )}
 
-          {notice && !error && (
-            <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-3 py-2">
-              {notice}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading || decodingQr}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors"
-          >
-            {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <KeyRound className="w-4 h-4" />
-            )}
-            {loading ? 'Iniciando sesión...' : 'Iniciar Sesión'}
-          </button>
+          <div className="dash-enter dash-delay-3">
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 active:scale-[0.99] disabled:opacity-60 rounded-lg transition-all cursor-pointer"
+            >
+              {loading ? (
+                <UnahSpinningCircle size="sm" label="Iniciando sesión" />
+              ) : (
+                <KeyRound className="w-4 h-4" />
+              )}
+              {loading ? 'Iniciando sesión...' : 'Iniciar Sesión'}
+            </button>
+          </div>
         </form>
       </div>
 
-      <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
+      <p className="dash-enter dash-delay-4 text-center text-[11px] text-slate-400 dark:text-slate-500">
         UNAH Score · Asistente Académico Universitario
       </p>
     </div>

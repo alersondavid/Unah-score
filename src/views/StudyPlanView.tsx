@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CalendarPlus,
   Check,
+  GitBranch,
   Layers,
   Loader2,
   PencilLine,
@@ -32,6 +33,7 @@ import {
 } from '../types/academic';
 import {
   completePlanAutomaticallyAfterManual,
+  computeCourseUnlockMap,
   DEFAULT_UNAH_MAX_UV_PER_PERIOD,
   formatPacLabel,
   formatShortSpanishDate,
@@ -155,6 +157,42 @@ export function StudyPlanView({
     () => analyzePensumImportance(courses, careerName),
     [courses, careerName]
   );
+  const unlockMap = useMemo(() => computeCourseUnlockMap(courses), [courses]);
+
+  const formatUnlockLabel = (courseCode: string) => {
+    const info = unlockMap.get(normalizeCodeKey(courseCode));
+    const pendingDirect = (info?.directCourses ?? []).filter(
+      (d) => !d.approved && d.grade < 65
+    );
+    const pendingTotal = (info?.totalCourses ?? []).filter(
+      (d) => !d.approved && d.grade < 65
+    );
+    const direct = pendingDirect.length;
+    const total = pendingTotal.length;
+    if (direct === 0) {
+      return {
+        text: 'Desbloquea: 0',
+        title:
+          (info?.directCount ?? 0) > 0
+            ? 'No quedan clases pendientes por desbloquear directamente'
+            : 'Esta clase no es requisito directo de otras clases pendientes',
+        hasUnlocks: false,
+      };
+    }
+    const directCodes = pendingDirect.map((d) => d.code).join(', ');
+    if (total > direct) {
+      return {
+        text: `Desbloquea: ${direct} (${total} en cadena)`,
+        title: `Desbloquea directamente a: ${directCodes} · Total pendiente en cadena: ${total} clases`,
+        hasUnlocks: true,
+      };
+    }
+    return {
+      text: `Desbloquea: ${direct} ${direct === 1 ? 'clase' : 'clases'}`,
+      title: `Desbloquea directamente a: ${directCodes}`,
+      hasUnlocks: true,
+    };
+  };
 
   const upcomingPacWindows = useMemo(
     () => getUpcomingPacWindowSuggestions(defaultNextPeriod, 3),
@@ -202,22 +240,47 @@ export function StudyPlanView({
     [pendingCourses]
   );
 
+  const pendingIdSet = useMemo(
+    () => new Set(pendingCourses.map((c) => c.id)),
+    [pendingCourses]
+  );
+
+  const getPendingCoursesForPeriod = (period: StudyPlanPeriod): CourseRecord[] =>
+    period.courseIds
+      .map((cid) => courseById.get(cid))
+      .filter((c): c is CourseRecord => Boolean(c))
+      .filter(
+        (c) =>
+          !c.approved &&
+          c.grade < 65 &&
+          !isCourseInProgress(c) &&
+          pendingIdSet.has(c.id) &&
+          pendingNormSet.has(normalizeCodeKey(c.code))
+      );
+
   const scheduledCourseIds = useMemo(() => {
     const set = new Set<string>();
-    plans.forEach((p) => p.courseIds.forEach((id) => set.add(id)));
+    plans.forEach((p) =>
+      p.courseIds.forEach((id) => {
+        if (pendingIdSet.has(id)) set.add(id);
+      })
+    );
     return set;
-  }, [plans]);
+  }, [plans, pendingIdSet]);
 
   const scheduledNormCodes = useMemo(() => {
     const set = new Set<string>();
     plans.forEach((p) =>
       p.courseIds.forEach((id) => {
+        if (!pendingIdSet.has(id)) return;
         const c = courseById.get(id);
-        if (c) set.add(normalizeCodeKey(c.code));
+        if (c && !c.approved && c.grade < 65 && !isCourseInProgress(c)) {
+          set.add(normalizeCodeKey(c.code));
+        }
       })
     );
     return set;
-  }, [plans, courseById]);
+  }, [plans, courseById, pendingIdSet]);
 
   const unscheduledPending = useMemo(
     () =>
@@ -232,7 +295,10 @@ export function StudyPlanView({
     [plans]
   );
 
-  const approvedCount = useMemo(() => courses.filter((c) => c.approved).length, [courses]);
+  const approvedCount = useMemo(
+    () => courses.filter((c) => c.approved || c.grade >= 65).length,
+    [courses]
+  );
   const inProgressCount = inProgressImpacts.length;
   const coveredEquivalentsCount = coveredPendingMap.size;
 
@@ -297,19 +363,31 @@ export function StudyPlanView({
     for (const p of plans) {
       if (excludeId && p.id === excludeId) continue;
       for (const cid of p.courseIds) {
+        if (!pendingIdSet.has(cid)) continue;
         const c = courseById.get(cid);
-        if (c) map.set(normalizeCodeKey(c.code), p.label);
+        if (c && !c.approved && c.grade < 65 && !isCourseInProgress(c)) {
+          map.set(normalizeCodeKey(c.code), p.label);
+        }
       }
     }
     return map;
-  }, [plans, matchingExistingPlanForManual, courseById]);
+  }, [plans, matchingExistingPlanForManual, courseById, pendingIdSet]);
+
+  useEffect(() => {
+    setManualSelectedIds((prev) => {
+      const next = prev.filter((id) => pendingIdSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [pendingIdSet]);
 
   const manualSelectedCourses = useMemo(
     () =>
       manualSelectedIds
+        .filter((id) => pendingIdSet.has(id))
         .map((id) => courseById.get(id))
-        .filter((c): c is CourseRecord => Boolean(c)),
-    [manualSelectedIds, courseById]
+        .filter((c): c is CourseRecord => Boolean(c))
+        .filter((c) => !c.approved && c.grade < 65 && !isCourseInProgress(c)),
+    [manualSelectedIds, courseById, pendingIdSet]
   );
 
   const manualSelectedUv = useMemo(
@@ -413,7 +491,7 @@ export function StudyPlanView({
       setEditingManualPlanId(existing.id);
       setManualStartDate(existing.periodStartDate || slot.periodStartDate);
       setManualNotes(existing.notes || '');
-      setManualSelectedIds([...existing.courseIds]);
+      setManualSelectedIds(existing.courseIds.filter((cid) => pendingIdSet.has(cid)));
     } else {
       setEditingManualPlanId(null);
       setManualStartDate(slot.periodStartDate);
@@ -768,14 +846,12 @@ export function StudyPlanView({
   const handleAddCourseToPeriod = async (period: StudyPlanPeriod, courseId: string) => {
     const targetCourse = courseById.get(courseId);
     if (!targetCourse) return;
-    if (targetCourse.approved || isCourseInProgress(targetCourse)) return;
-    if (!pendingNormSet.has(normalizeCodeKey(targetCourse.code))) return;
+    if (targetCourse.approved || targetCourse.grade >= 65 || isCourseInProgress(targetCourse)) return;
+    if (!pendingIdSet.has(targetCourse.id) || !pendingNormSet.has(normalizeCodeKey(targetCourse.code))) return;
     if (scheduledNormCodes.has(normalizeCodeKey(targetCourse.code))) return;
-    if (period.courseIds.includes(courseId) || period.courseIds.length >= 10) return;
 
-    const currentPeriodCourses = period.courseIds
-      .map((id) => courseById.get(id))
-      .filter((c): c is CourseRecord => Boolean(c));
+    const currentPeriodCourses = getPendingCoursesForPeriod(period);
+    if (currentPeriodCourses.some((c) => c.id === courseId) || currentPeriodCourses.length >= 10) return;
     const currentUv = currentPeriodCourses.reduce((sum, c) => sum + c.uv, 0);
     if (currentPeriodCourses.length > 0 && currentUv + targetCourse.uv > maxUvPerPeriod) {
       return;
@@ -790,7 +866,7 @@ export function StudyPlanView({
 
     await onUpdatePeriod({
       ...period,
-      courseIds: [...period.courseIds, courseId],
+      courseIds: [...currentPeriodCourses.map((c) => c.id), courseId],
     });
   };
 
@@ -801,14 +877,13 @@ export function StudyPlanView({
   ) => {
     const idx = plans.findIndex((p) => p.id === fromPeriod.id);
     const targetPeriod = plans[idx + direction];
-    if (!targetPeriod || targetPeriod.courseIds.length >= 10) return;
+    if (!targetPeriod) return;
+    const targetCourses = getPendingCoursesForPeriod(targetPeriod);
+    if (targetCourses.length >= 10) return;
 
     const movingCourse = courseById.get(courseId);
-    if (!movingCourse) return;
+    if (!movingCourse || movingCourse.approved || movingCourse.grade >= 65 || isCourseInProgress(movingCourse)) return;
 
-    const targetCourses = targetPeriod.courseIds
-      .map((id) => courseById.get(id))
-      .filter((c): c is CourseRecord => Boolean(c));
     const targetUv = targetCourses.reduce((sum, c) => sum + c.uv, 0);
     if (targetCourses.length > 0 && targetUv + movingCourse.uv > maxUvPerPeriod) {
       return;
@@ -950,10 +1025,10 @@ export function StudyPlanView({
                     Inicio: {formatShortSpanishDate(item.periodStartDate)} · Ajuste desde{' '}
                     {formatShortSpanishDate(item.windowInfo.windowOpenDate)}
                   </p>
-                  {existingForPac && (
+                  {existingForPac && getPendingCoursesForPeriod(existingForPac).length > 0 && (
                     <p className="text-[11px] text-sky-700 dark:text-sky-400 font-medium tabular-nums">
                       {existingForPac.creationMode === 'manual' ? 'Manual' : 'Automático'} ·{' '}
-                      {existingForPac.courseIds.length} clases asignadas
+                      {getPendingCoursesForPeriod(existingForPac).length} clases asignadas
                     </p>
                   )}
                 </div>
@@ -1046,6 +1121,23 @@ export function StudyPlanView({
                     </span>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                     <DifficultyText difficulty={course.difficulty} showIcon={false} />
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    {(() => {
+                      const unlockMeta = formatUnlockLabel(course.code);
+                      return (
+                        <span
+                          title={unlockMeta.title}
+                          className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
+                            unlockMeta.hasUnlocks
+                              ? 'font-semibold text-indigo-700 dark:text-indigo-300'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          <GitBranch className="w-3 h-3 shrink-0" />
+                          {unlockMeta.text}
+                        </span>
+                      );
+                    })()}
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                     <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[230px]">
                       <strong className="font-semibold text-slate-800 dark:text-slate-100">
@@ -1355,9 +1447,8 @@ export function StudyPlanView({
                 const savedForSlot = plans.find(
                   (p) => p.label.toUpperCase() === slot.label.toUpperCase()
                 );
-                const savedUv = savedForSlot
-                  ? savedForSlot.courseIds.reduce((sum, cid) => sum + (courseById.get(cid)?.uv ?? 0), 0)
-                  : 0;
+                const savedPending = savedForSlot ? getPendingCoursesForPeriod(savedForSlot) : [];
+                const savedUv = savedPending.reduce((sum, c) => sum + c.uv, 0);
                 const isOpen = slot.windowInfo.status === 'open';
 
                 return (
@@ -1386,8 +1477,8 @@ export function StudyPlanView({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                      {savedForSlot
-                        ? `${savedForSlot.courseIds.length} clases · ${savedUv} UV (${savedForSlot.creationMode === 'manual' ? 'Manual' : 'Auto'})`
+                      {savedForSlot && savedPending.length > 0
+                        ? `${savedPending.length} clases · ${savedUv} UV (${savedForSlot.creationMode === 'manual' ? 'Manual' : 'Auto'})`
                         : `${threePeriodPool.countByPeriod[slotIdx]} clases se habilitan aquí`}
                     </p>
                   </button>
@@ -1674,6 +1765,23 @@ export function StudyPlanView({
                               </span>
                             )}
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            {(() => {
+                              const unlockMeta = formatUnlockLabel(course.code);
+                              return (
+                                <span
+                                  title={unlockMeta.title}
+                                  className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
+                                    unlockMeta.hasUnlocks
+                                      ? 'font-semibold text-indigo-700 dark:text-indigo-300'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <GitBranch className="w-3 h-3 shrink-0" />
+                                  {unlockMeta.text}
+                                </span>
+                              );
+                            })()}
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                             <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                               Habilitada desde {item.earliestPeriodLabel}
                             </span>
@@ -1886,15 +1994,7 @@ export function StudyPlanView({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {plans.map((period, pIdx) => {
-            const assignedCourses = period.courseIds
-              .map((cid) => courseById.get(cid))
-              .filter((c): c is CourseRecord => Boolean(c))
-              .filter(
-                (c) =>
-                  !c.approved &&
-                  !isCourseInProgress(c) &&
-                  pendingNormSet.has(normalizeCodeKey(c.code))
-              );
+            const assignedCourses = getPendingCoursesForPeriod(period);
 
             const totalUv = assignedCourses.reduce((s, c) => s + c.uv, 0);
             const easyCount = assignedCourses.filter((c) => c.difficulty === 'facil').length;
@@ -2133,6 +2233,23 @@ export function StudyPlanView({
                               >
                                 {imp?.level === 'relleno' ? 'Relleno' : 'Importante'}
                               </span>
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                              {(() => {
+                                const unlockMeta = formatUnlockLabel(course.code);
+                                return (
+                                  <span
+                                    title={unlockMeta.title}
+                                    className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
+                                      unlockMeta.hasUnlocks
+                                        ? 'font-semibold text-indigo-700 dark:text-indigo-300'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <GitBranch className="w-3 h-3 shrink-0" />
+                                    {unlockMeta.text}
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                               {course.name}
@@ -2207,9 +2324,7 @@ export function StudyPlanView({
 
       {/* Course Picker Modal (Excludes approved, in_progress, covered equivalents, and already scheduled courses) */}
       {pickerPeriod && (() => {
-        const pickerAssigned = pickerPeriod.courseIds
-          .map((cid) => courseById.get(cid))
-          .filter((c): c is CourseRecord => Boolean(c));
+        const pickerAssigned = getPendingCoursesForPeriod(pickerPeriod);
         const pickerCurrentUv = pickerAssigned.reduce((sum, c) => sum + c.uv, 0);
         const pickerCompletedBefore = getCompletedCodesBeforePeriod(
           courses,
@@ -2301,6 +2416,23 @@ export function StudyPlanView({
                             </span>
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                             <DifficultyText difficulty={c.difficulty} />
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            {(() => {
+                              const unlockMeta = formatUnlockLabel(c.code);
+                              return (
+                                <span
+                                  title={unlockMeta.title}
+                                  className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
+                                    unlockMeta.hasUnlocks
+                                      ? 'font-semibold text-indigo-700 dark:text-indigo-300'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <GitBranch className="w-3 h-3 shrink-0" />
+                                  {unlockMeta.text}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                             {c.name}

@@ -5,6 +5,11 @@ import {
   type StudyPlanCreationMode,
   type StudyPlanPeriod,
 } from '../types/academic';
+import {
+  getCourseDedupKeys,
+  normalizeCodeForDedup,
+  normalizeTitleForDedup,
+} from '../services/internalStorageService';
 
 export interface PlanGenerationConfig {
   startYear: number;
@@ -453,7 +458,10 @@ function normalizeCourseTitleKey(name: string): string {
 }
 
 const BIDIRECTIONAL_UNAH_EQUIVALENTS: ReadonlyArray<ReadonlyArray<string>> = [
-  ['EG011', 'EG101'], // Español General (código anterior y código vigente UNAH)
+  ['EG011', 'EG101', 'ES101'], // Español General (códigos anteriores y vigentes UNAH)
+  ['FF101', 'FI101', 'FL101'], // Filosofía General
+  ['SC101', 'CS101', 'SO101'], // Sociología General
+  ['HH101', 'HI101'], // Historia de Honduras
 ];
 
 const ELECTIVE_FULFILLMENT_GROUPS: ReadonlyArray<{
@@ -470,13 +478,56 @@ const ELECTIVE_FULFILLMENT_GROUPS: ReadonlyArray<{
   },
   {
     placeholder: 'ELAD1', // Electiva Arte y Deporte
-    candidates: ['AD101', 'AD102', 'DE101', 'AR101', 'MU101', 'DP101', 'TE101'],
+    candidates: ['AD101', 'AD102', 'DE101', 'AR101', 'MU101', 'DP101', 'TE101', 'RR177', 'RR179', 'RR180'],
+  },
+  {
+    placeholder: 'OPTAR1', // Electiva en Arte o Deporte
+    candidates: ['AD101', 'AD102', 'DE101', 'AR101', 'MU101', 'DP101', 'TE101', 'RR177', 'RR179', 'RR180'],
+  },
+  {
+    placeholder: 'OPTEC1', // Electiva en Arte, Cultura o Deporte
+    candidates: ['AD101', 'AD102', 'DE101', 'AR101', 'MU101', 'DP101', 'TE101', 'RR177', 'RR179', 'RR180'],
   },
   {
     placeholder: 'ELHU1', // Electiva Campo de las Humanidades
     candidates: ['AN101', 'LF101', 'EO101', 'HR101', 'CS101'],
   },
+  {
+    placeholder: 'OPTHU1', // Electiva en Humanidades (Arte o Deporte)
+    candidates: [
+      'AD101',
+      'AD102',
+      'DE101',
+      'AR101',
+      'MU101',
+      'DP101',
+      'TE101',
+      'RR177',
+      'RR179',
+      'RR180',
+      'AN101',
+      'LF101',
+      'EO101',
+      'HR101',
+    ],
+  },
+  {
+    placeholder: 'OPTCS1', // Electiva en Ciencias Sociales
+    candidates: ['AN101', 'LF101', 'EO101', 'HR101', 'CS101', 'PS101', 'SC101'],
+  },
 ];
+
+const GENERIC_ELECTIVE_TITLE_RE =
+  /^(?:electiva|optativa)(?:\s+(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|\d+|[a-z]))?$/i;
+
+function getCodeVariants(rawCode: string): string[] {
+  const variants = new Set<string>();
+  const norm = normalizeCodeKey(rawCode);
+  if (norm) variants.add(norm);
+  const dedup = normalizeCodeForDedup(rawCode);
+  if (dedup) variants.add(dedup);
+  return Array.from(variants);
+}
 
 /**
  * Expands any set of course codes with official UNAH equivalent & elective-fulfillment codes.
@@ -484,93 +535,109 @@ const ELECTIVE_FULFILLMENT_GROUPS: ReadonlyArray<{
 export function expandEquivalentNormCodes(codes: Iterable<string>): Set<string> {
   const expanded = new Set<string>();
   for (const raw of codes) {
-    const norm = normalizeCodeKey(raw);
-    if (!norm) continue;
-    expanded.add(norm);
-    for (const group of BIDIRECTIONAL_UNAH_EQUIVALENTS) {
-      if (group.includes(norm)) {
-        for (const eq of group) expanded.add(eq);
+    for (const variant of getCodeVariants(raw)) {
+      expanded.add(variant);
+      for (const group of BIDIRECTIONAL_UNAH_EQUIVALENTS) {
+        if (group.includes(variant)) {
+          for (const eq of group) expanded.add(eq);
+        }
       }
-    }
-    for (const el of ELECTIVE_FULFILLMENT_GROUPS) {
-      if (el.candidates.includes(norm)) {
-        expanded.add(el.placeholder);
+      for (const el of ELECTIVE_FULFILLMENT_GROUPS) {
+        if (el.candidates.includes(variant)) {
+          expanded.add(el.placeholder);
+        }
       }
     }
   }
   return expanded;
 }
 
+function isCourseApprovedOrPassed(course: CourseRecord): boolean {
+  return Boolean(course.approved || course.grade >= 65);
+}
+
 /**
  * Computes which pending pensum codes are already covered by an approved or
- * in-progress course (either via official code equivalence, elective slot fulfillment,
- * or exact normalized course name match like EG-011 -> EG-101 Español General).
+ * in-progress course (either via direct/normalized code, section-stripped code,
+ * official UNAH code equivalence, elective slot fulfillment, or canonical
+ * course name match such as EG-011 -> EG-101 Español General or Matemática 1 -> Matemática I).
  */
 export function getCoveredPendingNormCodes(allCourses: CourseRecord[]): Map<string, CourseRecord> {
   const coveredBy = new Map<string, CourseRecord>();
-  const activeOrApproved = allCourses.filter((c) => c.approved || isCourseInProgress(c));
+  const activeOrApproved = allCourses.filter(
+    (c) => isCourseApprovedOrPassed(c) || isCourseInProgress(c)
+  );
 
   const activeTitles = new Map<string, CourseRecord>();
   const activeNorms = new Map<string, CourseRecord>();
-  for (const c of activeOrApproved) {
-    const norm = normalizeCodeKey(c.code);
-    if (norm) activeNorms.set(norm, c);
-    const title = normalizeCourseTitleKey(c.name);
-    if (title.length >= 4 && !activeTitles.has(title)) {
-      activeTitles.set(title, c);
+  const activeDedupKeys = new Map<string, CourseRecord>();
+
+  // Prioritize approved courses over in-progress when indexing covered entries
+  const prioritizedActive = [...activeOrApproved].sort(
+    (a, b) => Number(isCourseApprovedOrPassed(b)) - Number(isCourseApprovedOrPassed(a))
+  );
+
+  for (const c of prioritizedActive) {
+    for (const variant of expandEquivalentNormCodes([c.code])) {
+      if (!activeNorms.has(variant)) activeNorms.set(variant, c);
+    }
+    for (const key of getCourseDedupKeys(c.code, c.name)) {
+      if (!activeDedupKeys.has(key)) activeDedupKeys.set(key, c);
+    }
+    const rawTitle = normalizeCourseTitleKey(c.name);
+    if (rawTitle.length >= 4 && !GENERIC_ELECTIVE_TITLE_RE.test(rawTitle) && !activeTitles.has(rawTitle)) {
+      activeTitles.set(rawTitle, c);
+    }
+    const dedupTitle = normalizeTitleForDedup(c.name);
+    if (dedupTitle.length >= 4 && !GENERIC_ELECTIVE_TITLE_RE.test(dedupTitle) && !activeTitles.has(dedupTitle)) {
+      activeTitles.set(dedupTitle, c);
     }
   }
 
   for (const c of allCourses) {
-    if (c.approved || isCourseInProgress(c)) continue;
-    const norm = normalizeCodeKey(c.code);
-    if (!norm) continue;
+    if (isCourseApprovedOrPassed(c) || isCourseInProgress(c)) continue;
+    const codeVariants = getCodeVariants(c.code);
+    if (codeVariants.length === 0) continue;
 
-    // 1. Direct normalized code match (duplicate entry in workspace)
-    if (activeNorms.has(norm)) {
-      coveredBy.set(norm, activeNorms.get(norm)!);
-      continue;
-    }
-
-    // 2. Bidirectional code equivalence (e.g., EG-011 <-> EG-101)
     let matchedSource: CourseRecord | undefined;
-    for (const group of BIDIRECTIONAL_UNAH_EQUIVALENTS) {
-      if (group.includes(norm)) {
-        for (const candidate of group) {
-          if (activeNorms.has(candidate)) {
-            matchedSource = activeNorms.get(candidate);
-            break;
-          }
-        }
+
+    // 1. Direct normalized code, section-stripped code, UNAH equivalent, or elective placeholder match
+    for (const variant of codeVariants) {
+      if (activeNorms.has(variant)) {
+        matchedSource = activeNorms.get(variant);
+        break;
       }
-      if (matchedSource) break;
-    }
-    if (matchedSource) {
-      coveredBy.set(norm, matchedSource);
-      continue;
     }
 
-    // 3. Elective placeholder fulfillment (e.g., IN-101 -> EL-LE1)
-    for (const el of ELECTIVE_FULFILLMENT_GROUPS) {
-      if (el.placeholder === norm) {
-        for (const cand of el.candidates) {
-          if (activeNorms.has(cand)) {
-            matchedSource = activeNorms.get(cand);
-            break;
-          }
+    // 2. Canonical dedup key match (handles leading zeros, sections, canonical EQ codes & Roman/Arabic titles)
+    if (!matchedSource) {
+      for (const key of getCourseDedupKeys(c.code, c.name)) {
+        if (activeDedupKeys.has(key)) {
+          matchedSource = activeDedupKeys.get(key);
+          break;
         }
       }
-      if (matchedSource) break;
-    }
-    if (matchedSource) {
-      coveredBy.set(norm, matchedSource);
-      continue;
     }
 
-    // 4. Exact course title match (e.g., ESPANOL GENERAL == Español General)
-    const title = normalizeCourseTitleKey(c.name);
-    if (title.length >= 4 && activeTitles.has(title)) {
-      coveredBy.set(norm, activeTitles.get(title)!);
+    // 3. Normalized course title match (exact or canonical dedup title)
+    if (!matchedSource) {
+      const rawTitle = normalizeCourseTitleKey(c.name);
+      const dedupTitle = normalizeTitleForDedup(c.name);
+      if (rawTitle.length >= 4 && !GENERIC_ELECTIVE_TITLE_RE.test(rawTitle) && activeTitles.has(rawTitle)) {
+        matchedSource = activeTitles.get(rawTitle);
+      } else if (
+        dedupTitle.length >= 4 &&
+        !GENERIC_ELECTIVE_TITLE_RE.test(dedupTitle) &&
+        activeTitles.has(dedupTitle)
+      ) {
+        matchedSource = activeTitles.get(dedupTitle);
+      }
+    }
+
+    if (matchedSource) {
+      for (const variant of codeVariants) {
+        coveredBy.set(variant, matchedSource);
+      }
     }
   }
 
@@ -579,27 +646,47 @@ export function getCoveredPendingNormCodes(allCourses: CourseRecord[]): Map<stri
 
 /**
  * Returns strictly pending courses according to UNAH pensum rules:
- * excludes approved courses, currently in-progress courses, and any pensum
- * equivalents/elective placeholders already covered by approved or in-progress courses.
+ * automatically excludes all approved courses, currently in-progress courses,
+ * and any pensum codes, equivalents, elective placeholders, or canonical course
+ * names already satisfied by an approved or in-progress course.
  */
 export function getPendingCoursesForPlan(allCourses: CourseRecord[]): CourseRecord[] {
   const coveredMap = getCoveredPendingNormCodes(allCourses);
   const blockedNorms = new Set<string>();
+  const blockedDedupKeys = new Set<string>();
+
   for (const c of allCourses) {
-    if (c.approved || isCourseInProgress(c)) {
-      blockedNorms.add(normalizeCodeKey(c.code));
+    if (isCourseApprovedOrPassed(c) || isCourseInProgress(c)) {
+      for (const variant of expandEquivalentNormCodes([c.code])) {
+        blockedNorms.add(variant);
+      }
+      for (const key of getCourseDedupKeys(c.code, c.name)) {
+        blockedDedupKeys.add(key);
+      }
     }
   }
   for (const key of coveredMap.keys()) {
     blockedNorms.add(key);
   }
 
-  const seenPending = new Set<string>();
+  const seenPendingNorms = new Set<string>();
+  const seenPendingDedupKeys = new Set<string>();
+
   return allCourses.filter((c) => {
-    if (c.approved || isCourseInProgress(c)) return false;
-    const norm = normalizeCodeKey(c.code);
-    if (!norm || blockedNorms.has(norm) || seenPending.has(norm)) return false;
-    seenPending.add(norm);
+    if (isCourseApprovedOrPassed(c) || isCourseInProgress(c)) return false;
+    const codeVariants = getCodeVariants(c.code);
+    if (codeVariants.length === 0) return false;
+    const dedupKeys = getCourseDedupKeys(c.code, c.name);
+
+    if (
+      codeVariants.some((v) => blockedNorms.has(v) || seenPendingNorms.has(v)) ||
+      dedupKeys.some((k) => blockedDedupKeys.has(k) || seenPendingDedupKeys.has(k))
+    ) {
+      return false;
+    }
+
+    for (const v of codeVariants) seenPendingNorms.add(v);
+    for (const k of dedupKeys) seenPendingDedupKeys.add(k);
     return true;
   });
 }
@@ -664,7 +751,9 @@ export interface InProgressPlanImpact {
 }
 
 export function getInProgressPlanImpacts(allCourses: CourseRecord[]): InProgressPlanImpact[] {
-  const inProgress = allCourses.filter(isCourseInProgress);
+  const inProgress = allCourses.filter(
+    (c) => !isCourseApprovedOrPassed(c) && isCourseInProgress(c)
+  );
   const coveredMap = getCoveredPendingNormCodes(allCourses);
   const pending = getPendingCoursesForPlan(allCourses);
 
@@ -748,6 +837,126 @@ function computePrerequisiteUnlockCount(courses: CourseRecord[]): Map<string, nu
     unlockCounts.set(start, visited.size);
   }
   return unlockCounts;
+}
+
+export interface CourseUnlockInfo {
+  course: CourseRecord;
+  normCode: string;
+  /** Direct classes in the pensum whose prerequisite list references this course */
+  directCourses: CourseRecord[];
+  /** All classes (direct + transitive chain) unlocked by completing this course */
+  totalCourses: CourseRecord[];
+  /** Transitive-only classes (totalCourses excluding directCourses) */
+  indirectCourses: CourseRecord[];
+  directCount: number;
+  totalCount: number;
+  pendingDirectCount: number;
+  pendingTotalCount: number;
+}
+
+function compareCoursesForUnlockDisplay(a: CourseRecord, b: CourseRecord): number {
+  const blockDiff = (a.blockOrder || 1) - (b.blockOrder || 1);
+  if (blockDiff !== 0) return blockDiff;
+  return a.code.localeCompare(b.code);
+}
+
+/**
+ * Computes for every course in the pensum the exact direct and transitive
+ * (chain) courses it unlocks, respecting equivalent UNAH course codes and
+ * guarding against duplicate records, self-references, and cycles.
+ */
+export function computeCourseUnlockMap(courses: CourseRecord[]): Map<string, CourseUnlockInfo> {
+  const representativeByNorm = new Map<string, CourseRecord>();
+  const rank = (c: CourseRecord) => (c.approved ? 2 : isCourseInProgress(c) ? 1 : 0);
+
+  for (const c of courses) {
+    const norm = normalizeCodeKey(c.code);
+    if (!norm) continue;
+    const prev = representativeByNorm.get(norm);
+    if (!prev || rank(c) > rank(prev)) {
+      representativeByNorm.set(norm, c);
+    }
+  }
+
+  // Build adjacency map: prerequisite normalized code -> Set of dependent normalized codes
+  const directChildrenByNorm = new Map<string, Set<string>>();
+  for (const [depNorm, depCourse] of representativeByNorm.entries()) {
+    for (const req of depCourse.prerequisites || []) {
+      const expandedReqs = expandEquivalentNormCodes([req]);
+      for (const reqKey of expandedReqs) {
+        if (!reqKey || reqKey === depNorm) continue;
+        let set = directChildrenByNorm.get(reqKey);
+        if (!set) {
+          set = new Set<string>();
+          directChildrenByNorm.set(reqKey, set);
+        }
+        set.add(depNorm);
+      }
+    }
+  }
+
+  const result = new Map<string, CourseUnlockInfo>();
+
+  for (const [startNorm, startCourse] of representativeByNorm.entries()) {
+    // Direct dependents referencing this course or any of its equivalent codes
+    const directNormSet = new Set<string>();
+    const startExpanded = expandEquivalentNormCodes([startCourse.code]);
+    for (const alias of startExpanded) {
+      const children = directChildrenByNorm.get(alias);
+      if (!children) continue;
+      for (const childNorm of children) {
+        if (childNorm !== startNorm && representativeByNorm.has(childNorm)) {
+          directNormSet.add(childNorm);
+        }
+      }
+    }
+
+    // BFS/DFS across prerequisite graph for total transitive dependents
+    const totalNormSet = new Set<string>();
+    const stack = Array.from(directNormSet);
+    while (stack.length > 0) {
+      const currNorm = stack.pop()!;
+      if (currNorm === startNorm || totalNormSet.has(currNorm)) continue;
+      if (!representativeByNorm.has(currNorm)) continue;
+      totalNormSet.add(currNorm);
+
+      const currCourse = representativeByNorm.get(currNorm)!;
+      const currExpanded = expandEquivalentNormCodes([currCourse.code]);
+      for (const alias of currExpanded) {
+        const nextChildren = directChildrenByNorm.get(alias);
+        if (!nextChildren) continue;
+        for (const nextNorm of nextChildren) {
+          if (nextNorm !== startNorm && !totalNormSet.has(nextNorm)) {
+            stack.push(nextNorm);
+          }
+        }
+      }
+    }
+
+    const directCourses = Array.from(directNormSet)
+      .map((n) => representativeByNorm.get(n)!)
+      .sort(compareCoursesForUnlockDisplay);
+    const totalCourses = Array.from(totalNormSet)
+      .map((n) => representativeByNorm.get(n)!)
+      .sort(compareCoursesForUnlockDisplay);
+    const indirectCourses = totalCourses.filter(
+      (c) => !directNormSet.has(normalizeCodeKey(c.code))
+    );
+
+    result.set(startNorm, {
+      course: startCourse,
+      normCode: startNorm,
+      directCourses,
+      totalCourses,
+      indirectCourses,
+      directCount: directCourses.length,
+      totalCount: totalCourses.length,
+      pendingDirectCount: directCourses.filter((c) => !isCourseApprovedOrPassed(c)).length,
+      pendingTotalCount: totalCourses.filter((c) => !isCourseApprovedOrPassed(c)).length,
+    });
+  }
+
+  return result;
 }
 
 function isFinalStageCapstone(c: CourseRecord, remainingPending: CourseRecord[]): boolean {
@@ -849,7 +1058,9 @@ export function selectCoursesForPeriod(
  */
 function getBaseSatisfiedNormCodes(allCourses: CourseRecord[]): Set<string> {
   const baseCodes = allCourses
-    .filter((c) => c.approved || (isCourseInProgress(c) && (c.grade === 0 || c.grade >= 65)))
+    .filter(
+      (c) => isCourseApprovedOrPassed(c) || (isCourseInProgress(c) && (c.grade === 0 || c.grade >= 65))
+    )
     .map((c) => c.code);
   return expandEquivalentNormCodes(baseCodes);
 }
@@ -1163,6 +1374,45 @@ export function getCompletedCodesBeforePeriod(
 }
 
 /**
+ * Removes every approved, in-progress, or equivalent-fulfilled course ID from
+ * the given study plan periods, deduplicating across periods. Periods that had
+ * courses before stripping and become empty are dropped automatically.
+ */
+export function stripNonPendingFromPlans(
+  plans: StudyPlanPeriod[],
+  allCourses: CourseRecord[]
+): StudyPlanPeriod[] {
+  if (plans.length === 0) return [];
+  const pendingCourses = getPendingCoursesForPlan(allCourses);
+  const pendingById = new Map(pendingCourses.map((c) => [c.id, c]));
+  const seenNorm = new Set<string>();
+
+  return [...plans]
+    .sort((a, b) => a.orderIndex - b.orderIndex)
+    .map((p) => {
+      const hadCourses = p.courseIds.length > 0;
+      const cleanedIds: string[] = [];
+      for (const cid of p.courseIds) {
+        const pending = pendingById.get(cid);
+        if (!pending) continue;
+        const norm = normalizeCodeKey(pending.code);
+        if (seenNorm.has(norm)) continue;
+        seenNorm.add(norm);
+        cleanedIds.push(cid);
+      }
+      if (hadCourses && cleanedIds.length === 0) {
+        return null;
+      }
+      return {
+        ...p,
+        courseIds: cleanedIds,
+      };
+    })
+    .filter((p): p is StudyPlanPeriod => p !== null)
+    .map((p, idx) => ({ ...p, orderIndex: idx }));
+}
+
+/**
  * Eliminates any approved, currently in-progress, or equivalent-fulfilled classes
  * from the personal study plan and recalculates periods around the remaining pending classes
  * while strictly validating pensum prerequisites.
@@ -1186,24 +1436,7 @@ export function reconcileStudyPlanWithCourses(
   // Never overwrite user-created manual periods with automatic rebuilds:
   // only strip courses that are no longer pending (e.g. approved or now in progress).
   if (hasManualPeriods) {
-    const seenNorm = new Set<string>();
-    return [...existingPlans]
-      .sort((a, b) => a.orderIndex - b.orderIndex)
-      .map((p) => {
-        const cleanedIds: string[] = [];
-        for (const cid of p.courseIds) {
-          const pending = pendingById.get(cid);
-          if (!pending) continue;
-          const norm = normalizeCodeKey(pending.code);
-          if (seenNorm.has(norm)) continue;
-          seenNorm.add(norm);
-          cleanedIds.push(cid);
-        }
-        return {
-          ...p,
-          courseIds: cleanedIds,
-        };
-      });
+    return stripNonPendingFromPlans(existingPlans, allCourses);
   }
 
   const respectPrereqs = options?.respectPrerequisites ?? true;

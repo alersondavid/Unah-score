@@ -240,7 +240,7 @@ export const CampusLookupModal: React.FC<CampusLookupModalProps> = ({
                     }`}
                   >
                     {displayGrade >= 65
-                      ? `Meta ≥65% alcanzada (${displayGrade}%) · Esperando Registro`
+                      ? `Aprobada (${displayGrade}%) · Pasa automáticamente a Clases Aprobadas`
                       : `Acumulando (${displayGrade}%) · Faltan ${65 - displayGrade} pts para 65%`}
                   </span>
                 </div>

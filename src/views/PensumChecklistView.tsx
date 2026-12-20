@@ -3,10 +3,13 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   Download,
   FileSpreadsheet,
+  GitBranch,
   Lock,
   Pencil,
   Plus,
@@ -15,6 +18,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { CourseSubjectIcon } from '../components/CourseSubjectIcon';
 import { DifficultyText } from '../components/DifficultyText';
 import { FacultyEmblem } from '../components/FacultyEmblem';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
@@ -33,7 +37,11 @@ import {
   type PensumCheckSnapshot,
   type UserProfile,
 } from '../types/academic';
-import { expandEquivalentNormCodes, normalizeCodeKey } from '../utils/studyPlanGenerator';
+import {
+  computeCourseUnlockMap,
+  expandEquivalentNormCodes,
+  normalizeCodeKey,
+} from '../utils/studyPlanGenerator';
 
 interface PensumChecklistViewProps {
   profile: UserProfile | null;
@@ -51,8 +59,10 @@ interface PensumChecklistViewProps {
   onDeduplicateCourses?: () => { removedCount: number };
 }
 
-type PensumSubMenu = 'general' | 'pensum_check';
+type PensumSubMenu = 'general' | 'pensum_check' | 'unlocks';
 type CheckStatusFilter = 'all' | 'checked' | 'in_progress' | 'pending';
+type UnlockSortOption = 'total' | 'direct' | 'block';
+type UnlockStatusFilter = 'all' | 'pending' | 'in_progress' | 'approved';
 
 function normalizeTitleKey(value: string): string {
   return normalizeTitleForDedup(value);
@@ -83,6 +93,10 @@ export function PensumChecklistView({
   >('all');
   const [checkSearch, setCheckSearch] = useState('');
   const [checkStatusFilter, setCheckStatusFilter] = useState<CheckStatusFilter>('all');
+  const [unlockSearch, setUnlockSearch] = useState('');
+  const [unlockStatusFilter, setUnlockStatusFilter] = useState<UnlockStatusFilter>('all');
+  const [unlockSort, setUnlockSort] = useState<UnlockSortOption>('total');
+  const [expandedUnlockCodes, setExpandedUnlockCodes] = useState<Set<string>>(() => new Set());
   const [dedupMessage, setDedupMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -307,6 +321,80 @@ export function PensumChecklistView({
     }
     return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
   }, [filteredCheckEntries]);
+
+  const unlockMap = useMemo(() => computeCourseUnlockMap(effectiveCourses), [effectiveCourses]);
+
+  const allUnlockingCourses = useMemo(() => {
+    return Array.from(unlockMap.values()).filter((item) => item.directCount > 0);
+  }, [unlockMap]);
+
+  const unlockSummary = useMemo(() => {
+    const totalUnlocking = allUnlockingCourses.length;
+    const approvedUnlocking = allUnlockingCourses.filter((i) => i.course.approved).length;
+    const inProgressUnlocking = allUnlockingCourses.filter((i) =>
+      isCourseInProgress(i.course)
+    ).length;
+    const pendingUnlocking = allUnlockingCourses.filter(
+      (i) => !i.course.approved && !isCourseInProgress(i.course)
+    ).length;
+    const topItem =
+      [...allUnlockingCourses].sort((a, b) => {
+        if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount;
+        return b.directCount - a.directCount;
+      })[0] ?? null;
+
+    return {
+      totalUnlocking,
+      approvedUnlocking,
+      inProgressUnlocking,
+      pendingUnlocking,
+      topItem,
+    };
+  }, [allUnlockingCourses]);
+
+  const filteredUnlockingCourses = useMemo(() => {
+    const q = unlockSearch.trim().toLowerCase();
+    const list = allUnlockingCourses.filter((item) => {
+      const c = item.course;
+      const inProg = isCourseInProgress(c);
+      if (unlockStatusFilter === 'approved' && !c.approved) return false;
+      if (unlockStatusFilter === 'in_progress' && !inProg) return false;
+      if (unlockStatusFilter === 'pending' && (c.approved || inProg)) return false;
+      if (q) {
+        const selfMatch =
+          c.code.toLowerCase().includes(q) || c.name.toLowerCase().includes(q);
+        const childMatch = item.totalCourses.some(
+          (ch) => ch.code.toLowerCase().includes(q) || ch.name.toLowerCase().includes(q)
+        );
+        if (!selfMatch && !childMatch) return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (unlockSort === 'direct') {
+        if (b.directCount !== a.directCount) return b.directCount - a.directCount;
+        if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount;
+      } else if (unlockSort === 'block') {
+        const blockDiff = (a.course.blockOrder || 1) - (b.course.blockOrder || 1);
+        if (blockDiff !== 0) return blockDiff;
+        if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount;
+      } else {
+        if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount;
+        if (b.directCount !== a.directCount) return b.directCount - a.directCount;
+      }
+      return a.course.code.localeCompare(b.course.code);
+    });
+  }, [allUnlockingCourses, unlockSearch, unlockStatusFilter, unlockSort]);
+
+  const toggleExpandUnlock = (normCode: string) => {
+    setExpandedUnlockCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(normCode)) next.delete(normCode);
+      else next.add(normCode);
+      return next;
+    });
+  };
 
   const handleExportCsv = () => {
     const headers = [
@@ -556,16 +644,390 @@ export function PensumChecklistView({
             <ClipboardCheck className="w-3.5 h-3.5" />
             Pensum Check ✓ ({checkSummary.checked}/{checkSummary.total})
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subMenu === 'unlocks'}
+            onClick={() => setSubMenu('unlocks')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              subMenu === 'unlocks'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            Clases que Desbloquean ({unlockSummary.totalUnlocking})
+          </button>
         </div>
 
         <p className="text-[11px] text-slate-500 dark:text-slate-400 px-2">
-          {hasSavedPensumCopy
-            ? `Copia fija guardada (${savedAtLabel}) · Clases cursadas resaltadas en amarillo`
-            : 'Sube tu pensum para fijar una copia oficial en Pensum Check ✓'}
+          {subMenu === 'unlocks'
+            ? `${unlockSummary.totalUnlocking} clases son requisito de otras · Ordenadas por impacto`
+            : hasSavedPensumCopy
+              ? `Copia fija guardada (${savedAtLabel}) · Clases cursadas resaltadas en amarillo`
+              : 'Sube tu pensum para fijar una copia oficial en Pensum Check ✓'}
         </p>
       </div>
 
-      {subMenu === 'pensum_check' ? (
+      {subMenu === 'unlocks' ? (
+        <div className="space-y-5">
+          {/* Unlocking Classes Summary Header */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center shrink-0">
+                  <GitBranch className="w-5 h-5 text-indigo-700 dark:text-indigo-400" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                    Clases que Desbloquean Otras Clases · {careerTitle}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Lista de asignaturas que son requisito previo de una o más materias, con su cantidad directa y total en cadena.
+                  </p>
+                </div>
+              </div>
+              {filteredUnlockingCourses.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allOpen =
+                      expandedUnlockCodes.size >= filteredUnlockingCourses.length &&
+                      filteredUnlockingCourses.every((i) => expandedUnlockCodes.has(i.normCode));
+                    if (allOpen) {
+                      setExpandedUnlockCodes(new Set());
+                    } else {
+                      setExpandedUnlockCodes(
+                        new Set(filteredUnlockingCourses.map((i) => i.normCode))
+                      );
+                    }
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 rounded-lg transition-colors shrink-0"
+                >
+                  {expandedUnlockCodes.size >= filteredUnlockingCourses.length &&
+                  filteredUnlockingCourses.every((i) => expandedUnlockCodes.has(i.normCode))
+                    ? 'Contraer todas'
+                    : 'Expandir todas'}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 p-3.5">
+                <p className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-300">
+                  Clases que Desbloquean
+                </p>
+                <p className="text-2xl font-bold font-mono tabular-nums text-indigo-950 dark:text-indigo-200 mt-1">
+                  {unlockSummary.totalUnlocking}
+                </p>
+                <p className="text-[11px] text-indigo-800/90 dark:text-indigo-400 mt-0.5 tabular-nums">
+                  de {counts.total} clases en el pensum
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3.5">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Mayor Impacto en Cadena
+                </p>
+                <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                  {unlockSummary.topItem ? unlockSummary.topItem.totalCount : 0}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
+                  {unlockSummary.topItem
+                    ? `${unlockSummary.topItem.course.code} (${unlockSummary.topItem.directCount} directas)`
+                    : 'Sin requisitos registrados'}
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3.5">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Por Cursar / En Curso
+                </p>
+                <p className="text-2xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-1">
+                  {unlockSummary.pendingUnlocking + unlockSummary.inProgressUnlocking}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  {unlockSummary.pendingUnlocking} pendientes · {unlockSummary.inProgressUnlocking} en curso
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3.5">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Llaves ya Aprobadas
+                </p>
+                <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
+                  {unlockSummary.approvedUnlocking}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Requisitos completados
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Search, Status & Sort Bar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={unlockSearch}
+                onChange={(e) => setUnlockSearch(e.target.value)}
+                placeholder="Buscar clase llave o clase que desbloquea..."
+                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={unlockStatusFilter}
+                onChange={(e) => setUnlockStatusFilter(e.target.value as UnlockStatusFilter)}
+                aria-label="Filtrar clases que desbloquean por estado"
+                className="px-3 py-2 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg"
+              >
+                <option value="all">Todas ({unlockSummary.totalUnlocking})</option>
+                <option value="pending">Pendientes ({unlockSummary.pendingUnlocking})</option>
+                <option value="in_progress">En curso ({unlockSummary.inProgressUnlocking})</option>
+                <option value="approved">Aprobadas ({unlockSummary.approvedUnlocking})</option>
+              </select>
+
+              <select
+                value={unlockSort}
+                onChange={(e) => setUnlockSort(e.target.value as UnlockSortOption)}
+                aria-label="Ordenar clases que desbloquean"
+                className="px-3 py-2 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg"
+              >
+                <option value="total">Orden: Total en cadena</option>
+                <option value="direct">Orden: Más directas</option>
+                <option value="block">Orden: Por bloque</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Unlocking Courses List */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {filteredUnlockingCourses.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                {unlockSummary.totalUnlocking === 0
+                  ? 'Aún no hay requisitos registrados entre las clases del pensum actual.'
+                  : 'No se encontraron clases que coincidan con el filtro seleccionado.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredUnlockingCourses.map((item) => {
+                  const c = item.course;
+                  const inProg = isCourseInProgress(c);
+                  const isExpanded = expandedUnlockCodes.has(item.normCode);
+                  const cType = c.courseType || 'asignatura';
+
+                  return (
+                    <div key={item.normCode} className="transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => toggleExpandUnlock(item.normCode)}
+                        aria-expanded={isExpanded}
+                        className="w-full text-left px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <CourseSubjectIcon
+                            code={c.code}
+                            name={c.name}
+                            courseType={cType}
+                            size="md"
+                          />
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              {c.approved ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : inProg ? (
+                                <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+                              )}
+                              <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
+                                {c.code}
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {c.name}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
+                              <span>Bloque {c.blockOrder || 1}</span>
+                              <span>·</span>
+                              <span className="font-mono tabular-nums">{c.uv} UV</span>
+                              <span>·</span>
+                              <span>{getCourseTypeLabel(cType)}</span>
+                              <span>·</span>
+                              <DifficultyText difficulty={c.difficulty} score={c.difficultyScore} />
+                              <span>·</span>
+                              <span
+                                className={
+                                  c.approved
+                                    ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                    : inProg
+                                      ? 'text-sky-700 dark:text-sky-400 font-medium'
+                                      : 'text-amber-700 dark:text-amber-400 font-medium'
+                                }
+                              >
+                                {c.approved ? 'Aprobada' : inProg ? 'En curso' : 'Pendiente'}
+                              </span>
+                            </p>
+
+                            <p className="text-[11px] text-indigo-700 dark:text-indigo-300 truncate">
+                              Abre directamente:{' '}
+                              <span className="font-mono font-medium">
+                                {item.directCourses.map((d) => d.code).join(', ')}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 pl-10 sm:pl-0">
+                          <div className="flex items-center gap-2">
+                            <div className="text-right px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/35">
+                              <p className="text-[10px] uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                                Directas
+                              </p>
+                              <p className="text-sm font-mono font-bold tabular-nums text-indigo-900 dark:text-indigo-200">
+                                {item.directCount}
+                              </p>
+                            </div>
+                            {item.totalCount > item.directCount && (
+                              <div className="text-right px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+                                <p className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  En cadena
+                                </p>
+                                <p className="text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                                  {item.totalCount}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+
+                          <span className="text-slate-400 dark:text-slate-500">
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4" />
+                            )}
+                          </span>
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-5 pb-4 pt-1 bg-slate-50/60 dark:bg-slate-800/30 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-300">
+                              Desbloquea directamente ({item.directCount})
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {item.directCourses.map((child) => {
+                                const childInProg = isCourseInProgress(child);
+                                return (
+                                  <button
+                                    key={`${item.normCode}-dir-${child.id}`}
+                                    type="button"
+                                    onClick={() => onOpenGradeModal(child)}
+                                    className="text-left px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors flex items-center justify-between gap-2"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <CourseSubjectIcon
+                                        code={child.code}
+                                        name={child.name}
+                                        courseType={child.courseType}
+                                        size="sm"
+                                      />
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                          <span className="font-mono text-indigo-700 dark:text-indigo-300 mr-1.5">
+                                            {child.code}
+                                          </span>
+                                          {child.name}
+                                        </p>
+                                        <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                          Bloque {child.blockOrder || 1} · {child.uv} UV
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`text-[10px] font-semibold shrink-0 ${
+                                        child.approved
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : childInProg
+                                            ? 'text-sky-700 dark:text-sky-400'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {child.approved
+                                        ? 'Aprobada'
+                                        : childInProg
+                                          ? 'En curso'
+                                          : 'Pendiente'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {item.indirectCourses.length > 0 && (
+                            <div className="space-y-1.5">
+                              <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                También habilita en cadena ({item.indirectCourses.length})
+                              </p>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                {item.indirectCourses.map((child) => {
+                                  const childInProg = isCourseInProgress(child);
+                                  return (
+                                    <button
+                                      key={`${item.normCode}-ind-${child.id}`}
+                                      type="button"
+                                      onClick={() => onOpenGradeModal(child)}
+                                      className="text-left px-3 py-2 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-colors flex items-center justify-between gap-2"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                                          <span className="font-mono text-slate-600 dark:text-slate-400 mr-1.5">
+                                            {child.code}
+                                          </span>
+                                          {child.name}
+                                        </p>
+                                        <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                          Bloque {child.blockOrder || 1} · {child.uv} UV
+                                        </p>
+                                      </div>
+                                      <span
+                                        className={`text-[10px] font-semibold shrink-0 ${
+                                          child.approved
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : childInProg
+                                              ? 'text-sky-700 dark:text-sky-400'
+                                              : 'text-slate-500 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {child.approved
+                                          ? 'Aprobada'
+                                          : childInProg
+                                            ? 'En curso'
+                                            : 'Pendiente'}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : subMenu === 'pensum_check' ? (
         <div className="space-y-5">
           {/* Pensum Check ✓ Overview Header */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
@@ -725,7 +1187,13 @@ export function PensumChecklistView({
                             }`}
                           >
                             <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <CourseSubjectIcon
+                                  code={entry.copy.code}
+                                  name={entry.copy.name}
+                                  courseType={entry.copy.courseType}
+                                  size="sm"
+                                />
                                 <span
                                   aria-label={isChecked ? 'Clase aprobada' : 'Pendiente'}
                                   className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
@@ -1033,54 +1501,62 @@ export function PensumChecklistView({
                         key={c.id}
                         className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                       >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            {c.approved ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                            ) : inProg ? (
-                              <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                            ) : unmetReqs.length > 0 ? (
-                              <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0" />
-                            )}
-                            <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
-                              {c.code}
-                            </span>
-                            <span className="font-semibold text-slate-900 dark:text-slate-100">
-                              {c.name}
-                            </span>
-                            {(c.approved || (inProg && c.grade > 0)) && (
-                              <span
-                                className={`font-mono font-bold tabular-nums ${
-                                  c.approved
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-sky-700 dark:text-sky-400'
-                                }`}
-                              >
-                                · Nota: {c.grade}%
+                        <div className="flex items-start gap-3 min-w-0">
+                          <CourseSubjectIcon
+                            code={c.code}
+                            name={c.name}
+                            courseType={cType}
+                            size="md"
+                          />
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              {c.approved ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : inProg ? (
+                                <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                              ) : unmetReqs.length > 0 ? (
+                                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0" />
+                              )}
+                              <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
+                                {c.code}
                               </span>
-                            )}
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {c.name}
+                              </span>
+                              {(c.approved || (inProg && c.grade > 0)) && (
+                                <span
+                                  className={`font-mono font-bold tabular-nums ${
+                                    c.approved
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-sky-700 dark:text-sky-400'
+                                  }`}
+                                >
+                                  · Nota: {c.grade}%
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
+                              <span>{getCourseTypeLabel(cType)}</span>
+                              <span>·</span>
+                              <span className="font-mono tabular-nums">{c.uv} UV</span>
+                              <span>·</span>
+                              <DifficultyText difficulty={c.difficulty} score={c.difficultyScore} />
+                              {c.prerequisites.length > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>Req: {c.prerequisites.join(', ')}</span>
+                                </>
+                              )}
+                              {c.approvedPeriod && (
+                                <>
+                                  <span>·</span>
+                                  <span>{c.approvedPeriod}</span>
+                                </>
+                              )}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
-                            <span>{getCourseTypeLabel(cType)}</span>
-                            <span>·</span>
-                            <span className="font-mono tabular-nums">{c.uv} UV</span>
-                            <span>·</span>
-                            <DifficultyText difficulty={c.difficulty} score={c.difficultyScore} />
-                            {c.prerequisites.length > 0 && (
-                              <>
-                                <span>·</span>
-                                <span>Req: {c.prerequisites.join(', ')}</span>
-                              </>
-                            )}
-                            {c.approvedPeriod && (
-                              <>
-                                <span>·</span>
-                                <span>{c.approvedPeriod}</span>
-                              </>
-                            )}
-                          </p>
                         </div>
 
                         <div className="flex items-center gap-3 shrink-0">

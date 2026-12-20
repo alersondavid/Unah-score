@@ -45,6 +45,58 @@
   animation: unah-loading-bar 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes unah-circle-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(720deg);
+  }
+}
+
+@keyframes unah-circle-color {
+  0%,
+  44% {
+    stroke: #0047ab;
+    filter: drop-shadow(0 0 5px rgba(0, 71, 171, 0.35));
+  }
+  50%,
+  94% {
+    stroke: #facc15;
+    filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.45));
+  }
+  100% {
+    stroke: #0047ab;
+    filter: drop-shadow(0 0 5px rgba(0, 71, 171, 0.35));
+  }
+}
+
+.animate-unah-circle-spin {
+  animation: unah-circle-spin 2.2s linear infinite;
+}
+
+.animate-unah-circle-color {
+  animation: unah-circle-color 2.2s ease-in-out infinite;
+}
+
+@keyframes login-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-login-card-enter {
+  animation: login-card-enter 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes dash-fade-up {
   from {
     opacity: 0;
@@ -131,11 +183,82 @@
   }
 }
 
+@keyframes menu-sheen-sweep {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.menu-item-active-sheen {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 2px 0 0 rgba(250, 204, 21, 0.45),
+    0 6px 18px -8px rgba(15, 23, 42, 0.48);
+}
+
+.dark .menu-item-active-sheen {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 2px 0 0 rgba(250, 204, 21, 0.5),
+    0 6px 20px -6px rgba(2, 132, 199, 0.52);
+}
+
+.menu-item-active-sheen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    125deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.08) 34%,
+    rgba(255, 255, 255, 0) 64%
+  );
+  z-index: 0;
+}
+
+.menu-item-active-sheen::after {
+  content: '';
+  position: absolute;
+  top: -15%;
+  bottom: -15%;
+  left: 0;
+  width: 44%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.34) 48%,
+    rgba(250, 204, 21, 0.16) 62%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-135%, 0, 0) skewX(-22deg);
+  animation: menu-sheen-sweep 760ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  z-index: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dash-enter,
   .dash-scale-in,
   .dash-bar-fill,
-  .animate-unah-loading-bar {
+  .animate-login-card-enter,
+  .animate-unah-loading-bar,
+  .animate-unah-circle-spin,
+  .animate-unah-circle-color,
+  .menu-item-active-sheen::after {
     animation: none !important;
   }
 

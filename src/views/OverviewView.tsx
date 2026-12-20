@@ -15,9 +15,9 @@ import {
   ImagePlus,
   Layers,
   Link2,
+  ListTodo,
   Loader2,
   Maximize2,
-  QrCode,
   ReceiptText,
   RefreshCw,
   ShieldCheck,
@@ -35,6 +35,8 @@ import { FacultyEmblem } from '../components/FacultyEmblem';
 import { PeriodIndexChart } from '../components/PeriodIndexChart';
 import { PeriodProjectionCard } from '../components/PeriodProjectionCard';
 import { UvCircularProgress } from '../components/UvCircularProgress';
+import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
+import { filterCompletedVoaeActivities } from '../utils/voaeFilter';
 import { resolveCareerVisualIdentity } from '../data/careerLogos';
 import {
   formatHonduranIdentityNumber,
@@ -55,12 +57,16 @@ import {
   type UserProfile,
 } from '../types/academic';
 import { compressImageFileToDataUrl } from '../utils/imageCompression';
-import { getCourseUnmetPrerequisites } from '../utils/studyPlanGenerator';
+import {
+  getCourseUnmetPrerequisites,
+  getPendingCoursesForPlan,
+} from '../utils/studyPlanGenerator';
 
 export type OverviewNavTab =
   | 'overview'
   | 'grades'
   | 'in_progress'
+  | 'remaining'
   | 'pensum'
   | 'trayectoria'
   | 'plan'
@@ -80,7 +86,6 @@ interface OverviewViewProps {
   onOpenCampusImport: () => void;
   onOpenUnahLink: () => void;
   onSyncUnahNow?: () => Promise<void>;
-  onOpenUnahQrLink?: () => void;
   onOpenFacultyModal: () => void;
   onOpenCarnetModal?: () => void;
   onNavigate: (tab: OverviewNavTab) => void;
@@ -114,7 +119,6 @@ export function OverviewView({
   onOpenCampusImport,
   onOpenUnahLink,
   onSyncUnahNow,
-  onOpenUnahQrLink,
   onOpenFacultyModal,
   onOpenCarnetModal,
   onNavigate,
@@ -210,6 +214,45 @@ export function OverviewView({
     [courses, profile?.careerName]
   );
 
+  const {
+    ref: kpiSectionRef,
+    inView: kpiInView,
+    prefersReducedMotion: kpiReducedMotion,
+  } = useInViewScroll<HTMLElement>({ threshold: 0.2, replayOnReenter: true });
+  const {
+    ref: art140SummaryRef,
+    inView: art140InView,
+    prefersReducedMotion: art140ReducedMotion,
+  } = useInViewScroll<HTMLElement>({ threshold: 0.2, replayOnReenter: true });
+
+  const animatedWeightedAvg = useScrollAnimatedNumber(
+    stats.weightedAverage,
+    kpiInView,
+    850,
+    kpiReducedMotion
+  );
+  const animatedApprovedCourses = Math.round(
+    useScrollAnimatedNumber(stats.approvedCourses, kpiInView, 820, kpiReducedMotion)
+  );
+  const animatedApprovedUv = Math.round(
+    useScrollAnimatedNumber(stats.approvedUv, kpiInView, 850, kpiReducedMotion)
+  );
+  const animatedProgressPercent = useScrollAnimatedNumber(
+    stats.progressPercent,
+    kpiInView,
+    900,
+    kpiReducedMotion
+  );
+
+  const overviewArt140Total =
+    (profile?.art140Hours?.cientifico ?? 0) +
+    (profile?.art140Hours?.cultural ?? 0) +
+    (profile?.art140Hours?.deportivo ?? 0) +
+    (profile?.art140Hours?.social ?? 0);
+  const animatedOverviewArt140Total = Math.round(
+    useScrollAnimatedNumber(overviewArt140Total, art140InView, 850, art140ReducedMotion)
+  );
+
   const approvedCodes = new Set(
     courses.filter((c) => c.approved).map((c) => c.code.toUpperCase())
   );
@@ -235,6 +278,10 @@ export function OverviewView({
     .reverse();
 
   const inProgressCount = courses.filter(isCourseInProgress).length;
+  const remainingCoursesCount = useMemo(
+    () => getPendingCoursesForPlan(courses).length,
+    [courses]
+  );
   const nextPlanPeriod = plans[0] ?? null;
   const courseById = new Map(courses.map((c) => [c.id, c]));
 
@@ -328,16 +375,6 @@ export function OverviewView({
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            {onOpenUnahQrLink && (
-              <button
-                type="button"
-                onClick={onOpenUnahQrLink}
-                className="group inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-sky-700 dark:text-sky-200 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70 rounded-lg transition-all active:scale-[0.985] cursor-pointer"
-              >
-                <QrCode className="w-4 h-4 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-6" />
-                Escanear / Subir Código QR
-              </button>
-            )}
             <button
               type="button"
               onClick={onOpenUnahLink}
@@ -426,21 +463,10 @@ export function OverviewView({
                 Credencial Estudiantil (Carnet)
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                Puedes obtenerla automáticamente vinculando Registro/QR UNAH (Opción 1) o cargar la imagen manualmente desde tu dispositivo (Opción 2).
+                Puedes obtenerla automáticamente vinculando tu cuenta desde Sincronización UNAH (Opción 1) o cargar la imagen manualmente desde tu dispositivo (Opción 2).
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-              {onOpenUnahQrLink && (
-                <button
-                  type="button"
-                  onClick={onOpenUnahQrLink}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-50 dark:hover:bg-sky-950/30 rounded-lg"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  Opción 1 · Código QR Registro
-                </button>
-              )}
-
               {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
                 <button
                   type="button"
@@ -565,7 +591,7 @@ export function OverviewView({
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {profile?.facultyName || visual.matchedLabel || 'Agrega el nombre e imagen de tu facultad UNAH'}
               </p>
-              {(profile?.registroLinked || profile?.campusLinked || profile?.voaeLinked || profile?.qrProfileUrl) && (
+              {(profile?.registroLinked || profile?.campusLinked || profile?.voaeLinked) && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                   {profile?.registroLinked && (
                     <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
@@ -583,12 +609,6 @@ export function OverviewView({
                     <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
                       <CheckCircle2 className="w-3 h-3" />
                       Art. 140 VOAE
-                    </span>
-                  )}
-                  {profile?.qrProfileUrl && (
-                    <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium">
-                      <QrCode className="w-3 h-3" />
-                      QR Activo
                     </span>
                   )}
                   {profile?.unahLastSyncAt && (
@@ -697,17 +717,6 @@ export function OverviewView({
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                {onOpenUnahQrLink && (
-                  <button
-                    type="button"
-                    onClick={onOpenUnahQrLink}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-50 dark:hover:bg-sky-950/30 rounded-lg"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                    1 · QR Registro
-                  </button>
-                )}
-
                 {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
                   <button
                     type="button"
@@ -773,7 +782,7 @@ export function OverviewView({
       </section>
 
       {/* Quick Workspace Shortcuts */}
-      <section className="dash-enter dash-delay-1 grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <section className="dash-enter dash-delay-1 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <button
           type="button"
           onClick={() => onNavigate('pensum')}
@@ -810,9 +819,23 @@ export function OverviewView({
           <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-translate-y-0.5" />
           <div className="min-w-0">
             <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-              Clases en Curso y QR ({inProgressCount})
+              Clases en Curso ({inProgressCount})
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Puntajes del Campus Virtual</p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('remaining')}
+          className="group dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 text-left flex items-center gap-3 active:scale-[0.985] cursor-pointer"
+        >
+          <ListTodo className="w-5 h-5 text-slate-700 dark:text-sky-400 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+              Clases Restantes ({remainingCoursesCount})
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Código y nombre por cursar</p>
           </div>
         </button>
 
@@ -832,21 +855,27 @@ export function OverviewView({
       </section>
 
       {/* 4-Column Academic KPI Strip */}
-      <section aria-label="Resumen Académico UNAH" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section
+        ref={kpiSectionRef}
+        aria-label="Resumen Académico UNAH"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+      >
         <div className="dash-enter dash-delay-1 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Índice Académico Ponderado</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Índice Global UNAH</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {stats.approvedUv > 0 ? `${stats.weightedAverage.toFixed(1)}%` : '—'}
+            {stats.globalEvaluatedUv > 0 ? `${animatedWeightedAvg.toFixed(2)}%` : '—'}
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Escala UNAH 0–100% · Mínimo aprobación 65%
+          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {stats.globalEvaluatedUv > 0
+              ? `Σ(Nota×UV) ÷ ΣUV · ${stats.globalWeightedPoints.toLocaleString('es-HN')} ÷ ${stats.globalEvaluatedUv} UV`
+              : 'Fórmula UNAH: Σ(Nota × UV) ÷ ΣUV · Mín. 65%'}
           </p>
         </div>
 
         <div className="dash-enter dash-delay-2 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unidades Aprobadas</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {stats.approvedCourses}
+            {animatedApprovedCourses}
             <span className="text-base font-normal text-slate-400 dark:text-slate-500"> / {stats.totalCourses}</span>
           </p>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -857,7 +886,7 @@ export function OverviewView({
         <div className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unidades Valorativas (UV)</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {stats.approvedUv}
+            {animatedApprovedUv}
             <span className="text-base font-normal text-slate-400 dark:text-slate-500"> / {stats.totalUv}</span>
           </p>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -868,12 +897,14 @@ export function OverviewView({
         <div className="dash-enter dash-delay-4 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Avance de Carrera</p>
           <p className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {stats.progressPercent.toFixed(1)}%
+            {animatedProgressPercent.toFixed(1)}%
           </p>
           <div className="mt-2.5 h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
             <div
-              className="dash-bar-fill h-full bg-amber-500 rounded-full transition-all duration-500 ease-out"
-              style={{ width: `${Math.min(100, stats.progressPercent)}%` }}
+              className="h-full bg-amber-500 rounded-full transition-[width] duration-900 ease-out"
+              style={{
+                width: `${kpiInView || kpiReducedMotion ? Math.min(100, stats.progressPercent) : 0}%`,
+              }}
             />
           </div>
         </div>
@@ -882,6 +913,7 @@ export function OverviewView({
       {/* Anticipated Period & Projected General Index Calculator (Read-Only Campus Scores) */}
       <PeriodProjectionCard
         courses={courses}
+        failedAttempts={profile?.historicalFailedAttempts}
         unahLinked={Boolean(profile?.unahLinked)}
         onSyncUnahNow={onSyncUnahNow}
         onPromoteInProgress={onPromoteInProgress}
@@ -909,7 +941,10 @@ export function OverviewView({
         const totalArt = hrs.cientifico + hrs.cultural + hrs.deportivo + hrs.social;
         const pctArt = Math.min(100, (totalArt / 60) * 100);
         return (
-          <section className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <section
+            ref={art140SummaryRef}
+            className="dash-enter dash-delay-3 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
             <div className="flex items-start gap-3.5 min-w-0 flex-1">
               <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center shrink-0">
                 <Award className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -920,7 +955,7 @@ export function OverviewView({
                     Horas Artículo 140 VOAE
                   </h2>
                   <span className="font-mono text-xs font-bold tabular-nums text-amber-700 dark:text-amber-400">
-                    {totalArt} / 60 hrs
+                    {animatedOverviewArt140Total} / 60 hrs
                   </span>
                   {profile?.voaeLinked && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
@@ -931,15 +966,18 @@ export function OverviewView({
                 </div>
                 <div className="h-1.5 w-full max-w-md bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                   <div
-                    className={`dash-bar-fill h-full rounded-full transition-all duration-500 ease-out ${
+                    className={`h-full rounded-full transition-[width] duration-900 ease-out ${
                       totalArt >= 60 ? 'bg-emerald-500' : 'bg-amber-500'
                     }`}
-                    style={{ width: `${pctArt}%` }}
+                    style={{ width: `${art140InView || art140ReducedMotion ? pctArt : 0}%` }}
                   />
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   Científico: {hrs.cientifico}h · Cultural: {hrs.cultural}h · Deportivo: {hrs.deportivo}h · Social: {hrs.social}h
-                  {voaeActivities && voaeActivities.length > 0 ? ` · ${voaeActivities.length} actividades` : ''}
+                  {(() => {
+                    const completedCount = filterCompletedVoaeActivities(voaeActivities).length;
+                    return completedCount > 0 ? ` · ${completedCount} actividades realizadas` : '';
+                  })()}
                 </p>
               </div>
             </div>
@@ -1015,6 +1053,7 @@ export function OverviewView({
       {/* Period Academic Index Evolution Bar Chart */}
       <PeriodIndexChart
         courses={courses}
+        failedAttempts={profile?.historicalFailedAttempts}
         overallAverage={stats.weightedAverage}
         isDark={isDark}
         onNavigateToGrades={() => onNavigate('grades')}
