@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
-  Download,
   Edit3,
   FileDown,
   Loader2,
@@ -129,14 +128,6 @@ function getTodayIso(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
-}
-
-function csvEscape(value: string | number): string {
-  const str = String(value ?? '');
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
 }
 
 interface FormDraft {
@@ -468,43 +459,6 @@ export function EstadoCuentaView({
     });
   };
 
-  const handleExportCsv = () => {
-    const headers = [
-      'Período',
-      'Fecha',
-      'Tipo',
-      'Concepto',
-      'Banco / Canal',
-      'No. Boleta / Referencia',
-      'Estado',
-      'Monto (L)',
-      'Notas',
-    ];
-    const rows = filteredEntries.map((item) => [
-      item.period,
-      item.date,
-      MOVEMENT_TYPE_LABELS[item.movementType],
-      item.concept,
-      item.paymentBank,
-      item.receiptNumber,
-      item.status === 'pagado' ? 'Pagado' : item.status === 'pendiente' ? 'Pendiente' : 'Exonerado',
-      item.amount.toFixed(2),
-      item.notes || '',
-    ]);
-    const csvContent =
-      '\uFEFF' +
-      [headers, ...rows].map((row) => row.map(csvEscape).join(',')).join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `estado-de-cuenta-unah-${getTodayIso()}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
   const periodSuggestions = useMemo(() => {
     const set = new Set<string>([
       activePeriodGuess,
@@ -598,14 +552,6 @@ export function EstadoCuentaView({
               >
                 <Printer className="w-3.5 h-3.5" />
                 Imprimir
-              </button>
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" />
-                CSV
               </button>
             </>
           )}

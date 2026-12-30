@@ -5,6 +5,8 @@ import {
   BookCheck,
   CalendarRange,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Compass,
   FileSpreadsheet,
@@ -203,6 +205,20 @@ function AuthenticatedWorkspace({
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [pensumCheckActivatedSeq, setPensumCheckActivatedSeq] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('unah-score-sidebar-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('unah-score-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarCollapsed]);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [campusImportOpen, setCampusImportOpen] = useState(false);
   const [campusImportDefaultTarget, setCampusImportDefaultTarget] = useState<'approved' | 'in_progress'>('approved');
@@ -215,10 +231,11 @@ function AuthenticatedWorkspace({
   const [appSharedCopied, setAppSharedCopied] = useState(false);
 
   const autoSyncAttemptedUidRef = useRef<string | null>(null);
+  const incompletePortalRetryUidRef = useRef<string | null>(null);
   const voaeAutoSyncedUidRef = useRef<string | null>(null);
   const lastSyncTimestampRef = useRef<number>(0);
   const extractionAppliedRef = useRef<boolean>(false);
-  const facultyBackfilledUidRef = useRef<string | null>(null);
+  const facultyBackfillSigRef = useRef<string | null>(null);
 
   const coursesRef = useRef<CourseRecord[]>([]);
   coursesRef.current = courses;
@@ -509,21 +526,41 @@ function AuthenticatedWorkspace({
         );
       }
 
-      const nextCareer =
+      const normalizeLabel = (v?: string | null) =>
+        String(v || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const incomingCareerClean =
         payload.detectedCareer && payload.detectedCareer.trim().length >= 3
           ? payload.detectedCareer.trim()
-          : currentProfile?.careerName || 'Carrera UNAH';
-
-      const nextFaculty =
+          : '';
+      const incomingFacultyClean =
         payload.detectedFaculty && payload.detectedFaculty.trim().length >= 3
           ? payload.detectedFaculty.trim()
-          : currentProfile?.facultyName;
+          : '';
+      const previousCareerClean = (currentProfile?.careerName || '').trim();
+      const previousFacultyClean = (currentProfile?.facultyName || '').trim();
+      const careerChanged = Boolean(
+        incomingCareerClean &&
+          previousCareerClean &&
+          previousCareerClean !== 'Carrera UNAH' &&
+          normalizeLabel(incomingCareerClean) !== normalizeLabel(previousCareerClean)
+      );
+
+      const nextCareer = incomingCareerClean || previousCareerClean || 'Carrera UNAH';
+      const nextFaculty = careerChanged
+        ? incomingFacultyClean
+        : incomingFacultyClean || previousFacultyClean;
 
       const resolvedVisual = resolveCareerVisualIdentity(
         nextCareer,
         nextFaculty,
-        currentProfile?.facultyImageUrl,
-        currentProfile?.careerLogoUrl
+        careerChanged ? undefined : currentProfile?.facultyImageUrl,
+        careerChanged ? undefined : currentProfile?.careerLogoUrl
       );
 
       const compressedCarnet = payload.carnetImageUrl
@@ -574,12 +611,20 @@ function AuthenticatedWorkspace({
           ? matchedFacultyPlan.careerName
           : nextCareer;
       const finalFacultyName =
-        nextFaculty || matchedFacultyPlan?.faculty || resolvedVisual.facultyDefault || currentProfile?.facultyName || '';
+        nextFaculty ||
+        resolvedVisual.facultyDefault ||
+        matchedFacultyPlan?.faculty ||
+        (careerChanged ? '' : previousFacultyClean);
+      const facultyChanged = Boolean(
+        finalFacultyName &&
+          previousFacultyClean &&
+          normalizeLabel(finalFacultyName) !== normalizeLabel(previousFacultyClean)
+      );
       const finalVisual = resolveCareerVisualIdentity(
         finalCareerName,
         finalFacultyName,
-        currentProfile?.facultyImageUrl,
-        currentProfile?.careerLogoUrl
+        careerChanged || facultyChanged ? undefined : currentProfile?.facultyImageUrl,
+        careerChanged || facultyChanged ? undefined : currentProfile?.careerLogoUrl
       );
       const voaeSyncedNow = Boolean(
         payload.voaeLinked || payload.voaeSync?.status === 'synced' || payload.art140Hours
@@ -619,10 +664,46 @@ function AuthenticatedWorkspace({
             payload.qrProfileUrl ||
             prev.profile.qrProfileUrl
         );
+        const uniqueMatchedSeeds = matchedFacultyPlan
+          ? deduplicateSeedCourses(matchedFacultyPlan.courses)
+          : [];
+        const shouldSeedPensumCheck =
+          Boolean(matchedFacultyPlan) &&
+          (careerChanged ||
+            !prev.pensumCheck ||
+            prev.pensumCheck.courses.length === 0 ||
+            (prev.pensumCheck.careerName === 'Carrera UNAH' &&
+              finalCareerName !== 'Carrera UNAH'));
+        const nextPensumCheck: PensumCheckSnapshot | undefined =
+          shouldSeedPensumCheck && matchedFacultyPlan
+            ? {
+                savedAt: new Date().toISOString(),
+                careerName: finalCareerName,
+                facultyName:
+                  finalFacultyName ||
+                  matchedFacultyPlan.faculty ||
+                  finalVisual.facultyDefault ||
+                  '',
+                courses: deduplicatePensumCopyCourses(
+                  uniqueMatchedSeeds.map((seed) => ({
+                    code: seed.code.trim().toUpperCase().slice(0, 24),
+                    name: seed.name.trim().slice(0, 160),
+                    uv: Math.min(12, Math.max(1, Math.round(Number(seed.uv) || 4))),
+                    courseType: inferCourseType(seed.name, seed.courseType),
+                    difficulty: seed.difficulty,
+                    difficultyScore: seed.difficultyScore,
+                    difficultyReason: seed.difficultyReason,
+                    prerequisites: seed.prerequisites || [],
+                    blockOrder: seed.blockOrder ?? 1,
+                  }))
+                ),
+              }
+            : prev.pensumCheck ?? undefined;
         return {
           ...prev,
           courses: mergedCourses,
           voaeActivities: nextVoaeList,
+          ...(nextPensumCheck ? { pensumCheck: nextPensumCheck } : {}),
           profile: {
             ...prev.profile,
             unahLinked: anyPortalVerified,
@@ -648,11 +729,13 @@ function AuthenticatedWorkspace({
             : {}),
           ...(payload.qrProfileUrl ? { qrProfileUrl: payload.qrProfileUrl } : {}),
           careerName: finalCareerName,
-          facultyName: finalFacultyName || finalVisual.matchedLabel || prev.profile.facultyName,
-          ...((!prev.profile.facultyImageUrl ||
+          facultyName: finalFacultyName || finalVisual.facultyDefault || prev.profile.facultyName,
+          ...((careerChanged ||
+            facultyChanged ||
+            !prev.profile.facultyImageUrl ||
             isDefaultFacultyLogoUrl(prev.profile.facultyImageUrl) ||
             isAutoGeneratedCareerLogoUrl(prev.profile.careerLogoUrl)) &&
-          finalVisual.logoUrl
+          (finalVisual.autoCareerLogoUrl || finalVisual.logoUrl)
             ? {
                 facultyImageUrl: finalVisual.autoCareerLogoUrl || finalVisual.logoUrl,
                 careerLogoUrl: finalVisual.autoCareerLogoUrl || finalVisual.logoUrl,
@@ -800,6 +883,9 @@ function AuthenticatedWorkspace({
             profileRef.current?.voaeLinked ||
             profileRef.current?.qrProfileUrl
         );
+        const needsPortalCompletion =
+          hasLinkedPortal &&
+          (!profileRef.current?.registroLinked || !profileRef.current?.voaeLinked);
         const needsAutoPortalName =
           hasLinkedPortal &&
           isPlaceholderStudentName(profileRef.current?.displayName, session.email);
@@ -815,11 +901,31 @@ function AuthenticatedWorkspace({
             !sanitizeInstitutionalEmail(profileRef.current?.institutionalEmail) ||
             !profileRef.current?.carnetImageUrl ||
             !profileRef.current?.careerName ||
-            profileRef.current?.careerName === 'Carrera UNAH');
+            profileRef.current?.careerName === 'Carrera UNAH' ||
+            !profileRef.current?.facultyName?.trim());
         void executeUnifiedBackgroundSync(
-          needsAutoPortalName || needsInProgressSync || needsCarnetDataSync
+          needsPortalCompletion ||
+            needsAutoPortalName ||
+            needsInProgressSync ||
+            needsCarnetDataSync
         );
       }
+    } else if (
+      !pendingExtraction &&
+      incompletePortalRetryUidRef.current !== uid &&
+      profileRef.current?.unahLinked &&
+      (!profileRef.current.registroLinked ||
+        !profileRef.current.voaeLinked ||
+        !profileRef.current.carnetImageUrl ||
+        !formatHonduranIdentityNumber(profileRef.current.identityNumber) ||
+        !sanitizeInstitutionalEmail(profileRef.current.institutionalEmail) ||
+        !profileRef.current.careerName ||
+        profileRef.current.careerName === 'Carrera UNAH' ||
+        !profileRef.current.facultyName?.trim())
+    ) {
+      incompletePortalRetryUidRef.current = uid;
+      lastSyncTimestampRef.current = 0;
+      void executeUnifiedBackgroundSync(true);
     }
 
     const intervalId = window.setInterval(() => {
@@ -837,13 +943,14 @@ function AuthenticatedWorkspace({
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [uid, profileReady, executeUnifiedBackgroundSync]);
+  }, [uid, profileReady, pendingExtraction, executeUnifiedBackgroundSync]);
 
-  // One-time backfill per session so already-linked workspaces include all classes of their faculty
+  // Reactive automatic link to the student's exact faculty, career, emblem & pensum
   useEffect(() => {
     if (!profileReady) return;
-    if (facultyBackfilledUidRef.current === uid) return;
-    facultyBackfilledUidRef.current = uid;
+    const backfillSig = `${uid}|${profile?.studentAccountNumber || ''}|${profile?.unahLinked ? '1' : '0'}|${courses.length}|${profile?.careerName || ''}|${profile?.facultyName || ''}|${profile?.careerLogoUrl ? '1' : '0'}`;
+    if (facultyBackfillSigRef.current === backfillSig) return;
+    facultyBackfillSigRef.current = backfillSig;
 
     const currentProfile = profileRef.current;
     const currentCourses = coursesRef.current;
@@ -852,7 +959,46 @@ function AuthenticatedWorkspace({
       currentProfile?.facultyName,
       currentCourses
     );
-    if (!plan) return;
+    if (!plan) {
+      // Even without a built-in pensum, still derive the official faculty & emblem from the career name
+      const rawCareer = (currentProfile?.careerName || '').trim();
+      if (rawCareer && rawCareer !== 'Carrera UNAH') {
+        const visualOnly = resolveCareerVisualIdentity(rawCareer, '');
+        const hasSpecificFaculty =
+          Boolean(visualOnly.facultyDefault) && visualOnly.facultyDefault !== 'UNAH';
+        const currentFacultyClean = (currentProfile?.facultyName || '').trim();
+        const needsFacultySync =
+          hasSpecificFaculty &&
+          currentFacultyClean.toLowerCase() !== visualOnly.facultyDefault.toLowerCase();
+        const currentLogoOnly = (
+          currentProfile?.careerLogoUrl ||
+          currentProfile?.facultyImageUrl ||
+          ''
+        ).trim();
+        const needsLogoOnly =
+          (!currentLogoOnly ||
+            isDefaultFacultyLogoUrl(currentLogoOnly) ||
+            isAutoGeneratedCareerLogoUrl(currentLogoOnly)) &&
+          Boolean(visualOnly.autoCareerLogoUrl) &&
+          currentLogoOnly !== visualOnly.autoCareerLogoUrl;
+        if (needsFacultySync || needsLogoOnly) {
+          commitWorkspace((prev) => ({
+            ...prev,
+            profile: {
+              ...prev.profile,
+              ...(needsFacultySync ? { facultyName: visualOnly.facultyDefault } : {}),
+              ...(needsLogoOnly
+                ? {
+                    facultyImageUrl: visualOnly.autoCareerLogoUrl,
+                    careerLogoUrl: visualOnly.autoCareerLogoUrl,
+                  }
+                : {}),
+            },
+          }));
+        }
+      }
+      return;
+    }
 
     const cov = computeFacultyCoursesCoverage(uid, currentCourses, plan);
     const planSeedByNorm = new Map(
@@ -905,12 +1051,29 @@ function AuthenticatedWorkspace({
     const shouldRefreshPensumCheck =
       !currentPensumCheck ||
       currentPensumCheck.courses.length === 0 ||
+      !isSameCheckCareer ||
       (isSameCheckCareer && currentPensumCheck.courses.length < uniquePlanSeeds.length);
+
+    const expectedFaculty =
+      (upgradedVisual.facultyDefault && upgradedVisual.facultyDefault !== 'UNAH'
+        ? upgradedVisual.facultyDefault
+        : '') || plan.faculty;
+    const needsProfileCareerOrFaculty =
+      !currentProfile?.careerName ||
+      currentProfile.careerName === 'Carrera UNAH' ||
+      !currentProfile?.facultyName?.trim() ||
+      (Boolean(expectedFaculty) &&
+        normalizeCheckCareer(currentProfile.facultyName) !== normalizeCheckCareer(expectedFaculty));
+    const shouldUpdateLogo =
+      (shouldUpgradeLegacyLogo || isDefaultFacultyLogoUrl(currentLogo) || needsProfileCareerOrFaculty) &&
+      Boolean(upgradedVisual.autoCareerLogoUrl) &&
+      currentLogo !== upgradedVisual.autoCareerLogoUrl;
 
     if (
       cov.missingCount > 0 ||
       needsPrereqRefresh ||
-      shouldUpgradeLegacyLogo ||
+      needsProfileCareerOrFaculty ||
+      shouldUpdateLogo ||
       shouldRefreshPensumCheck
     ) {
       commitWorkspace((prev) => {
@@ -922,7 +1085,7 @@ function AuthenticatedWorkspace({
                 prev.profile.careerName && prev.profile.careerName !== 'Carrera UNAH'
                   ? prev.profile.careerName
                   : plan.careerName,
-              facultyName: prev.profile.facultyName || plan.faculty,
+              facultyName: expectedFaculty || prev.profile.facultyName || plan.faculty,
               courses: deduplicatePensumCopyCourses(
                 uniquePlanSeeds.map((seed) => ({
                   code: seed.code.trim().toUpperCase().slice(0, 24),
@@ -955,8 +1118,8 @@ function AuthenticatedWorkspace({
               prev.profile.careerName && prev.profile.careerName !== 'Carrera UNAH'
                 ? prev.profile.careerName
                 : plan.careerName,
-            facultyName: prev.profile.facultyName || plan.faculty,
-            ...(shouldUpgradeLegacyLogo && upgradedVisual.autoCareerLogoUrl
+            facultyName: expectedFaculty || prev.profile.facultyName || plan.faculty,
+            ...(shouldUpdateLogo && upgradedVisual.autoCareerLogoUrl
               ? {
                   facultyImageUrl: upgradedVisual.autoCareerLogoUrl,
                   careerLogoUrl: upgradedVisual.autoCareerLogoUrl,
@@ -966,7 +1129,15 @@ function AuthenticatedWorkspace({
         };
       });
     }
-  }, [profileReady, uid, commitWorkspace]);
+  }, [
+    profileReady,
+    uid,
+    courses.length,
+    profile?.careerName,
+    profile?.facultyName,
+    profile?.careerLogoUrl,
+    commitWorkspace,
+  ]);
 
   const activeFacultyPlan = useMemo(
     () =>
@@ -1527,9 +1698,13 @@ function AuthenticatedWorkspace({
               trayectoriaAvatarMode: prev.profile.trayectoriaAvatarMode || 'carnet',
             }
           : {}),
-        ...(nextCareer ? { careerName: nextCareer } : qrFacultyPlan ? { careerName: qrFacultyPlan.careerName } : {}),
-        ...(nextFaculty || qrFacultyPlan?.faculty || resolvedVisual.matchedLabel
-          ? { facultyName: nextFaculty || qrFacultyPlan?.faculty || resolvedVisual.matchedLabel }
+        ...(nextCareer && nextCareer !== 'Carrera UNAH'
+          ? { careerName: nextCareer }
+          : qrFacultyPlan
+            ? { careerName: qrFacultyPlan.careerName }
+            : {}),
+        ...(nextFaculty || qrFacultyPlan?.faculty || resolvedVisual.facultyDefault
+          ? { facultyName: nextFaculty || qrFacultyPlan?.faculty || resolvedVisual.facultyDefault }
           : {}),
         ...((!prev.profile.facultyImageUrl ||
           isDefaultFacultyLogoUrl(prev.profile.facultyImageUrl) ||
@@ -1630,16 +1805,32 @@ function AuthenticatedWorkspace({
       }
 
       commitWorkspace((prev) => {
-        const nextCareer = incomingCareer || prev.profile.careerName || 'Carrera UNAH';
-        const nextFaculty = incomingFaculty || prev.profile.facultyName || '';
+        const rawCareer = incomingCareer || prev.profile.careerName || 'Carrera UNAH';
+        const rawFaculty = incomingFaculty || prev.profile.facultyName || '';
+        const matchedPlan = resolveBuiltInFacultyPlan(
+          rawCareer === 'Carrera UNAH' ? '' : rawCareer,
+          rawFaculty,
+          prev.courses
+        );
+        const nextCareer =
+          rawCareer && rawCareer !== 'Carrera UNAH'
+            ? rawCareer
+            : matchedPlan?.careerName || 'Carrera UNAH';
+        const nextFaculty = rawFaculty || matchedPlan?.faculty || '';
         const visual = resolveCareerVisualIdentity(
           nextCareer,
           nextFaculty,
           prev.profile.facultyImageUrl,
           prev.profile.careerLogoUrl
         );
+        const nextCourses = matchedPlan
+          ? mergeFacultyPlanIntoCourses(uid, prev.courses, matchedPlan, {
+              replaceNonSynced: false,
+            }).courses
+          : prev.courses;
         return {
           ...prev,
+          courses: nextCourses,
           profile: {
             ...prev.profile,
             displayName: nextResolvedName,
@@ -1652,7 +1843,7 @@ function AuthenticatedWorkspace({
               sanitizeInstitutionalEmail(prev.profile.institutionalEmail) ||
               sanitizeInstitutionalEmail(session.email),
             careerName: nextCareer,
-            facultyName: nextFaculty || visual.matchedLabel || prev.profile.facultyName,
+            facultyName: nextFaculty || visual.facultyDefault || prev.profile.facultyName,
             ...((!prev.profile.facultyImageUrl ||
               isDefaultFacultyLogoUrl(prev.profile.facultyImageUrl) ||
               isAutoGeneratedCareerLogoUrl(prev.profile.careerLogoUrl)) &&
@@ -2338,12 +2529,33 @@ function AuthenticatedWorkspace({
 
   const handleShareApp = async () => {
     const shareUrl = 'https://ais-pre-zsmzjhfi4oontdgzrjyh73-559643833209.us-west2.run.app';
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(shareUrl);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const input = document.createElement('textarea');
+        input.value = shareUrl;
+        input.setAttribute('readonly', '');
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(input);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setAppSharedCopied(true);
       window.setTimeout(() => setAppSharedCopied(false), 2500);
-    } catch {
-      setAppSharedCopied(false);
     }
   };
 
@@ -2453,7 +2665,12 @@ function AuthenticatedWorkspace({
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex transition-colors print:bg-white print:block">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 overflow-hidden bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 print:hidden">
+      <aside
+        aria-hidden={sidebarCollapsed}
+        className={`hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 z-30 overflow-hidden bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 transition-transform duration-300 ease-out print:hidden ${
+          sidebarCollapsed ? '-translate-x-full pointer-events-none' : 'translate-x-0'
+        }`}
+      >
         {/* Subtle left-edge warm yellow light reflection */}
         <div
           aria-hidden="true"
@@ -2630,6 +2847,24 @@ function AuthenticatedWorkspace({
           </button>
         </div>
       </aside>
+
+      {/* Desktop Sidebar Collapse/Expand Tab */}
+      <button
+        type="button"
+        onClick={() => setSidebarCollapsed((prev) => !prev)}
+        aria-label={sidebarCollapsed ? 'Mostrar menú principal' : 'Ocultar menú principal'}
+        aria-expanded={!sidebarCollapsed}
+        title={sidebarCollapsed ? 'Mostrar menú principal' : 'Ocultar menú principal'}
+        className={`hidden md:flex print:hidden fixed top-1/2 -translate-y-1/2 z-40 items-center justify-center w-5 h-14 rounded-r-xl border border-l-0 border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-slate-900/75 backdrop-blur-xl text-slate-600 dark:text-slate-300 hover:w-6 hover:text-slate-950 dark:hover:text-white hover:bg-white/95 dark:hover:bg-slate-800/90 shadow-[4px_0_16px_-6px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[4px_0_18px_-4px_rgba(2,6,23,0.65),inset_0_1px_0_rgba(255,255,255,0.18)] transition-[left,width,background-color,color,box-shadow] duration-300 ease-out focus-visible:outline-2 focus-visible:outline-sky-500 focus-visible:outline-offset-2 cursor-pointer ${
+          sidebarCollapsed ? 'left-0' : 'left-64'
+        }`}
+      >
+        {sidebarCollapsed ? (
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        )}
+      </button>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
@@ -2813,41 +3048,32 @@ function AuthenticatedWorkspace({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 md:pl-64 flex flex-col min-w-0 print:pl-0 print:block">
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30 print:hidden">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Abrir menú"
-              className="md:hidden p-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-                <span className="truncate">{profile?.careerName || 'UNAH'}</span>
-                {resolveStudentDisplayName([profile?.displayName, session.displayName], session.email) && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate font-medium text-slate-700 dark:text-slate-200 max-w-[160px] sm:max-w-[260px]">
-                      {resolveStudentDisplayName([profile?.displayName, session.displayName], session.email)}
-                    </span>
-                  </>
-                )}
-                <span aria-hidden="true">/</span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{tabTitle}</span>
-              </div>
-            </div>
-          </div>
+      <div
+        className={`flex-1 flex flex-col min-w-0 md:transition-[padding-left] md:duration-300 md:ease-out print:pl-0 print:block ${
+          sidebarCollapsed ? 'md:pl-0' : 'md:pl-64'
+        }`}
+      >
+        <header className="bg-white/75 dark:bg-slate-950/70 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800/70 px-3 sm:px-6 py-3 flex items-center gap-2.5 sticky top-0 z-30 print:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Abrir menú"
+            className="md:hidden shrink-0 p-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div
+            role="toolbar"
+            aria-label="Acciones principales"
+            className="liquid-glass-bar w-full flex-1 justify-between overflow-x-auto no-scrollbar"
+          >
             <button
               type="button"
               onClick={onToggleTheme}
               aria-label={isDark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
               title={isDark ? 'Tema Claro' : 'Tema Oscuro'}
-              className="group inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+              className="liquid-glass-btn group flex-1"
             >
               {isDark ? (
                 <Sun className="w-3.5 h-3.5 text-amber-400 transition-transform duration-300 group-hover:rotate-45" />
@@ -2857,42 +3083,57 @@ function AuthenticatedWorkspace({
               <span className="hidden sm:inline">{isDark ? 'Claro' : 'Oscuro'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('account_statement')}
-              title="Abrir Estado de Cuenta y Matrículas"
-              className={`group inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'account_statement'
-                  ? 'bg-slate-900 dark:bg-sky-600 text-white border-slate-900 dark:border-sky-600'
-                  : 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/70'
-              }`}
-            >
-              <ReceiptText className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
-              <span className="hidden sm:inline">Estado de Cuenta</span>
-            </button>
-
-            <div className="hidden sm:block">
-              <PWAInstallButton compact />
-            </div>
+            <span className="liquid-glass-divider" aria-hidden="true" />
 
             <button
               type="button"
               onClick={() => void handleShareApp()}
-              title="Copiar enlace público de la app"
-              className="group hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              title={appSharedCopied ? 'Enlace copiado' : 'Copiar enlace público de la app'}
+              aria-label={appSharedCopied ? 'Enlace copiado' : 'Compartir'}
+              className="liquid-glass-btn group flex-1"
             >
               {appSharedCopied ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               ) : (
                 <Share2 className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
               )}
-              <span>{appSharedCopied ? 'Copiado' : 'Compartir'}</span>
+              <span className="hidden sm:inline">{appSharedCopied ? 'Copiado' : 'Compartir'}</span>
             </button>
+
+            <span className="liquid-glass-divider hidden sm:block" aria-hidden="true" />
+
+            <div className="hidden sm:flex flex-1 items-center min-w-0">
+              <PWAInstallButton compact variant="glass" />
+            </div>
+
+            <span className="liquid-glass-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('account_statement');
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              title="Abrir Estado de Cuenta y Matrículas"
+              aria-label="Estado de Cuenta"
+              aria-pressed={activeTab === 'account_statement'}
+              className={`liquid-glass-btn group flex-1 ${
+                activeTab === 'account_statement'
+                  ? 'liquid-glass-btn-active'
+                  : 'liquid-glass-btn-accent'
+              }`}
+            >
+              <ReceiptText className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
+              <span className="hidden sm:inline">Estado de Cuenta</span>
+            </button>
+
+            <span className="liquid-glass-divider" aria-hidden="true" />
 
             <button
               type="button"
               onClick={() => setUnahLinkTab('credentials')}
-              className="group inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              title={profile?.unahLinked ? 'Sincronizar UNAH' : 'Vincular UNAH'}
+              className="liquid-glass-btn group flex-1"
             >
               <RefreshCw className="w-3.5 h-3.5 transition-transform duration-300 group-hover:rotate-180" />
               <span className="hidden sm:inline">
@@ -2900,13 +3141,15 @@ function AuthenticatedWorkspace({
               </span>
             </button>
 
+            <span className="liquid-glass-divider" aria-hidden="true" />
+
             <button
               type="button"
               onClick={() => setUploadModalOpen(true)}
-              className="group inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="liquid-glass-btn liquid-glass-btn-primary group flex-1 px-3.5"
             >
               <Upload className="w-3.5 h-3.5 transition-transform duration-200 group-hover:-translate-y-0.5" />
-              Subir Pensum
+              <span>Subir Pensum</span>
             </button>
           </div>
         </header>
@@ -2987,6 +3230,7 @@ function AuthenticatedWorkspace({
               profile={profile}
               fallbackDisplayName={session.displayName}
               courses={courses}
+              pensumCourses={facultyCoverage.effectiveCourses}
               plans={plans}
               stats={stats}
               isDark={isDark}
@@ -3008,6 +3252,7 @@ function AuthenticatedWorkspace({
               onUploadCarnetImage={handleUploadCarnetImage}
               onSaveArt140={handleSaveArt140}
               onSyncVoae={handleSyncVoae}
+              getAuthHeaders={getAuthHeaders}
             />
           ) : activeTab === 'grades' ? (
             <GradesView
@@ -3282,7 +3527,10 @@ function UnahScoreApp() {
     useState<UnifiedUnahExtractionPayload | null>(null);
 
   useEffect(() => {
-    fetch('/api/unah/institutional-session', { credentials: 'same-origin' })
+    fetch('/api/unah/institutional-session', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    })
       .then((r) => (r.ok ? r.json() : { authenticated: false }))
       .then(
         (data: {

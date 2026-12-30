@@ -2,7 +2,8 @@ import { jsPDF } from 'jspdf';
 import type { VoaeActivitySummary } from '../components/Art140Card';
 import { EMPTY_ART140_HOURS, type Art140Areas, type UserProfile } from '../types/academic';
 import { resolveStatementHeaderIdentity } from './accountStatementPdf';
-import { isCompletedVoaeActivity } from './voaeFilter';
+import { drawSunWatermarkOnAllPages, loadSunWatermarkDataUrl } from './pdfWatermark';
+import { isCompletedVoaeActivity, isExcludedNonVoaeActivity } from './voaeFilter';
 
 export { isCompletedVoaeActivity };
 
@@ -184,7 +185,13 @@ export async function exportArt140HistoryPdf(params: {
   activities?: VoaeActivitySummary[];
 }): Promise<void> {
   const { profile, fallbackDisplayName } = params;
-  const allActivities = Array.isArray(params.activities) ? params.activities : [];
+  const rawInputActivities = Array.isArray(params.activities) ? params.activities : [];
+  const removedNonVoaeActivities = rawInputActivities.filter((act) =>
+    isExcludedNonVoaeActivity(act)
+  );
+  const allActivities = rawInputActivities.filter(
+    (act) => !isExcludedNonVoaeActivity(act)
+  );
   const completedActivities = allActivities.filter(isCompletedVoaeActivity);
   const excludedActivitiesCount = Math.max(0, allActivities.length - completedActivities.length);
   const completedActivitiesHoursSum = completedActivities.reduce(
@@ -193,16 +200,50 @@ export async function exportArt140HistoryPdf(params: {
   );
 
   const rawResolvedHours: Art140Areas = params.hours ?? profile?.art140Hours ?? EMPTY_ART140_HOURS;
+  const sanitizedRawHours: Art140Areas = {
+    cientifico: Math.max(0, Math.round(Number(rawResolvedHours.cientifico) || 0)),
+    cultural: Math.max(0, Math.round(Number(rawResolvedHours.cultural) || 0)),
+    deportivo: Math.max(0, Math.round(Number(rawResolvedHours.deportivo) || 0)),
+    social: Math.max(0, Math.round(Number(rawResolvedHours.social) || 0)),
+  };
   const rawResolvedSum =
-    Math.max(0, Math.round(Number(rawResolvedHours.cientifico) || 0)) +
-    Math.max(0, Math.round(Number(rawResolvedHours.cultural) || 0)) +
-    Math.max(0, Math.round(Number(rawResolvedHours.deportivo) || 0)) +
-    Math.max(0, Math.round(Number(rawResolvedHours.social) || 0));
+    sanitizedRawHours.cientifico +
+    sanitizedRawHours.cultural +
+    sanitizedRawHours.deportivo +
+    sanitizedRawHours.social;
+
+  let adjustedHours: Art140Areas = { ...sanitizedRawHours };
+  const removedSum = removedNonVoaeActivities.reduce(
+    (sum, act) => sum + Math.max(0, Math.round(Number(act.hours) || 0)),
+    0
+  );
+  if (
+    removedNonVoaeActivities.length > 0 &&
+    removedSum > 0 &&
+    rawResolvedSum === completedActivitiesHoursSum + removedSum
+  ) {
+    const removedByArea = deriveAreaHoursFromActivities(removedNonVoaeActivities);
+    let excess = removedSum;
+    for (const key of ['cientifico', 'cultural', 'deportivo', 'social'] as const) {
+      if (excess <= 0) break;
+      const deduct = Math.min(adjustedHours[key], removedByArea[key], excess);
+      if (deduct > 0) {
+        adjustedHours[key] -= deduct;
+        excess -= deduct;
+      }
+    }
+  }
+
+  const adjustedSum =
+    adjustedHours.cientifico +
+    adjustedHours.cultural +
+    adjustedHours.deportivo +
+    adjustedHours.social;
 
   const resolvedHours: Art140Areas =
-    rawResolvedSum === 0 && completedActivities.length > 0
+    adjustedSum === 0 && completedActivities.length > 0
       ? deriveAreaHoursFromActivities(completedActivities)
-      : rawResolvedHours;
+      : adjustedHours;
 
   const areaRows: Art140AreaSummaryRow[] = [
     {
@@ -280,7 +321,7 @@ export async function exportArt140HistoryPdf(params: {
   const bannerLogoSize = 22;
   const bannerLogoX = pageWidth - margin - bannerLogoSize;
   const bannerLogoY = 6;
-  const [careerLogoLoaded, unahWhiteLogoLoaded] = await Promise.all([
+  const [careerLogoLoaded, unahWhiteLogoLoaded, sunWatermark] = await Promise.all([
     loadFirstAvailableLogo([
       resolvedCareerLogoUrl,
       careerVisual.autoCareerLogoUrl,
@@ -291,6 +332,7 @@ export async function exportArt140HistoryPdf(params: {
       preferPng: true,
       preserveTransparency: true,
     }),
+    loadSunWatermarkDataUrl(0.24),
   ]);
 
   let logosLeftEdgeX = bannerLogoX;
@@ -869,6 +911,8 @@ export async function exportArt140HistoryPdf(params: {
       { align: 'center', maxWidth: contentWidth }
     );
   }
+
+  drawSunWatermarkOnAllPages(doc, sunWatermark);
 
   const acctFile = (profile?.studentAccountNumber || 'unah').replace(
     /[^0-9a-zA-Z_-]/g,

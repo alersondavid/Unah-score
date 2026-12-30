@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   BookMarked,
@@ -379,9 +380,9 @@ export function PensumUploadModal({
   const specialCount =
     previewCourses?.filter((c) => c.courseType && c.courseType !== 'asignatura').length ?? 0;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[100] bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="pensum-modal-title"
@@ -999,6 +1000,7 @@ export function PensumUploadModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

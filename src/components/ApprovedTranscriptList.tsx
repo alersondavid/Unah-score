@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
-import { Download, Eye, FileDown, Loader2, RefreshCw } from 'lucide-react';
+import { Eye, FileDown, Loader2, RefreshCw } from 'lucide-react';
 import {
   formatHonduranIdentityNumber,
   resolveStudentDisplayName,
@@ -21,6 +21,7 @@ import {
   calculateUnahGlobalIndex,
   calculateUnahWeightedIndex,
 } from '../utils/unahIndexFormula';
+import { drawSunWatermarkOnAllPages, loadSunWatermarkDataUrl } from '../utils/pdfWatermark';
 
 interface ApprovedTranscriptListProps {
   profile: UserProfile | null;
@@ -228,61 +229,6 @@ export function ApprovedTranscriptList({
     };
   }, [visibleCourses, groupedSections, selectedPeriod, profile?.historicalFailedAttempts]);
 
-  const handleExportCsv = () => {
-    const headers = [
-      'No.',
-      'Estudiante',
-      'Identidad',
-      'Cuenta',
-      'CorreoInstitucional',
-      'Codigo',
-      'Asignatura',
-      'Tipo',
-      'UV',
-      'Anio',
-      'Periodo',
-      'Calificacion',
-      'Observacion',
-    ];
-    const escapeCsv = (val: string | number) => {
-      const s = String(val ?? '');
-      if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-        return `"${s.replace(/"/g, '""')}"`;
-      }
-      return s;
-    };
-
-    const rows = visibleCourses.map((c, idx) => [
-      idx + 1,
-      resolvedStudentName,
-      resolvedIdentityNumber || 'No registrada',
-      profile?.studentAccountNumber || 'No registrada',
-      resolvedInstitutionalEmail || 'No registrado',
-      c.code,
-      c.name,
-      getCourseTypeLabel(c.courseType),
-      c.uv,
-      extractApprovalYear(c.approvedPeriod || resolvedPeriodLabel),
-      c.approvedPeriod || resolvedPeriodLabel,
-      c.grade,
-      'APR',
-    ]);
-
-    const csvContent =
-      '\uFEFF' +
-      [headers, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'listado_notas_aprobadas_unah.csv';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
   const resolveProxiedImageUrl = (rawUrl: string): string => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return '';
@@ -382,7 +328,7 @@ export function ApprovedTranscriptList({
       const bannerLogoSize = 22;
       const bannerLogoX = pageWidth - margin - bannerLogoSize;
       const bannerLogoY = 6;
-      const [careerLogoLoaded, unahWhiteLogoLoaded] = await Promise.all([
+      const [careerLogoLoaded, unahWhiteLogoLoaded, sunWatermark] = await Promise.all([
         loadFirstAvailableLogo([
           resolvedCareerLogoUrl,
           careerVisual.autoCareerLogoUrl,
@@ -393,6 +339,7 @@ export function ApprovedTranscriptList({
           preferPng: true,
           preserveTransparency: true,
         }),
+        loadSunWatermarkDataUrl(0.24),
       ]);
 
       let logosLeftEdgeX = bannerLogoX;
@@ -715,6 +662,8 @@ export function ApprovedTranscriptList({
         );
       }
 
+      drawSunWatermarkOnAllPages(doc, sunWatermark);
+
       const acctFile = (profile?.studentAccountNumber || 'unah').replace(/[^0-9a-zA-Z_-]/g, '');
       doc.save(`historial_clases_aprobadas_${acctFile || 'unah'}.pdf`);
     } finally {
@@ -825,14 +774,6 @@ export function ApprovedTranscriptList({
                 <FileDown className="w-3.5 h-3.5" />
               )}
               Descargar Historial PDF
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              CSV
             </button>
             <button
               type="button"

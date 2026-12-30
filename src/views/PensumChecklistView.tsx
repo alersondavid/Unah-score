@@ -8,9 +8,8 @@ import {
   ClipboardCheck,
   Clock,
   Download,
-  FileSpreadsheet,
-  GitBranch,
   Lock,
+  LockOpen,
   Pencil,
   Plus,
   RefreshCw,
@@ -83,9 +82,7 @@ export function PensumChecklistView({
   onSyncMissingFacultyCourses,
   onDeduplicateCourses,
 }: PensumChecklistViewProps) {
-  const [subMenu, setSubMenu] = useState<PensumSubMenu>(() =>
-    pensumCheckActivatedSeq > 0 ? 'pensum_check' : 'general'
-  );
+  const [subMenu, setSubMenu] = useState<PensumSubMenu>('pensum_check');
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | CourseType>('all');
   const [statusFilter, setStatusFilter] = useState<
@@ -396,46 +393,6 @@ export function PensumChecklistView({
     });
   };
 
-  const handleExportCsv = () => {
-    const headers = [
-      'Bloque',
-      'Codigo',
-      'Nombre',
-      'Tipo',
-      'UV',
-      'Estado',
-      'NotaOficial',
-      'Periodo',
-      'Requisitos',
-    ];
-    const rows = effectiveCourses.map((c) => {
-      const status = c.approved
-        ? 'Aprobada'
-        : isCourseInProgress(c)
-          ? 'En Curso'
-          : 'Por Cursar';
-      return [
-        c.blockOrder,
-        c.code,
-        `"${c.name.replace(/"/g, '""')}"`,
-        getCourseTypeLabel(c.courseType),
-        c.uv,
-        status,
-        c.grade > 0 ? c.grade : '',
-        `"${(c.approvedPeriod || '').replace(/"/g, '""')}"`,
-        `"${c.prerequisites.join(', ')}"`,
-      ].join(',');
-    });
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `pensum-${(profile?.careerName || 'unah').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-
   const handleExportJson = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
@@ -577,14 +534,6 @@ export function PensumChecklistView({
           )}
           <button
             type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            CSV
-          </button>
-          <button
-            type="button"
             onClick={handleExportJson}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
           >
@@ -610,26 +559,13 @@ export function PensumChecklistView({
         </div>
       )}
 
-      {/* Sub-menu inside Control de Pensum: Control General vs Pensum Check ✓ */}
+      {/* Sub-menu inside Control de Pensum: Pensum Check ✓, Clases que Desbloquean, Control General */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Submenús de Control de Pensum"
           className="inline-flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subMenu === 'general'}
-            onClick={() => setSubMenu('general')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              subMenu === 'general'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            Control General ({counts.total})
-          </button>
           <button
             type="button"
             role="tab"
@@ -655,8 +591,25 @@ export function PensumChecklistView({
                 : 'text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
             }`}
           >
-            <GitBranch className="w-3.5 h-3.5" />
+            <LockOpen
+              className={`w-3.5 h-3.5 ${
+                subMenu === 'unlocks' ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            />
             Clases que Desbloquean ({unlockSummary.totalUnlocking})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subMenu === 'general'}
+            onClick={() => setSubMenu('general')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              subMenu === 'general'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Control General ({counts.total})
           </button>
         </div>
 
@@ -675,8 +628,8 @@ export function PensumChecklistView({
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center shrink-0">
-                  <GitBranch className="w-5 h-5 text-indigo-700 dark:text-indigo-400" />
+                <div className="w-10 h-10 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0">
+                  <LockOpen className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -841,8 +794,18 @@ export function PensumChecklistView({
                                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               ) : inProg ? (
                                 <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                              ) : c.prerequisites.some(
+                                  (req) => !approvedNormCodes.has(normalizeCodeKey(req))
+                                ) ? (
+                                <Lock
+                                  className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0"
+                                  aria-label="Clase bloqueada"
+                                />
                               ) : (
-                                <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+                                <LockOpen
+                                  className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                  aria-label="Clase desbloqueada"
+                                />
                               )}
                               <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
                                 {c.code}
@@ -924,6 +887,12 @@ export function PensumChecklistView({
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                               {item.directCourses.map((child) => {
                                 const childInProg = isCourseInProgress(child);
+                                const childLocked =
+                                  !child.approved &&
+                                  !childInProg &&
+                                  child.prerequisites.some(
+                                    (req) => !approvedNormCodes.has(normalizeCodeKey(req))
+                                  );
                                 return (
                                   <button
                                     key={`${item.normCode}-dir-${child.id}`}
@@ -951,19 +920,37 @@ export function PensumChecklistView({
                                       </div>
                                     </div>
                                     <span
-                                      className={`text-[10px] font-semibold shrink-0 ${
+                                      className={`inline-flex items-center gap-1 text-[10px] font-semibold shrink-0 ${
                                         child.approved
                                           ? 'text-emerald-700 dark:text-emerald-400'
                                           : childInProg
                                             ? 'text-sky-700 dark:text-sky-400'
-                                            : 'text-slate-500 dark:text-slate-400'
+                                            : childLocked
+                                              ? 'text-rose-600 dark:text-rose-400'
+                                              : 'text-emerald-600 dark:text-emerald-400'
                                       }`}
                                     >
-                                      {child.approved
-                                        ? 'Aprobada'
-                                        : childInProg
-                                          ? 'En curso'
-                                          : 'Pendiente'}
+                                      {child.approved ? (
+                                        <>
+                                          <CheckCircle2 className="w-3.5 h-3.5" />
+                                          Aprobada
+                                        </>
+                                      ) : childInProg ? (
+                                        <>
+                                          <Clock className="w-3.5 h-3.5" />
+                                          En curso
+                                        </>
+                                      ) : childLocked ? (
+                                        <>
+                                          <Lock className="w-3.5 h-3.5" />
+                                          Bloqueada
+                                        </>
+                                      ) : (
+                                        <>
+                                          <LockOpen className="w-3.5 h-3.5" />
+                                          Desbloqueada
+                                        </>
+                                      )}
                                     </span>
                                   </button>
                                 );
@@ -979,6 +966,12 @@ export function PensumChecklistView({
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                                 {item.indirectCourses.map((child) => {
                                   const childInProg = isCourseInProgress(child);
+                                  const childLocked =
+                                    !child.approved &&
+                                    !childInProg &&
+                                    child.prerequisites.some(
+                                      (req) => !approvedNormCodes.has(normalizeCodeKey(req))
+                                    );
                                   return (
                                     <button
                                       key={`${item.normCode}-ind-${child.id}`}
@@ -998,19 +991,37 @@ export function PensumChecklistView({
                                         </p>
                                       </div>
                                       <span
-                                        className={`text-[10px] font-semibold shrink-0 ${
+                                        className={`inline-flex items-center gap-1 text-[10px] font-semibold shrink-0 ${
                                           child.approved
                                             ? 'text-emerald-700 dark:text-emerald-400'
                                             : childInProg
                                               ? 'text-sky-700 dark:text-sky-400'
-                                              : 'text-slate-500 dark:text-slate-400'
+                                              : childLocked
+                                                ? 'text-rose-600 dark:text-rose-400'
+                                                : 'text-emerald-600 dark:text-emerald-400'
                                         }`}
                                       >
-                                        {child.approved
-                                          ? 'Aprobada'
-                                          : childInProg
-                                            ? 'En curso'
-                                            : 'Pendiente'}
+                                        {child.approved ? (
+                                          <>
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            Aprobada
+                                          </>
+                                        ) : childInProg ? (
+                                          <>
+                                            <Clock className="w-3.5 h-3.5" />
+                                            En curso
+                                          </>
+                                        ) : childLocked ? (
+                                          <>
+                                            <Lock className="w-3.5 h-3.5" />
+                                            Bloqueada
+                                          </>
+                                        ) : (
+                                          <>
+                                            <LockOpen className="w-3.5 h-3.5" />
+                                            Desbloqueada
+                                          </>
+                                        )}
                                       </span>
                                     </button>
                                   );
@@ -1176,6 +1187,12 @@ export function PensumChecklistView({
                       {entries.map((entry) => {
                         const isChecked = entry.status === 'checked';
                         const isInProg = entry.status === 'in_progress';
+                        const isLocked =
+                          !isChecked &&
+                          !isInProg &&
+                          (entry.copy.prerequisites || []).some(
+                            (req) => !approvedNormCodes.has(normalizeCodeKey(req))
+                          );
 
                         return (
                           <div
@@ -1195,20 +1212,34 @@ export function PensumChecklistView({
                                   size="sm"
                                 />
                                 <span
-                                  aria-label={isChecked ? 'Clase aprobada' : 'Pendiente'}
+                                  aria-label={
+                                    isChecked
+                                      ? 'Clase aprobada'
+                                      : isInProg
+                                        ? 'En curso'
+                                        : isLocked
+                                          ? 'Clase bloqueada'
+                                          : 'Clase desbloqueada'
+                                  }
                                   className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
                                     isChecked
                                       ? 'bg-emerald-600 border-emerald-700 text-white'
                                       : isInProg
                                         ? 'bg-sky-100 dark:bg-sky-950/60 border-sky-400 text-sky-700 dark:text-sky-300'
-                                        : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600'
+                                        : isLocked
+                                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400'
+                                          : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400'
                                   }`}
                                 >
                                   {isChecked ? (
                                     <Check className="w-3.5 h-3.5 stroke-[3]" />
                                   ) : isInProg ? (
                                     <Clock className="w-3 h-3" />
-                                  ) : null}
+                                  ) : isLocked ? (
+                                    <Lock className="w-3 h-3" />
+                                  ) : (
+                                    <LockOpen className="w-3 h-3" />
+                                  )}
                                 </span>
 
                                 <span
@@ -1515,9 +1546,15 @@ export function PensumChecklistView({
                               ) : inProg ? (
                                 <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                               ) : unmetReqs.length > 0 ? (
-                                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <Lock
+                                  className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0"
+                                  aria-label="Clase bloqueada"
+                                />
                               ) : (
-                                <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0" />
+                                <LockOpen
+                                  className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                  aria-label="Clase desbloqueada"
+                                />
                               )}
                               <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
                                 {c.code}

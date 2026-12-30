@@ -1,5 +1,4 @@
-import type { ChangeEvent } from 'react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -8,6 +7,8 @@ import {
   CalendarRange,
   CheckCircle2,
   Compass,
+  Download,
+  FileDown,
   FileSpreadsheet,
   GraduationCap,
   HelpCircle,
@@ -19,9 +20,11 @@ import {
   Maximize2,
   ReceiptText,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Target,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -56,10 +59,18 @@ import {
   type StudyPlanPeriod,
   type UserProfile,
 } from '../types/academic';
-import { compressImageFileToDataUrl } from '../utils/imageCompression';
+import {
+  downloadCarnetPdf,
+  downloadCarnetPng,
+  renderCarnetThumbnailPngDataUrl,
+  shareCarnetPng,
+  type CarnetExportData,
+} from '../utils/carnetExport';
 import {
   getCourseUnmetPrerequisites,
+  getDefaultNextPeriodFromCourses,
   getPendingCoursesForPlan,
+  normalizeCodeKey,
 } from '../utils/studyPlanGenerator';
 
 export type OverviewNavTab =
@@ -79,6 +90,7 @@ interface OverviewViewProps {
   profile: UserProfile | null;
   fallbackDisplayName?: string;
   courses: CourseRecord[];
+  pensumCourses?: CourseRecord[];
   plans: StudyPlanPeriod[];
   stats: AcademicStats;
   isDark: boolean;
@@ -106,12 +118,14 @@ interface OverviewViewProps {
   onSyncVoae: (input?: SyncVoaeInput) => Promise<SyncVoaeResponse>;
   voaeActivities?: VoaeActivitySummary[];
   accountStatementEntries?: AccountStatementEntry[];
+  getAuthHeaders?: () => Promise<Record<string, string>>;
 }
 
 export function OverviewView({
   profile,
   fallbackDisplayName,
   courses,
+  pensumCourses,
   plans,
   stats,
   isDark,
@@ -125,15 +139,41 @@ export function OverviewView({
   onOpenGradeModal,
   onPromoteInProgress,
   onAutoSyncCarnet,
-  onUploadCarnetImage,
   voaeActivities,
   accountStatementEntries = [],
+  getAuthHeaders,
 }: OverviewViewProps) {
   const [syncingCarnet, setSyncingCarnet] = useState(false);
-  const [uploadingCarnet, setUploadingCarnet] = useState(false);
   const [carnetNote, setCarnetNote] = useState<{ found: boolean; text: string } | null>(null);
   const [carnetLightboxOpen, setCarnetLightboxOpen] = useState(false);
   const [carnetLightboxMode, setCarnetLightboxMode] = useState<'digital' | 'back' | 'original'>('digital');
+  const [exportingCarnetAction, setExportingCarnetAction] = useState<
+    null | 'png-front' | 'png-back' | 'pdf' | 'share' | 'apple-wallet'
+  >(null);
+  const [showWalletGuide, setShowWalletGuide] = useState(false);
+  const [appleWalletConfigured, setAppleWalletConfigured] = useState<boolean | null>(null);
+  const [carnetExportMessage, setCarnetExportMessage] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!carnetLightboxOpen) return;
+    let cancelled = false;
+    void fetch('/api/carnet/apple-wallet-status', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { configured?: boolean } | null) => {
+        if (!cancelled && data && typeof data.configured === 'boolean') {
+          setAppleWalletConfigured(data.configured);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAppleWalletConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [carnetLightboxOpen]);
 
   const currentPeriodLabel = useMemo(() => {
     const active = courses.find((c) => isCourseInProgress(c) && c.approvedPeriod?.trim());
@@ -174,40 +214,6 @@ export function OverviewView({
       });
     } finally {
       setSyncingCarnet(false);
-    }
-  };
-
-  const handleDirectCarnetFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCarnetNote(null);
-    setUploadingCarnet(true);
-    try {
-      const compressed = await compressImageFileToDataUrl(file, 640);
-      if (onUploadCarnetImage) {
-        const extracted = await onUploadCarnetImage(compressed);
-        const bits: string[] = [];
-        if (extracted?.studentName) bits.push(extracted.studentName);
-        if (extracted?.identityNumber) bits.push(`DNI ${extracted.identityNumber}`);
-        if (extracted?.institutionalEmail) bits.push(extracted.institutionalEmail);
-        setCarnetNote({
-          found: true,
-          text:
-            bits.length > 0
-              ? `Credencial guardada y datos extraídos: ${bits.join(' · ')}.`
-              : 'Imagen de credencial guardada en tu cuenta.',
-        });
-      } else {
-        openCarnetConfig();
-      }
-    } catch (err) {
-      setCarnetNote({
-        found: false,
-        text: err instanceof Error ? err.message : 'No se pudo cargar la imagen del carnet.',
-      });
-    } finally {
-      setUploadingCarnet(false);
-      e.target.value = '';
     }
   };
   const importanceMap = useMemo(
@@ -278,18 +284,127 @@ export function OverviewView({
     })
     .slice(0, 6);
 
-  const recentApproved = courses
-    .filter((c) => c.approved)
-    .slice(-5)
-    .reverse();
-
   const inProgressCount = courses.filter(isCourseInProgress).length;
   const remainingCoursesCount = useMemo(
     () => getPendingCoursesForPlan(courses).length,
     [courses]
   );
-  const nextPlanPeriod = plans[0] ?? null;
-  const courseById = new Map(courses.map((c) => [c.id, c]));
+  const courseById = useMemo(() => {
+    const map = new Map<string, CourseRecord>();
+    if (pensumCourses) {
+      for (const c of pensumCourses) {
+        map.set(c.id, c);
+      }
+    }
+    for (const c of courses) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [courses, pensumCourses]);
+
+  const pendingCoursesForPlan = useMemo(
+    () => getPendingCoursesForPlan(courses),
+    [courses]
+  );
+
+  const pendingIdSet = useMemo(
+    () => new Set(pendingCoursesForPlan.map((c) => c.id)),
+    [pendingCoursesForPlan]
+  );
+
+  const pendingNormSet = useMemo(
+    () => new Set(pendingCoursesForPlan.map((c) => normalizeCodeKey(c.code))),
+    [pendingCoursesForPlan]
+  );
+
+  const nextPlanInfo = useMemo<{ period: StudyPlanPeriod; selectedCourses: CourseRecord[] } | null>(() => {
+    if (plans.length === 0) return null;
+
+    const getSortKey = (label: string): number | null => {
+      const normalized = label.toUpperCase().replace(/\s+/g, ' ').trim();
+      const yearMatch = normalized.match(/\b(20\d{2})\b/);
+      if (!yearMatch) return null;
+      const year = Number(yearMatch[1]);
+      let pacNum = 1;
+      if (/\bIII\s*PAC\b|\bPAC\s*III\b|\b3\s*PAC\b|\bPAC\s*3\b/.test(normalized)) {
+        pacNum = 3;
+      } else if (/\bII\s*PAC\b|\bPAC\s*II\b|\b2\s*PAC\b|\bPAC\s*2\b/.test(normalized)) {
+        pacNum = 2;
+      } else if (/\bI\s*PAC\b|\bPAC\s*I\b|\b1\s*PAC\b|\bPAC\s*1\b/.test(normalized)) {
+        pacNum = 1;
+      }
+      return year * 10 + pacNum;
+    };
+
+    const getPeriodCourses = (period: StudyPlanPeriod): CourseRecord[] => {
+      const seen = new Set<string>();
+      const list: CourseRecord[] = [];
+      for (const cid of period.courseIds) {
+        const c = courseById.get(cid);
+        if (!c) continue;
+        if (c.approved || c.grade >= 65 || isCourseInProgress(c)) continue;
+        const norm = normalizeCodeKey(c.code);
+        if (!pendingIdSet.has(c.id) && !pendingNormSet.has(norm)) continue;
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        list.push(c);
+      }
+      return list;
+    };
+
+    const sorted = [...plans].sort((a, b) => {
+      const ka = getSortKey(a.label);
+      const kb = getSortKey(b.label);
+      if (ka !== null && kb !== null && ka !== kb) return ka - kb;
+      return a.orderIndex - b.orderIndex;
+    });
+
+    const expectedNext = getDefaultNextPeriodFromCourses(courses);
+    const expectedKey = expectedNext.year * 10 + expectedNext.pac;
+
+    const enriched = sorted.map((period) => ({
+      period,
+      sortKey: getSortKey(period.label),
+      selectedCourses: getPeriodCourses(period),
+    }));
+
+    const exactWithCourses = enriched.find(
+      (item) => item.sortKey === expectedKey && item.selectedCourses.length > 0
+    );
+    if (exactWithCourses) {
+      return {
+        period: exactWithCourses.period,
+        selectedCourses: exactWithCourses.selectedCourses,
+      };
+    }
+
+    const upcomingWithCourses = enriched.find(
+      (item) =>
+        item.sortKey !== null &&
+        item.sortKey >= expectedKey &&
+        item.selectedCourses.length > 0
+    );
+    if (upcomingWithCourses) {
+      return {
+        period: upcomingWithCourses.period,
+        selectedCourses: upcomingWithCourses.selectedCourses,
+      };
+    }
+
+    const firstWithCourses = enriched.find((item) => item.selectedCourses.length > 0);
+    if (firstWithCourses) {
+      return {
+        period: firstWithCourses.period,
+        selectedCourses: firstWithCourses.selectedCourses,
+      };
+    }
+
+    const exactEmpty = enriched.find((item) => item.sortKey === expectedKey);
+    const fallback = exactEmpty ?? enriched[0];
+    return fallback
+      ? { period: fallback.period, selectedCourses: fallback.selectedCourses }
+      : null;
+  }, [plans, courses, courseById, pendingIdSet, pendingNormSet]);
 
   const visual = resolveCareerVisualIdentity(
     profile?.careerName,
@@ -301,6 +416,123 @@ export function OverviewView({
   const resolvedFacultyLogoUrl =
     profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl;
 
+  const carnetExportPayload: CarnetExportData = {
+    studentName: resolvedStudentName,
+    studentAccountNumber: profile?.studentAccountNumber,
+    identityNumber: resolvedIdentityNumber,
+    institutionalEmail: resolvedInstitutionalEmail,
+    careerName: profile?.careerName,
+    facultyName: profile?.facultyName || visual.facultyDefault,
+    currentPeriodLabel,
+    carnetImageUrl: profile?.carnetImageUrl,
+    facultyLogoUrl: resolvedFacultyLogoUrl,
+  };
+
+  const handleAddToAppleWallet = async () => {
+    setExportingCarnetAction('apple-wallet');
+    setCarnetExportMessage(null);
+    try {
+      const authHeaders = getAuthHeaders ? await getAuthHeaders() : {};
+      const thumbnailPngDataUrl = await renderCarnetThumbnailPngDataUrl(
+        carnetExportPayload.carnetImageUrl
+      );
+      const resp = await fetch('/api/carnet/apple-wallet-ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          studentName: carnetExportPayload.studentName,
+          studentAccountNumber: carnetExportPayload.studentAccountNumber,
+          identityNumber: carnetExportPayload.identityNumber,
+          institutionalEmail: carnetExportPayload.institutionalEmail,
+          careerName: carnetExportPayload.careerName,
+          facultyName: carnetExportPayload.facultyName,
+          currentPeriodLabel: carnetExportPayload.currentPeriodLabel,
+          thumbnailPngDataUrl,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        configured?: boolean;
+        downloadUrl?: string;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.downloadUrl) {
+        if (resp.status === 503 || data.configured === false) {
+          setAppleWalletConfigured(false);
+          setShowWalletGuide(true);
+        }
+        throw new Error(
+          data.error ||
+            'El servidor aún no tiene certificados oficiales de Apple Developer para emitir pases .pkpass.'
+        );
+      }
+
+      setAppleWalletConfigured(true);
+      setCarnetExportMessage({
+        ok: true,
+        text: 'Abriendo tu carné firmado (.pkpass) para agregarlo a Apple Wallet...',
+      });
+      window.location.assign(data.downloadUrl);
+    } catch (err) {
+      setCarnetExportMessage({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo generar el pase para Apple Wallet.',
+      });
+    } finally {
+      setExportingCarnetAction(null);
+    }
+  };
+
+  const handleExportCarnet = async (action: 'png-front' | 'png-back' | 'pdf' | 'share') => {
+    setExportingCarnetAction(action);
+    setCarnetExportMessage(null);
+    try {
+      if (action === 'png-front') {
+        await downloadCarnetPng(carnetExportPayload, 'front');
+        setCarnetExportMessage({
+          ok: true,
+          text: 'Imagen PNG del frente descargada en alta resolución.',
+        });
+      } else if (action === 'png-back') {
+        await downloadCarnetPng(carnetExportPayload, 'back');
+        setCarnetExportMessage({
+          ok: true,
+          text: 'Imagen PNG del reverso descargada en alta resolución.',
+        });
+      } else if (action === 'pdf') {
+        await downloadCarnetPdf(carnetExportPayload);
+        setCarnetExportMessage({
+          ok: true,
+          text: 'PDF tamaño carné (frente y reverso) descargado correctamente.',
+        });
+      } else {
+        const res = await shareCarnetPng(carnetExportPayload);
+        setCarnetExportMessage({
+          ok: true,
+          text:
+            res === 'shared'
+              ? 'Carné listo para guardar en Fotos, Archivos o Google Wallet.'
+              : 'Carné descargado en PNG listo para guardar en tu billetera virtual.',
+        });
+      }
+    } catch (err) {
+      setCarnetExportMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'No se pudo exportar el carné digital.',
+      });
+    } finally {
+      setExportingCarnetAction(null);
+    }
+  };
+
   const carnetLightbox = carnetLightboxOpen ? (
     <div
       className="fixed inset-0 z-50 bg-slate-900/70 dark:bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
@@ -310,7 +542,7 @@ export function OverviewView({
       onClick={() => setCarnetLightboxOpen(false)}
     >
       <div
-        className="dash-scale-in bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-xl"
+        className="dash-scale-in bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3">
@@ -389,7 +621,7 @@ export function OverviewView({
               identityNumber={resolvedIdentityNumber}
               institutionalEmail={resolvedInstitutionalEmail}
               careerName={profile?.careerName}
-              facultyName={profile?.facultyName || visual.matchedLabel}
+              facultyName={profile?.facultyName || visual.facultyDefault}
               currentPeriodLabel={currentPeriodLabel}
               carnetImageUrl={profile?.carnetImageUrl}
               facultyLogoUrl={resolvedFacultyLogoUrl}
@@ -401,6 +633,129 @@ export function OverviewView({
           </div>
         )}
 
+        {/* Download & Virtual Wallet Section */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              Descargar y Billetera Virtual
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowWalletGuide((v) => !v)}
+              className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+            >
+              {showWalletGuide ? 'Ocultar guía de billetera' : '¿Cómo llevarlo en Apple / Google Wallet?'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exportingCarnetAction !== null}
+              onClick={() => void handleAddToAppleWallet()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-black hover:bg-neutral-800 dark:bg-black dark:border dark:border-white/25 dark:hover:bg-neutral-900 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              {exportingCarnetAction === 'apple-wallet' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wallet className="w-3.5 h-3.5 text-[#ffd200]" />
+              )}
+              Agregar a Apple Wallet
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingCarnetAction !== null}
+              onClick={() => void handleExportCarnet('png-front')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              {exportingCarnetAction === 'png-front' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              Descargar Frente (PNG)
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingCarnetAction !== null}
+              onClick={() => void handleExportCarnet('png-back')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              {exportingCarnetAction === 'png-back' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              Descargar Reverso (PNG)
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingCarnetAction !== null}
+              onClick={() => void handleExportCarnet('pdf')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              {exportingCarnetAction === 'pdf' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5" />
+              )}
+              Descargar PDF (Frente y Reverso)
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingCarnetAction !== null}
+              onClick={() => void handleExportCarnet('share')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60 hover:bg-sky-100/70 dark:hover:bg-sky-950/60 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              {exportingCarnetAction === 'share' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+              Guardar / Compartir
+            </button>
+          </div>
+
+          {carnetExportMessage && (
+            <p
+              className={`text-[11px] font-medium ${
+                carnetExportMessage.ok
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              {carnetExportMessage.text}
+            </p>
+          )}
+
+          {showWalletGuide && (
+            <div className="rounded-lg border border-sky-200/80 dark:border-sky-800/60 bg-white dark:bg-slate-900 p-3 space-y-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p>
+                <strong className="text-slate-900 dark:text-slate-100">iPhone / Apple Wallet:</strong>{' '}
+                {appleWalletConfigured ? (
+                  <>
+                    toca <strong>Agregar a Apple Wallet</strong> desde Safari en tu iPhone para abrir la hoja oficial y guardar tu carné firmado (<code className="font-mono text-[10px]">.pkpass</code>) directamente en la app Wallet.
+                  </>
+                ) : (
+                  <>
+                    la app ya está preparada en el servidor para emitir pases reales <code className="font-mono text-[10px]">.pkpass</code>, pero Apple bloquea cualquier pase que no esté firmado con el certificado oficial de <strong>Apple Developer (Pass Type ID + WWDR)</strong>. Mientras el administrador o la UNAH configuran esos certificados en el servidor, usa <strong>Guardar / Compartir</strong> o <strong>Descargar PDF</strong> para guardarlo en <strong>Fotos</strong> o <strong>Archivos</strong> en tu iPhone.
+                  </>
+                )}
+              </p>
+              <p>
+                <strong className="text-slate-900 dark:text-slate-100">Google Wallet (Android):</strong>{' '}
+                descarga el frente en <strong>PNG</strong>, abre la app <strong>Google Wallet</strong> y selecciona{' '}
+                <em>Agregar a Wallet → Todo lo demás → Foto</em> para llevarlo como pase digital en tu teléfono.
+              </p>
+            </div>
+          )}
+        </div>
+
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
@@ -410,7 +765,7 @@ export function OverviewView({
             }}
             className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
           >
-            Cambiar foto o configurar
+            Facultad / Carnet
           </button>
           <button
             type="button"
@@ -511,7 +866,7 @@ export function OverviewView({
               setCarnetLightboxOpen(true);
             }}
             aria-label="Ampliar carnet estudiantil digital UNAH"
-            className="w-full max-w-[460px] mx-auto text-left hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-sky-500 rounded-xl"
+            className="w-full max-w-[360px] mx-auto text-left hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-sky-500 rounded-xl"
           >
             <UnahDigitalCarnet
               studentName={resolvedStudentName}
@@ -519,7 +874,7 @@ export function OverviewView({
               identityNumber={resolvedIdentityNumber}
               institutionalEmail={resolvedInstitutionalEmail}
               careerName={profile?.careerName}
-              facultyName={profile?.facultyName || visual.matchedLabel}
+              facultyName={profile?.facultyName || visual.facultyDefault}
               currentPeriodLabel={currentPeriodLabel}
               carnetImageUrl={profile?.carnetImageUrl}
               facultyLogoUrl={resolvedFacultyLogoUrl}
@@ -530,7 +885,7 @@ export function OverviewView({
 
           <div className="flex-1 min-w-0 space-y-2 text-center w-full">
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Puedes obtener tu foto automáticamente vinculando tu cuenta desde Sincronización UNAH (Opción 1) o cargar la imagen manualmente desde tu dispositivo (Opción 2).
+              Tu carné digital y fotografía se integran automáticamente al vincular tu cuenta desde Sincronización UNAH.
             </p>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
               {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
@@ -558,27 +913,26 @@ export function OverviewView({
                 </button>
               )}
 
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
-                {uploadingCarnet ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Upload className="w-3.5 h-3.5" />
-                )}
-                Opción 2 · {profile?.carnetImageUrl ? 'Cambiar imagen manual' : 'Cargar imagen manual'}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="sr-only"
-                  onChange={(e) => void handleDirectCarnetFileChange(e)}
-                />
-              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setCarnetExportMessage(null);
+                  setShowWalletGuide(true);
+                  setCarnetLightboxMode('digital');
+                  setCarnetLightboxOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100/70 dark:hover:bg-sky-950/50 rounded-lg cursor-pointer"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                Descargar / Wallet
+              </button>
 
               <button
                 type="button"
                 onClick={openCarnetConfig}
                 className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline-offset-2 hover:underline"
               >
-                URL / Opciones
+                Opciones
               </button>
             </div>
             {carnetNote && (
@@ -604,35 +958,36 @@ export function OverviewView({
       {/* Faculty & Student Credential (Carnet) Split Identity Header */}
       <section className="dash-enter grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Facultad + Carrera */}
-        <div className="dash-card-hover lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            <FacultyEmblem
-              imageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl}
-              facultyName={profile?.facultyName}
-              careerName={profile?.careerName}
-              sizeClass="w-16 h-16 rounded-xl"
-              iconClass="w-7 h-7"
-            />
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+        <div className="dash-card-hover lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-center">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FacultyEmblem
+                  imageUrl={profile?.careerLogoUrl || profile?.facultyImageUrl || visual.logoUrl}
+                  facultyName={profile?.facultyName}
+                  careerName={profile?.careerName}
+                  sizeClass="w-11 h-11 sm:w-12 sm:h-12 rounded-xl"
+                  iconClass="w-6 h-6"
+                />
+                <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 leading-tight">
                   {profile?.careerName || 'Carrera UNAH'}
                 </h1>
-                {profile?.registroLinked ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Cuenta UNAH vinculada
-                  </span>
-                ) : profile?.unahLinked ? (
-                  <button
-                    type="button"
-                    onClick={onOpenUnahLink}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                  >
-                    Registro pendiente de verificar
-                  </button>
-                ) : null}
               </div>
+              {profile?.registroLinked ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Cuenta UNAH vinculada
+                </span>
+              ) : profile?.unahLinked ? (
+                <button
+                  type="button"
+                  onClick={onOpenUnahLink}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  Registro pendiente de verificar
+                </button>
+              ) : null}
+            </div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
                   {resolvedStudentName}
@@ -655,7 +1010,7 @@ export function OverviewView({
                 </p>
               )}
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {profile?.facultyName || visual.matchedLabel || 'Agrega el nombre e imagen de tu facultad UNAH'}
+                {profile?.facultyName || visual.facultyDefault || 'Agrega el nombre e imagen de tu facultad UNAH'}
               </p>
               {(profile?.registroLinked || profile?.campusLinked || profile?.voaeLinked) && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -717,12 +1072,11 @@ export function OverviewView({
                   Facultad / Carnet
                 </button>
               </div>
-            </div>
           </div>
         </div>
 
         {/* Credencial Estudiantil — Carnet Digital UNAH right next to Facultad */}
-        <div className="dash-card-hover lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3">
+        <div className="dash-card-hover lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
               Credencial Estudiantil
@@ -747,7 +1101,7 @@ export function OverviewView({
               setCarnetLightboxOpen(true);
             }}
             aria-label="Ampliar carnet estudiantil digital UNAH"
-            className="w-full text-left hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-sky-500 rounded-xl"
+            className="w-full max-w-[360px] mx-auto text-left hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-sky-500 rounded-xl"
           >
             <UnahDigitalCarnet
               studentName={resolvedStudentName}
@@ -755,7 +1109,7 @@ export function OverviewView({
               identityNumber={resolvedIdentityNumber}
               institutionalEmail={resolvedInstitutionalEmail}
               careerName={profile?.careerName}
-              facultyName={profile?.facultyName || visual.matchedLabel}
+              facultyName={profile?.facultyName || visual.facultyDefault}
               currentPeriodLabel={currentPeriodLabel}
               carnetImageUrl={profile?.carnetImageUrl}
               facultyLogoUrl={resolvedFacultyLogoUrl}
@@ -765,7 +1119,7 @@ export function OverviewView({
           </button>
 
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {onAutoSyncCarnet && (profile?.unahLinked || profile?.qrProfileUrl) ? (
                 <button
                   type="button"
@@ -791,20 +1145,19 @@ export function OverviewView({
                 </button>
               )}
 
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer">
-                {uploadingCarnet ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Upload className="w-3.5 h-3.5" />
-                )}
-                2 · {profile?.carnetImageUrl ? 'Cambiar foto' : 'Cargar foto'}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="sr-only"
-                  onChange={(e) => void handleDirectCarnetFileChange(e)}
-                />
-              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setCarnetExportMessage(null);
+                  setShowWalletGuide(true);
+                  setCarnetLightboxMode('digital');
+                  setCarnetLightboxOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100/70 dark:hover:bg-sky-950/50 rounded-lg cursor-pointer"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                Descargar / Wallet
+              </button>
 
               <button
                 type="button"
@@ -1378,117 +1731,107 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="dash-enter dash-delay-6 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-5">
-          {nextPlanPeriod ? (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    Próximo Período Planificado: {nextPlanPeriod.label}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                    Meta: {nextPlanPeriod.targetEasy} Fáciles · {nextPlanPeriod.targetMedium} Medias · {nextPlanPeriod.targetHard} Difíciles
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('plan')}
-                  className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  Editar plan
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {nextPlanPeriod.courseIds.map((cid) => {
-                  const c = courseById.get(cid);
-                  if (!c) return null;
-                  return (
-                    <div key={cid} className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
-                          {c.code} · {getCourseTypeLabel(c.courseType)}
-                        </span>
-                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {c.name}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {c.uv} UV
-                        </span>
-                        <DifficultyText difficulty={c.difficulty} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div className="py-6 text-center space-y-3">
-              <BookOpen className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
-              <div className="space-y-1">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Aún no has generado tu plan de estudio
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                  Elige cuántas clases fáciles y difíciles deseas cursar por cada período PAC sin repetir cursadas ni aprobadas.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('plan')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg"
-              >
-                <GraduationCap className="w-4 h-4" />
-                Ir al Planificador
-              </button>
-            </div>
-          )}
+        {(() => {
+          const nextPlan = nextPlanInfo?.period ?? null;
+          const selectedCourses = nextPlanInfo?.selectedCourses ?? [];
+          const totalPlanUv = selectedCourses.reduce((sum, c) => sum + (c.uv || 0), 0);
 
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            {recentApproved.length > 0 && (
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Notas aprobadas recientes (Registro UNAH)
-                  </h3>
+          return (
+            <section
+              aria-label="Plan académico del próximo período"
+              className="dash-enter dash-delay-6 dash-card-hover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-5"
+            >
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      {nextPlan
+                        ? `Plan del Próximo Período: ${nextPlan.label}`
+                        : 'Plan del Próximo Período'}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {nextPlan
+                        ? `${selectedCourses.length} ${selectedCourses.length === 1 ? 'clase seleccionada' : 'clases seleccionadas'} · ${totalPlanUv} UV${nextPlan.creationMode === 'manual' ? ' · Selección manual' : ''}`
+                        : 'Se actualizará automáticamente cuando elabores un nuevo plan'}
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate('grades')}
-                    className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    onClick={() => onNavigate('plan')}
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Historial completo
+                    {nextPlan ? 'Editar plan' : 'Elaborar plan'}
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="space-y-1.5">
-                  {recentApproved.slice(0, 3).map((c) => (
-                    <div key={c.id} className="flex items-center justify-between text-xs">
-                      <span className="text-slate-700 dark:text-slate-300 truncate">
-                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 mr-1.5">
-                          {c.code}
-                        </span>
-                        {c.name}
-                      </span>
-                      <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0 ml-2">
-                        {c.grade}%
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
-            <button
-              type="button"
-              onClick={onOpenUnahLink}
-              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Sincronizar Automáticamente desde Registro / Campus UNAH
-            </button>
-          </div>
-        </section>
+                {nextPlan ? (
+                  selectedCourses.length > 0 ? (
+                    <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {selectedCourses.map((c) => (
+                        <li
+                          key={`${nextPlan.id}-${c.id}`}
+                          className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-bold text-sky-700 dark:text-sky-400 tabular-nums">
+                              {c.code}
+                            </span>
+                            <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                              {c.name}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="font-mono font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                              {c.uv} UV
+                            </span>
+                            <DifficultyText difficulty={c.difficulty} />
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      <BookOpen className="w-6 h-6 text-slate-400 dark:text-slate-500 mx-auto mb-2" />
+                      Aún no hay clases pendientes seleccionadas para este período.
+                    </div>
+                  )
+                ) : (
+                  <div className="py-8 text-center space-y-3">
+                    <BookOpen className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        Aún no has creado un plan académico
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                        Elabora tu plan del próximo período para ver aquí tus clases con su dificultad y UV.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('plan')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg cursor-pointer"
+                    >
+                      <CalendarRange className="w-4 h-4" />
+                      Ir al Planificador
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={onOpenUnahLink}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Sincronizar Automáticamente desde Registro / Campus UNAH
+                </button>
+              </div>
+            </section>
+          );
+        })()}
       </div>
       {carnetLightbox}
     </div>

@@ -66,7 +66,7 @@ export function UnahDigitalCarnet({
       <div
         className={`@container relative w-full ${
           isExpanded ? 'max-w-[620px] mx-auto shadow-xl' : 'shadow-sm'
-        } aspect-[1004/651] overflow-hidden rounded-xl border border-[#003287]/25 bg-gradient-to-br from-[#ffd60a] via-[#ffcf00] to-[#ffc200] text-[#00224b] select-none flex flex-col`}
+        } aspect-[1004/651] overflow-hidden rounded-xl border border-[#003287]/25 bg-gradient-to-br from-[#ffd60a] via-[#ffcf00] to-[#ffc200] text-[#00224b] select-none flex flex-col carnet-diagonal-sheen`}
       >
         {/* Top UNAH official navy bar */}
         <div className="bg-[#003287] text-white px-[4.5%] py-[2.4%] flex items-center justify-between gap-2 shrink-0">
@@ -179,7 +179,7 @@ export function UnahDigitalCarnet({
     <div
       className={`@container relative w-full ${
         isExpanded ? 'max-w-[620px] mx-auto shadow-xl' : 'shadow-sm'
-      } aspect-[1004/651] overflow-hidden rounded-[clamp(12px,2.4cqw,20px)] border border-[#003287]/20 bg-[#ffd200] text-[#0b0f19] select-none`}
+      } aspect-[1004/651] overflow-hidden rounded-[clamp(12px,2.4cqw,20px)] border border-[#003287]/20 bg-[#ffd200] text-[#0b0f19] select-none carnet-diagonal-sheen`}
     >
       {/* Official UNAH Yellow Background Template (1004x651) */}
       <img

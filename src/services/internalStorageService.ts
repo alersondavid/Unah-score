@@ -512,10 +512,22 @@ export function loadLocalWorkspaceSnapshot(
 }
 
 export function saveLocalWorkspaceSnapshot(uid: string, snapshot: InternalWorkspaceSnapshot): void {
+  const storageKey = getInternalStorageKey(uid);
   try {
-    localStorage.setItem(getInternalStorageKey(uid), JSON.stringify(snapshot));
+    localStorage.setItem(storageKey, JSON.stringify(snapshot));
   } catch {
-    // Ignore storage quota errors
+    try {
+      const compactSnapshot: InternalWorkspaceSnapshot = {
+        ...snapshot,
+        profile: {
+          ...snapshot.profile,
+          carnetImageUrl: '',
+        },
+      };
+      localStorage.setItem(storageKey, JSON.stringify(compactSnapshot));
+    } catch {
+      // Ignore storage quota errors if device storage is completely full
+    }
   }
 }
 
@@ -525,6 +537,7 @@ export async function fetchServerInternalWorkspace(
   try {
     const resp = await fetch('/api/internal/workspace', {
       method: 'GET',
+      cache: 'no-store',
       credentials: 'same-origin',
       headers: authHeaders,
     });
@@ -546,6 +559,7 @@ export async function saveServerInternalWorkspace(
   try {
     await fetch('/api/internal/workspace', {
       method: 'PUT',
+      cache: 'no-store',
       credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
@@ -13,9 +14,13 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
+  variant?: 'default' | 'glass';
 }
 
-export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = false }) => {
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  compact = false,
+  variant = 'default',
+}) => {
   const {
     isInstallable,
     isInstalled,
@@ -32,6 +37,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [downloadingExe, setDownloadingExe] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showModal]);
 
   const handlePrimaryAction = async () => {
     if (isInstallable) {
@@ -92,14 +106,20 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
     }
   };
 
+  const isGlass = variant === 'glass';
+
   return (
     <>
-      <div className="flex items-center gap-2">
+      <div className={`flex items-center ${isGlass ? 'flex-1 gap-0.5 min-w-0' : 'gap-2'}`}>
         {needRefresh && (
           <button
             type="button"
             onClick={() => void applyUpdate()}
-            className="group flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-xs font-bold shadow-sm transition-all cursor-pointer"
+            className={
+              isGlass
+                ? 'liquid-glass-btn liquid-glass-btn-emerald group flex-1'
+                : 'group flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-xs font-bold shadow-sm transition-all cursor-pointer'
+            }
             title="Nueva versión disponible — clic para actualizar automáticamente"
           >
             <RefreshCw className="w-3.5 h-3.5 transition-transform duration-300 group-hover:rotate-180" />
@@ -111,24 +131,32 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
           <button
             type="button"
             onClick={() => void handlePrimaryAction()}
-            className={`group flex items-center gap-2 rounded-xl border border-amber-300/70 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/35 hover:bg-amber-100 dark:hover:bg-amber-900/45 text-slate-900 dark:text-amber-100 transition-all shadow-sm cursor-pointer ${
-              compact ? 'px-2.5 py-1.5 text-xs font-bold' : 'w-full px-3 py-2 text-xs font-bold'
-            }`}
+            className={
+              isGlass
+                ? 'liquid-glass-btn liquid-glass-btn-amber group flex-1'
+                : `group flex items-center gap-2 rounded-xl border border-amber-300/70 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/35 hover:bg-amber-100 dark:hover:bg-amber-900/45 text-slate-900 dark:text-amber-100 transition-all shadow-sm cursor-pointer ${
+                    compact ? 'px-2.5 py-1.5 text-xs font-bold' : 'w-full px-3 py-2 text-xs font-bold'
+                  }`
+            }
             title="Instalar UNAH Score en Windows 10/11 o móvil con actualizaciones automáticas"
           >
             <img
               src="/unah-pumas-rounded.png"
               alt="Icono UNAH Score"
-              className="w-5 h-5 rounded-md object-cover shrink-0 shadow-xs transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6"
+              className="w-4 h-4 rounded object-cover shrink-0 shadow-xs transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6"
             />
-            <span className="truncate">{isInstallable ? 'Instalar App' : 'Instalar Windows / App'}</span>
-            <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 ml-auto transition-transform duration-200 group-hover:translate-y-0.5" />
+            <span className="truncate">{isInstallable ? 'Instalar App' : isGlass ? 'Instalar App' : 'Instalar Windows / App'}</span>
+            <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 transition-transform duration-200 group-hover:translate-y-0.5" />
           </button>
         ) : (
           <button
             type="button"
             onClick={() => setShowModal(true)}
-            className="group flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-all cursor-pointer"
+            className={
+              isGlass
+                ? 'liquid-glass-btn group flex-1'
+                : 'group flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-all cursor-pointer'
+            }
             title="Estado de instalación y actualizaciones automáticas"
           >
             <img
@@ -141,15 +169,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         )}
       </div>
 
-      {showModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-          onClick={() => setShowModal(false)}
-        >
+      {showModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setShowModal(false)}
           >
+            <div
+              className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50">
               <div className="flex items-center gap-3">
                 <img
@@ -244,22 +276,22 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
               )}
 
               {/* Local Windows 10 & Windows 11 .exe Installer Wizard */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-4 space-y-2.5">
+              <div className="rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/60 dark:bg-blue-950/25 p-4 space-y-2.5">
                 <div className="flex items-center gap-2">
-                  <MonitorDown className="w-4 h-4 text-[#0F2744] dark:text-amber-400 shrink-0" />
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  <MonitorDown className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <h4 className="text-sm font-bold text-blue-950 dark:text-blue-100">
                     Instalador local .exe para Windows 10 y Windows 11
                   </h4>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Descarga el instalador local <code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[11px]">.exe</code> compatible con Windows 10 y Windows 11. Incluye asistente gráfico paso a paso en español, ícono oficial Pumas UNAH, acceso directo en Escritorio y Menú Inicio, y actualizaciones automáticas.
+                  Descarga el instalador local <code className="px-1 py-0.5 rounded bg-blue-100 dark:bg-blue-900/60 text-blue-800 dark:text-blue-200 font-mono text-[11px]">.exe</code> compatible con Windows 10 y Windows 11. Incluye asistente gráfico paso a paso en español, ícono oficial Pumas UNAH, acceso directo en Escritorio y Menú Inicio, y actualizaciones automáticas.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => void handleDownloadExe()}
                     disabled={downloadingExe}
-                    className="inline-flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 font-bold text-xs px-3.5 py-2 shadow-xs transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs px-3.5 py-2 shadow-xs transition-colors cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
                     {downloadingExe
@@ -279,9 +311,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
 
               {/* iOS instructions */}
               {isIOS && (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-1.5">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Smartphone className="w-4 h-4 text-sky-600" />
+                <div className="rounded-xl border border-violet-200 dark:border-violet-800/70 bg-violet-50/60 dark:bg-violet-950/25 p-4 space-y-1.5">
+                  <p className="text-xs font-bold text-violet-950 dark:text-violet-100 flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 text-violet-600 dark:text-violet-400" />
                     Instalar en iPhone / iPad
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-300">
@@ -298,8 +330,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
               )}
             </div>
           </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 };

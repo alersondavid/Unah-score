@@ -223,11 +223,26 @@ export const Art140Card: React.FC<Art140CardProps> = ({
     setExportingPdf(true);
     setStatusMessage(null);
     try {
+      let rawActivitiesForPdf: VoaeActivitySummary[] = Array.isArray(externalActivities) && externalActivities.length > 0
+        ? externalActivities
+        : activities;
+      try {
+        const storageKey = `unah-voae-activities-${profile?.uid || 'anon'}`;
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > rawActivitiesForPdf.length) {
+            rawActivitiesForPdf = parsed as VoaeActivitySummary[];
+          }
+        }
+      } catch {
+        // Ignore storage error
+      }
       await exportArt140HistoryPdf({
         profile,
         fallbackDisplayName,
         hours,
-        activities,
+        activities: rawActivitiesForPdf,
       });
     } catch (err) {
       setStatusMessage({

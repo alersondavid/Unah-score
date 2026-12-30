@@ -73,14 +73,16 @@ export function Art140View({
   const handleDownloadHistoryPdf = async () => {
     setExportingPdf(true);
     try {
-      let resolvedActivities: VoaeActivitySummary[] = completedVoaeActivities;
-      if (resolvedActivities.length === 0) {
+      let rawActivitiesForPdf: VoaeActivitySummary[] = Array.isArray(voaeActivities)
+        ? voaeActivities
+        : [];
+      if (rawActivitiesForPdf.length === 0) {
         try {
           const raw = localStorage.getItem(`unah-voae-activities-${profile?.uid || 'anon'}`);
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) {
-              resolvedActivities = filterCompletedVoaeActivities(parsed as VoaeActivitySummary[]);
+              rawActivitiesForPdf = parsed as VoaeActivitySummary[];
             }
           }
         } catch {
@@ -91,7 +93,7 @@ export function Art140View({
         profile,
         fallbackDisplayName,
         hours,
-        activities: resolvedActivities,
+        activities: rawActivitiesForPdf,
       });
     } catch (err) {
       setAutoSyncFeedback({

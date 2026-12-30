@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Eye,
@@ -26,6 +27,7 @@ import type {
   InstitutionalLoginResult,
   UnifiedUnahExtractionPayload,
 } from './AuthView';
+import { LinkingWaitNotice } from './AppLoadingSplash';
 import { QrEnrollmentPanel, type QrProfileExtractedInfo } from './QrEnrollmentPanel';
 
 export interface SyncCoursePayload {
@@ -474,14 +476,14 @@ export function UnahLinkModal({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-slate-950/75 p-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="unah-link-title"
     >
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-xl overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Link2 className="w-5 h-5 text-sky-600 dark:text-sky-400" />
@@ -533,7 +535,7 @@ export function UnahLinkModal({
           </div>
         </div>
 
-        <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+        <div className="p-6 space-y-5 flex-1 min-h-0 overflow-y-auto">
           {(displayEmail || profile?.studentAccountNumber) && (
             <div className="px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="min-w-0 text-slate-600 dark:text-slate-300 truncate">
@@ -735,6 +737,9 @@ export function UnahLinkModal({
                   Sincronizar Todo Ahora
                 </button>
               </div>
+              {syncing && (
+                <LinkingWaitNotice text="LA VINCULACIÓN PUEDE TARDAR UNOS MINUTOS" />
+              )}
             </div>
           ) : (
             <form onSubmit={handleLinkSubmit} className="space-y-4">
@@ -1011,10 +1016,14 @@ export function UnahLinkModal({
                   </button>
                 </div>
               </div>
+              {submitting && (
+                <LinkingWaitNotice text="LA VINCULACIÓN PUEDE TARDAR UNOS MINUTOS" />
+              )}
             </form>
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

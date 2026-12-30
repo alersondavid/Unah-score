@@ -1,14 +1,39 @@
 export interface VoaeActivityLike {
+  title?: string | null;
+  ambit?: string | null;
   hours?: number | string | null;
   status?: string | null;
 }
 
-function normalizeVoaeStatus(raw?: string | null): string {
+function normalizeVoaeText(raw?: string | null): string {
   return String(raw || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
+}
+
+const EXCLUDED_NON_VOAE_TEXT_RE =
+  /\bintroduccion\s+(?:a\s+la|de\s+la|a|de)\s+est(?:adistica|a\b)/i;
+
+const UNAH_COURSE_CODE_TITLE_RE = /^[a-z]{2,4}\s*-?\s*\d{3,4}$/i;
+
+export function isExcludedNonVoaeActivity(
+  input?: string | VoaeActivityLike | null
+): boolean {
+  if (!input) return false;
+  if (typeof input === 'string') {
+    const norm = normalizeVoaeText(input);
+    return Boolean(
+      norm && (EXCLUDED_NON_VOAE_TEXT_RE.test(norm) || UNAH_COURSE_CODE_TITLE_RE.test(norm))
+    );
+  }
+  const normTitle = normalizeVoaeText(input.title);
+  const normAmbit = normalizeVoaeText(input.ambit);
+  if (normTitle && UNAH_COURSE_CODE_TITLE_RE.test(normTitle)) return true;
+  if (normTitle && EXCLUDED_NON_VOAE_TEXT_RE.test(normTitle)) return true;
+  if (normAmbit && EXCLUDED_NON_VOAE_TEXT_RE.test(normAmbit)) return true;
+  return false;
 }
 
 const NON_COMPLETED_VOAE_STATUS_RE =
@@ -20,12 +45,14 @@ const COMPLETED_VOAE_STATUS_RE =
 /**
  * Returns true only for VOAE Art. 140 activities that were actually taken
  * and accredited (hours > 0 and a completed/accredited status), excluding
- * activities that were only enrolled in, pending, cancelled, or not attended.
+ * unrelated academic courses (e.g. MM100 / Introducción a/de la Estadística)
+ * and activities that were only enrolled in, pending, cancelled, or not attended.
  */
 export function isCompletedVoaeActivity(act: VoaeActivityLike): boolean {
+  if (isExcludedNonVoaeActivity(act)) return false;
   const actHours = Math.max(0, Math.round(Number(act.hours) || 0));
   if (actHours <= 0) return false;
-  const normStatus = normalizeVoaeStatus(act.status);
+  const normStatus = normalizeVoaeText(act.status);
   if (!normStatus) return false;
   if (NON_COMPLETED_VOAE_STATUS_RE.test(normStatus)) return false;
   return COMPLETED_VOAE_STATUS_RE.test(normStatus);

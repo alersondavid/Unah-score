@@ -15,11 +15,15 @@ import {
   FileText,
   HelpCircle,
   KeyRound,
+  Laptop,
   LayoutDashboard,
   Link2,
+  MonitorDown,
   ShieldCheck,
+  Smartphone,
   UserCheck,
 } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import ayudaArt140Img from '../assets/images/ayuda_art140_voae_1796647917630.jpg';
 import ayudaPdfImg from '../assets/images/ayuda_pdf_historial_1796647916243.jpg';
 import ayudaPlanImg from '../assets/images/ayuda_planificador_pac_1796647916801.jpg';
@@ -27,6 +31,14 @@ import ayudaQrImg from '../assets/images/ayuda_qr_clases_1796113948416.jpg';
 import ayudaPensumImg from '../assets/images/ayuda_subir_pensum_1796113946274.jpg';
 import ayudaTrayectoriaImg from '../assets/images/ayuda_trayectoria_mapa_1796113948435.jpg';
 import ayudaVincularImg from '../assets/images/ayuda_vincular_cuenta_1796113946701.jpg';
+import {
+  WindowsInstallStepVisual,
+  type WindowsInstallVisualStep,
+} from '../components/WindowsInstallStepVisual';
+import {
+  MobileInstallStepVisual,
+  type MobileInstallVisualStep,
+} from '../components/MobileInstallStepVisual';
 
 interface AyudaViewProps {
   unahLinked?: boolean;
@@ -93,6 +105,243 @@ export function AyudaView({
 }: AyudaViewProps) {
   const [activeTopic, setActiveTopic] = useState<VisualWalkthroughId>('portales');
   const [expandedFaqIndex, setExpandedFaqIndex] = useState<number>(0);
+  const [downloadingWinExe, setDownloadingWinExe] = useState(false);
+  const [winExeError, setWinExeError] = useState<string | null>(null);
+  const { isInstallable, isIOS, install } = usePWAInstall();
+  const [installPlatform, setInstallPlatform] = useState<'windows' | 'android' | 'ios'>(() => {
+    if (typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      return 'ios';
+    }
+    if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)) {
+      return 'android';
+    }
+    return 'windows';
+  });
+
+  const handleDownloadWindowsExe = async () => {
+    setDownloadingWinExe(true);
+    setWinExeError(null);
+    try {
+      const response = await fetch(`/api/app/windows-installer-kit?t=${Date.now()}`, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!response.ok) {
+        throw new Error(`Error del servidor (${response.status})`);
+      }
+      const buffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (bytes.byteLength < 100000 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) {
+        throw new Error('La respuesta recibida no es un ejecutable .exe válido.');
+      }
+      const blob = new Blob([buffer], { type: 'application/octet-stream' });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = 'UNAH-Score-Setup-Windows-10-11.exe';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch (err) {
+      setWinExeError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo descargar el instalador .exe. Intenta de nuevo.'
+      );
+    } finally {
+      setDownloadingWinExe(false);
+    }
+  };
+
+  type InstallStepItem = {
+    step: string;
+    title: string;
+    subtitle: string;
+    description: string;
+    tip: string;
+    renderVisual: () => React.ReactNode;
+  };
+
+  const windowsInstallSteps: InstallStepItem[] = [
+    {
+      step: '01',
+      title: 'Abre "Instalar App" en la barra superior',
+      subtitle: 'Microsoft Edge · Google Chrome',
+      description:
+        'En la barra superior Liquid Glass de UNAH Score, haz clic en el botón "Instalar App" (junto al ícono de Pumas UNAH). También puedes hacer clic en el ícono de instalar que aparece al extremo derecho de la barra de direcciones en Edge o Chrome.',
+      tip: 'Si ya usas la app instalada, ese botón se muestra como "Actualizaciones".',
+      renderVisual: () => <WindowsInstallStepVisual step={'bar' as WindowsInstallVisualStep} />,
+    },
+    {
+      step: '02',
+      title: 'Elige tu método de instalación',
+      subtitle: '1 clic o instalador local .exe',
+      description:
+        'Opción A (Recomendada): pulsa "Instalar UNAH Score ahora" para agregarla al instante desde tu navegador. Opción B (Instalador local): pulsa "Descargar Instalador .exe (Windows 10/11)" para guardar el asistente oficial en tu carpeta de Descargas.',
+      tip: 'Ambos métodos instalan el mismo acceso rápido con actualizaciones automáticas.',
+      renderVisual: () => <WindowsInstallStepVisual step={'modal' as WindowsInstallVisualStep} />,
+    },
+    {
+      step: '03',
+      title: 'Ejecuta el asistente en Windows 10 o 11',
+      subtitle: 'Sin permisos de administrador',
+      description:
+        'Haz doble clic sobre el archivo UNAH-Score-Setup-Windows-10-11.exe. Si Windows Defender SmartScreen muestra un aviso preventivo por ser un ejecutable nuevo, haz clic en "Más información" y luego en "Ejecutar de todas formas". Sigue el asistente hasta finalizar.',
+      tip: 'El instalador no pide privilegios de administrador e incluye desinstalador propio.',
+      renderVisual: () => <WindowsInstallStepVisual step={'wizard' as WindowsInstallVisualStep} />,
+    },
+    {
+      step: '04',
+      title: 'Abre desde el Escritorio y mantente al día',
+      subtitle: 'Escritorio · Menú Inicio · Actualización automática',
+      description:
+        'UNAH Score aparecerá en tu Escritorio y Menú Inicio con el ícono oficial Pumas UNAH. Puedes anclarlo a la barra de tareas haciendo clic derecho sobre el ícono. Tu información queda guardada localmente en el equipo y cada mejora se actualiza sola al abrir la app.',
+      tip: 'Al abrir en ventana independiente disfrutarás más espacio sin barras del navegador.',
+      renderVisual: () => <WindowsInstallStepVisual step={'desktop' as WindowsInstallVisualStep} />,
+    },
+  ];
+
+  const androidInstallSteps: InstallStepItem[] = [
+    {
+      step: '01',
+      title: 'Abre el menú de Chrome o Edge',
+      subtitle: 'Android · Google Chrome / Microsoft Edge',
+      description:
+        'Entra a UNAH Score desde Google Chrome o Microsoft Edge en tu teléfono o tablet Android. Toca el ícono de tres puntos verticales ubicado en la esquina superior derecha del navegador.',
+      tip: 'Si aparece el botón "Instalar en 1 clic" arriba en esta guía, puedes instalarla directamente sin abrir el menú.',
+      renderVisual: () => <MobileInstallStepVisual step={'android-open' as MobileInstallVisualStep} />,
+    },
+    {
+      step: '02',
+      title: 'Selecciona "Instalar aplicación"',
+      subtitle: 'Menú del navegador',
+      description:
+        'En el menú desplegable, toca "Instalar aplicación" (en algunas versiones de Android aparece como "Agregar a la pantalla principal"). Verás el ícono oficial de Pumas UNAH junto a la opción.',
+      tip: 'En Samsung Internet también puedes pulsar el ícono de descarga en la barra inferior.',
+      renderVisual: () => <MobileInstallStepVisual step={'android-menu' as MobileInstallVisualStep} />,
+    },
+    {
+      step: '03',
+      title: 'Confirma tocando "Instalar"',
+      subtitle: 'Sin usar Play Store',
+      description:
+        'Se abrirá un cuadro de confirmación con el escudo de Pumas UNAH y el nombre UNAH Score. Pulsa el botón "Instalar" y espera unos segundos mientras Android crea la aplicación web nativa.',
+      tip: 'Ocupa muy poco espacio y no requiere permisos invasivos en tu teléfono.',
+      renderVisual: () => <MobileInstallStepVisual step={'android-confirm' as MobileInstallVisualStep} />,
+    },
+    {
+      step: '04',
+      title: 'Ábrela desde tu pantalla de inicio',
+      subtitle: 'Pantalla completa · Auto-actualizable',
+      description:
+        'UNAH Score quedará instalada en tu pantalla de inicio y en el cajón de aplicaciones con su ícono oficial. Al abrirla se muestra en pantalla completa sin barras del navegador y se actualiza sola.',
+      tip: 'Puedes mantenerla presionada para moverla a tu carpeta de estudio o barra inferior.',
+      renderVisual: () => <MobileInstallStepVisual step={'android-home' as MobileInstallVisualStep} />,
+    },
+  ];
+
+  const iosInstallSteps: InstallStepItem[] = [
+    {
+      step: '01',
+      title: 'Abre UNAH Score en Safari y toca "Compartir"',
+      subtitle: 'iPhone / iPad · Safari',
+      description:
+        'Abre la aplicación desde Safari en tu iPhone o iPad (es necesario Safari para instalar apps web en iOS). Luego toca el botón "Compartir" —el cuadro con la flecha hacia arriba— en la barra inferior.',
+      tip: 'En iPad, el botón Compartir aparece en la barra superior derecha.',
+      renderVisual: () => <MobileInstallStepVisual step={'ios-safari' as MobileInstallVisualStep} />,
+    },
+    {
+      step: '02',
+      title: 'Toca "Agregar a pantalla de inicio"',
+      subtitle: 'Hoja de opciones de iOS',
+      description:
+        'Desliza hacia abajo en el menú de compartir hasta encontrar la opción "Agregar a pantalla de inicio" (con el ícono de cuadro con signo +) y selecciónala.',
+      tip: 'Si no la ves enseguida, desplázate un poco más abajo debajo de "Agregar marcador".',
+      renderVisual: () => <MobileInstallStepVisual step={'ios-sheet' as MobileInstallVisualStep} />,
+    },
+    {
+      step: '03',
+      title: 'Revisa el nombre y pulsa "Agregar"',
+      subtitle: 'Confirmación en iOS',
+      description:
+        'Verifica que aparezca el ícono oficial Pumas UNAH y el nombre "UNAH Score". Cuando estés listo, toca el botón "Agregar" en la esquina superior derecha.',
+      tip: 'Puedes personalizar el nombre si lo prefieres, pero "UNAH Score" se ajusta perfecto al ícono.',
+      renderVisual: () => <MobileInstallStepVisual step={'ios-confirm' as MobileInstallVisualStep} />,
+    },
+    {
+      step: '04',
+      title: 'Usa la app en pantalla completa',
+      subtitle: 'Pantalla de inicio · Sin barras de Safari',
+      description:
+        'El ícono de UNAH Score aparecerá junto a tus demás apps en tu iPhone o iPad. Al tocarlo abrirá en pantalla completa como una app independiente y se mantendrá actualizada automáticamente.',
+      tip: 'Si quieres volver a verla en el navegador o desinstalarla, mantén presionado el ícono y elige Eliminar app.',
+      renderVisual: () => <MobileInstallStepVisual step={'ios-home' as MobileInstallVisualStep} />,
+    },
+  ];
+
+  const installPlatformMeta = {
+    windows: {
+      eyebrow: 'Windows 10 y Windows 11 · Guía Paso a Paso',
+      title: 'Cómo instalar UNAH Score en tu computadora Windows',
+      summary:
+        'Sigue estos 4 pasos ilustrados para instalar la aplicación en Windows 10 o Windows 11 con el ícono oficial Pumas UNAH, acceso directo en Escritorio y Menú Inicio, y actualizaciones automáticas.',
+      steps: windowsInstallSteps,
+      eyebrowClass: 'text-blue-700 dark:text-blue-400',
+      stepLabelClass: 'text-blue-700 dark:text-blue-400',
+      cardBorderClass: 'border-blue-200/90 dark:border-blue-900/60',
+      sectionAccentClass: 'border-t-blue-600 dark:border-t-blue-500',
+      tabActiveClass:
+        'bg-blue-600 dark:bg-blue-500 text-white border-blue-600 dark:border-blue-500 shadow-sm',
+      tabInactiveClass:
+        'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800/70 hover:bg-blue-100 dark:hover:bg-blue-900/50',
+      footerLeft: (
+        <>
+          Compatible con Windows 10 (64-bit) y Windows 11 · Microsoft Edge, Google Chrome o ejecutable local{' '}
+          <span className="font-semibold text-slate-700 dark:text-slate-200">.exe</span>
+        </>
+      ),
+      footerRight: 'Sin permisos de administrador · Desinstalador incluido en Configuración de Windows',
+    },
+    android: {
+      eyebrow: 'Android · Guía Paso a Paso',
+      title: 'Cómo instalar UNAH Score en tu teléfono o tablet Android',
+      summary:
+        'Instala la aplicación directamente desde Chrome o Edge con el ícono oficial Pumas UNAH, acceso en tu pantalla de inicio y actualizaciones automáticas sin pasar por Play Store.',
+      steps: androidInstallSteps,
+      eyebrowClass: 'text-emerald-700 dark:text-emerald-400',
+      stepLabelClass: 'text-emerald-700 dark:text-emerald-400',
+      cardBorderClass: 'border-emerald-200/90 dark:border-emerald-900/60',
+      sectionAccentClass: 'border-t-emerald-600 dark:border-t-emerald-500',
+      tabActiveClass:
+        'bg-emerald-600 dark:bg-emerald-500 text-white border-emerald-600 dark:border-emerald-500 shadow-sm',
+      tabInactiveClass:
+        'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/50',
+      footerLeft: 'Compatible con Android 8 o superior · Google Chrome, Microsoft Edge y Samsung Internet',
+      footerRight: 'Instalación ligera · Sin permisos especiales · Actualización automática',
+    },
+    ios: {
+      eyebrow: 'iOS (iPhone y iPad) · Guía Paso a Paso',
+      title: 'Cómo instalar UNAH Score en tu iPhone o iPad',
+      summary:
+        'Usa Safari para añadir UNAH Score a tu pantalla de inicio con el ícono oficial Pumas UNAH y abrirla en pantalla completa como una aplicación independiente.',
+      steps: iosInstallSteps,
+      eyebrowClass: 'text-violet-700 dark:text-violet-400',
+      stepLabelClass: 'text-violet-700 dark:text-violet-400',
+      cardBorderClass: 'border-violet-200/90 dark:border-violet-900/60',
+      sectionAccentClass: 'border-t-violet-600 dark:border-t-violet-500',
+      tabActiveClass:
+        'bg-violet-600 dark:bg-violet-500 text-white border-violet-600 dark:border-violet-500 shadow-sm',
+      tabInactiveClass:
+        'bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-800/70 hover:bg-violet-100 dark:hover:bg-violet-900/50',
+      footerLeft: 'Compatible con iPhone y iPad (iOS 14 o superior) · Navegador Safari requerido',
+      footerRight: isIOS
+        ? 'Estás en un dispositivo iOS: toca Compartir en Safari para empezar'
+        : 'Abre el enlace compartido desde Safari en tu iPhone o iPad',
+    },
+  } as const;
+
+  const currentInstallGuide = installPlatformMeta[installPlatform];
 
   const flowStages = [
     {
@@ -184,7 +433,7 @@ export function AyudaView({
       tabLabel: 'Historial y PDF',
       heading: 'Cómo descargar tu historial de clases aprobadas en PDF',
       summary:
-        'En la pestaña Clases Aprobadas puedes filtrar por período académico, revisar tu índice por PAC y exportar tu comprobante limpio en PDF o CSV.',
+        'En la pestaña Clases Aprobadas puedes filtrar por período académico, revisar tu índice por PAC y exportar tu comprobante limpio en PDF.',
       primaryCta: 'Ir a Clases Aprobadas',
       onPrimary: onGoToGrades || onGoToOverview || onOpenUnahLink,
       callouts: [
@@ -431,7 +680,7 @@ export function AyudaView({
     },
     {
       label: 'Clases Aprobadas',
-      detail: 'Historial por PAC, filtro y descarga en PDF/CSV',
+      detail: 'Historial por PAC, filtro y descarga en PDF',
       icon: BookCheck,
       onClick: onGoToGrades || onGoToOverview || onOpenUnahLink,
     },
@@ -585,6 +834,143 @@ export function AyudaView({
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* 1.5 Guía Ilustrada de Instalación (Windows 10/11, Android e iOS) */}
+      <section
+        id="instalacion-windows"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-4 ${currentInstallGuide.sectionAccentClass} rounded-xl p-6 space-y-5 transition-colors`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+          <div className="max-w-2xl space-y-1.5">
+            <p className={`text-xs font-semibold flex items-center gap-1.5 transition-colors ${currentInstallGuide.eyebrowClass}`}>
+              {installPlatform === 'windows' ? (
+                <MonitorDown className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{currentInstallGuide.eyebrow}</span>
+            </p>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 text-balance">
+              {currentInstallGuide.title}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              {currentInstallGuide.summary}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isInstallable && installPlatform !== 'ios' && (
+              <button
+                type="button"
+                onClick={() => void install()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {installPlatform === 'windows' ? (
+                  <Laptop className="w-3.5 h-3.5" />
+                ) : (
+                  <Smartphone className="w-3.5 h-3.5" />
+                )}
+                <span>Instalar en 1 clic</span>
+              </button>
+            )}
+            {installPlatform === 'windows' && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadWindowsExe()}
+                disabled={downloadingWinExe}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {downloadingWinExe
+                    ? 'Generando instalador .exe...'
+                    : 'Descargar Instalador .exe'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Platform selector tabs */}
+        <div
+          role="tablist"
+          aria-label="Seleccionar plataforma de instalación"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {(
+            [
+              { id: 'windows', label: 'Windows 10 / 11', icon: Laptop },
+              { id: 'android', label: 'Android', icon: Smartphone },
+              { id: 'ios', label: 'iOS (iPhone / iPad)', icon: Smartphone },
+            ] as const
+          ).map((tab) => {
+            const TabIcon = tab.icon;
+            const active = installPlatform === tab.id;
+            const theme = installPlatformMeta[tab.id];
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setInstallPlatform(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                  active ? theme.tabActiveClass : theme.tabInactiveClass
+                }`}
+              >
+                <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {winExeError && installPlatform === 'windows' && (
+          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+            {winExeError}
+          </p>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
+          {currentInstallGuide.steps.map((item) => (
+            <article
+              key={`${installPlatform}-${item.step}`}
+              className={`rounded-xl border ${currentInstallGuide.cardBorderClass} bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden flex flex-col transition-colors`}
+            >
+              <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-800 overflow-hidden border-b border-slate-200 dark:border-slate-800">
+                {item.renderVisual()}
+              </div>
+
+              <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className={`font-bold tabular-nums ${currentInstallGuide.stepLabelClass}`}>
+                      Paso {item.step}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.subtitle}</span>
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                    {item.title}
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {item.description}
+                  </p>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-2.5 border-t border-slate-200/80 dark:border-slate-800">
+                  {item.tip}
+                </p>
+              </div>
+            </article>
+          ))}
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <span>{currentInstallGuide.footerLeft}</span>
+          <span>{currentInstallGuide.footerRight}</span>
         </div>
       </section>
 

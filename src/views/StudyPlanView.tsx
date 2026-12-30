@@ -12,6 +12,8 @@ import {
   GitBranch,
   Layers,
   Loader2,
+  Lock,
+  LockOpen,
   PencilLine,
   Plus,
   RefreshCw,
@@ -1866,6 +1868,17 @@ export function StudyPlanView({
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-xs flex-wrap">
+                            {unmet.length > 0 ? (
+                              <Lock
+                                className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0"
+                                aria-label="Clase bloqueada"
+                              />
+                            ) : (
+                              <LockOpen
+                                className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                aria-label="Clase desbloqueada"
+                              />
+                            )}
                             <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                               {course.code}
                             </span>
@@ -1922,9 +1935,16 @@ export function StudyPlanView({
                             return (
                               <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5 leading-snug">
                                 <span className="font-semibold">Desbloquea directamente:</span>{' '}
-                                {manualUnlockDetails.pendingDirect
-                                  .map((d) => `${d.code} ${d.name}`)
-                                  .join(' · ')}
+                                {manualUnlockDetails.pendingDirect.map((d, idx) => (
+                                  <span key={d.id}>
+                                    {idx > 0 && ' · '}
+                                    <Lock
+                                      className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                                      aria-label="Bloqueada"
+                                    />
+                                    {`${d.code} ${d.name}`}
+                                  </span>
+                                ))}
                               </p>
                             );
                           })()}
@@ -2196,14 +2216,21 @@ export function StudyPlanView({
                         return (
                           <p className="text-[10px] text-indigo-700 dark:text-indigo-300 leading-snug pt-0.5">
                             <span className="font-semibold">Desbloquea:</span>{' '}
-                            {inProgUnlockDetails.pendingDirect
-                              .map((d) => {
-                                const targetPeriod = scheduledPeriodLabelByNormCode.get(
-                                  normalizeCodeKey(d.code)
-                                );
-                                return `${d.code} ${d.name}${targetPeriod ? ` (${targetPeriod})` : ''}`;
-                              })
-                              .join(' · ')}
+                            {inProgUnlockDetails.pendingDirect.map((d, idx) => {
+                              const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                normalizeCodeKey(d.code)
+                              );
+                              return (
+                                <span key={d.id}>
+                                  {idx > 0 && ' · '}
+                                  <Lock
+                                    className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                                    aria-label="Bloqueada"
+                                  />
+                                  {`${d.code} ${d.name}${targetPeriod ? ` (${targetPeriod})` : ''}`}
+                                </span>
+                              );
+                            })}
                           </p>
                         );
                       })()}
@@ -2243,28 +2270,42 @@ export function StudyPlanView({
                           <span className="font-semibold text-indigo-800 dark:text-indigo-300">
                             Desbloqueo directo ({selectedCourseUnlockData.directCount}):
                           </span>{' '}
-                          {selectedCourseUnlockData.pendingDirect
-                            .map((d) => {
-                              const periodName = scheduledPeriodLabelByNormCode.get(
-                                normalizeCodeKey(d.code)
-                              );
-                              return `${d.code} ${d.name}${periodName ? ` (${periodName})` : ''}`;
-                            })
-                            .join(' · ')}
+                          {selectedCourseUnlockData.pendingDirect.map((d, idx) => {
+                            const periodName = scheduledPeriodLabelByNormCode.get(
+                              normalizeCodeKey(d.code)
+                            );
+                            return (
+                              <span key={d.id}>
+                                {idx > 0 && ' · '}
+                                <Lock
+                                  className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                                  aria-label="Bloqueada"
+                                />
+                                {`${d.code} ${d.name}${periodName ? ` (${periodName})` : ''}`}
+                              </span>
+                            );
+                          })}
                         </p>
                         {selectedCourseUnlockData.pendingIndirect.length > 0 && (
                           <p className="text-slate-600 dark:text-slate-400">
                             <span className="font-semibold text-sky-800 dark:text-sky-300">
                               Desbloqueo en cadena ({selectedCourseUnlockData.indirectCount}):
                             </span>{' '}
-                            {selectedCourseUnlockData.pendingIndirect
-                              .map((d) => {
-                                const periodName = scheduledPeriodLabelByNormCode.get(
-                                  normalizeCodeKey(d.code)
-                                );
-                                return `${d.code} ${d.name}${periodName ? ` (${periodName})` : ''}`;
-                              })
-                              .join(' · ')}
+                            {selectedCourseUnlockData.pendingIndirect.map((d, idx) => {
+                              const periodName = scheduledPeriodLabelByNormCode.get(
+                                normalizeCodeKey(d.code)
+                              );
+                              return (
+                                <span key={d.id}>
+                                  {idx > 0 && ' · '}
+                                  <Lock
+                                    className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                                    aria-label="Bloqueada"
+                                  />
+                                  {`${d.code} ${d.name}${periodName ? ` (${periodName})` : ''}`}
+                                </span>
+                              );
+                            })}
                           </p>
                         )}
                       </div>
@@ -2395,21 +2436,37 @@ export function StudyPlanView({
                       <span className="font-semibold text-indigo-800 dark:text-indigo-300">
                         Desbloquea directamente ({direct.length}):
                       </span>{' '}
-                      {direct
-                        .map((d) => {
-                          const targetPeriod = scheduledPeriodLabelByNormCode.get(
-                            normalizeCodeKey(d.code)
-                          );
-                          return `${d.code} ${d.name}${targetPeriod ? ` (${targetPeriod})` : ''}`;
-                        })
-                        .join(' · ')}
+                      {direct.map((d, idx) => {
+                        const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                          normalizeCodeKey(d.code)
+                        );
+                        return (
+                          <span key={d.id}>
+                            {idx > 0 && ' · '}
+                            <Lock
+                              className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                              aria-label="Bloqueada"
+                            />
+                            {`${d.code} ${d.name}${targetPeriod ? ` (${targetPeriod})` : ''}`}
+                          </span>
+                        );
+                      })}
                     </p>
                     {indirect.length > 0 && (
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
                         <span className="font-semibold text-sky-700 dark:text-sky-400">
                           En cadena ({indirect.length}):
                         </span>{' '}
-                        {indirect.map((d) => `${d.code} ${d.name}`).join(' · ')}
+                        {indirect.map((d, idx) => (
+                          <span key={d.id}>
+                            {idx > 0 && ' · '}
+                            <Lock
+                              className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                              aria-label="Bloqueada"
+                            />
+                            {`${d.code} ${d.name}`}
+                          </span>
+                        ))}
                       </p>
                     )}
                   </button>
@@ -2697,6 +2754,17 @@ export function StudyPlanView({
                               className="text-[11px] font-medium text-slate-900 dark:text-slate-100 leading-snug"
                               title={`${course.code} — ${course.name} (${getCourseTypeLabel(course.courseType)})`}
                             >
+                              {unmet.length > 0 ? (
+                                <Lock
+                                  className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-1 align-text-bottom"
+                                  aria-label="Clase bloqueada"
+                                />
+                              ) : (
+                                <LockOpen
+                                  className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 inline-block mr-1 align-text-bottom"
+                                  aria-label="Clase desbloqueada"
+                                />
+                              )}
                               <span className="font-mono font-bold text-slate-800 dark:text-slate-100 mr-1">
                                 {course.code}
                               </span>
@@ -2739,19 +2807,26 @@ export function StudyPlanView({
                               return (
                                 <p className="text-[10px] text-indigo-700 dark:text-indigo-300 leading-snug mt-0.5">
                                   <span className="font-semibold">Desbloquea directamente:</span>{' '}
-                                  {inlineUnlockDetails.pendingDirect
-                                    .map((unlocked) => {
-                                      const targetPeriod = scheduledPeriodLabelByNormCode.get(
-                                        normalizeCodeKey(unlocked.code)
-                                      );
-                                      const statusSuffix = targetPeriod
-                                        ? ` (${targetPeriod})`
-                                        : isCourseInProgress(unlocked)
-                                          ? ' (En curso)'
-                                          : ' (Sin programar)';
-                                      return `${unlocked.code} ${unlocked.name}${statusSuffix}`;
-                                    })
-                                    .join(' · ')}
+                                  {inlineUnlockDetails.pendingDirect.map((unlocked, idx) => {
+                                    const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                      normalizeCodeKey(unlocked.code)
+                                    );
+                                    const statusSuffix = targetPeriod
+                                      ? ` (${targetPeriod})`
+                                      : isCourseInProgress(unlocked)
+                                        ? ' (En curso)'
+                                        : ' (Sin programar)';
+                                    return (
+                                      <span key={unlocked.id}>
+                                        {idx > 0 && ' · '}
+                                        <Lock
+                                          className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                                          aria-label="Bloqueada"
+                                        />
+                                        {`${unlocked.code} ${unlocked.name}${statusSuffix}`}
+                                      </span>
+                                    );
+                                  })}
                                 </p>
                               );
                             })()}
@@ -2794,51 +2869,33 @@ export function StudyPlanView({
                                       <p className="font-semibold text-slate-700 dark:text-slate-300">
                                         Directamente ({courseUnlockDetails.directCount}):
                                       </p>
-                                      <ul className="space-y-0.5 pl-2.5 list-disc text-slate-800 dark:text-slate-200">
+                                      <ul className="space-y-0.5 text-slate-800 dark:text-slate-200">
                                         {courseUnlockDetails.pendingDirect.map((unlocked) => {
                                           const targetPeriod = scheduledPeriodLabelByNormCode.get(
                                             normalizeCodeKey(unlocked.code)
                                           );
+                                          const isChildLocked =
+                                            !isCourseInProgress(unlocked) &&
+                                            getCourseUnmetPrerequisites(
+                                              unlocked,
+                                              approvedEquivalentNorms,
+                                              knownNormCodes
+                                            ).length > 0;
                                           return (
-                                            <li key={unlocked.id} className="leading-snug">
-                                              <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
-                                                {unlocked.code}
-                                              </span>{' '}
-                                              {unlocked.name}
-                                              {targetPeriod ? (
-                                                <span className="text-slate-500 dark:text-slate-400">
-                                                  {' '}
-                                                  · {targetPeriod}
-                                                </span>
-                                              ) : isCourseInProgress(unlocked) ? (
-                                                <span className="text-sky-600 dark:text-sky-400">
-                                                  {' '}
-                                                  · En curso
-                                                </span>
+                                            <li key={unlocked.id} className="leading-snug flex items-start gap-1">
+                                              {isChildLocked ? (
+                                                <Lock
+                                                  className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5"
+                                                  aria-label="Clase bloqueada"
+                                                />
                                               ) : (
-                                                <span className="text-slate-500 dark:text-slate-400">
-                                                  {' '}
-                                                  · Sin programar
-                                                </span>
+                                                <LockOpen
+                                                  className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                                                  aria-label="Clase desbloqueada"
+                                                />
                                               )}
-                                            </li>
-                                          );
-                                        })}
-                                      </ul>
-                                    </div>
-                                    {courseUnlockDetails.pendingIndirect.length > 0 && (
-                                      <div className="space-y-0.5 pt-0.5">
-                                        <p className="font-semibold text-sky-800 dark:text-sky-300">
-                                          En cadena ({courseUnlockDetails.indirectCount}):
-                                        </p>
-                                        <ul className="space-y-0.5 pl-2.5 list-disc text-slate-700 dark:text-slate-300">
-                                          {courseUnlockDetails.pendingIndirect.map((unlocked) => {
-                                            const targetPeriod = scheduledPeriodLabelByNormCode.get(
-                                              normalizeCodeKey(unlocked.code)
-                                            );
-                                            return (
-                                              <li key={unlocked.id} className="leading-snug">
-                                                <span className="font-mono font-semibold text-sky-700 dark:text-sky-400">
+                                              <span>
+                                                <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
                                                   {unlocked.code}
                                                 </span>{' '}
                                                 {unlocked.name}
@@ -2858,6 +2915,64 @@ export function StudyPlanView({
                                                     · Sin programar
                                                   </span>
                                                 )}
+                                              </span>
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    </div>
+                                    {courseUnlockDetails.pendingIndirect.length > 0 && (
+                                      <div className="space-y-0.5 pt-0.5">
+                                        <p className="font-semibold text-sky-800 dark:text-sky-300">
+                                          En cadena ({courseUnlockDetails.indirectCount}):
+                                        </p>
+                                        <ul className="space-y-0.5 text-slate-700 dark:text-slate-300">
+                                          {courseUnlockDetails.pendingIndirect.map((unlocked) => {
+                                            const targetPeriod = scheduledPeriodLabelByNormCode.get(
+                                              normalizeCodeKey(unlocked.code)
+                                            );
+                                            const isChildLocked =
+                                              !isCourseInProgress(unlocked) &&
+                                              getCourseUnmetPrerequisites(
+                                                unlocked,
+                                                approvedEquivalentNorms,
+                                                knownNormCodes
+                                              ).length > 0;
+                                            return (
+                                              <li key={unlocked.id} className="leading-snug flex items-start gap-1">
+                                                {isChildLocked ? (
+                                                  <Lock
+                                                    className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5"
+                                                    aria-label="Clase bloqueada"
+                                                  />
+                                                ) : (
+                                                  <LockOpen
+                                                    className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                                                    aria-label="Clase desbloqueada"
+                                                  />
+                                                )}
+                                                <span>
+                                                  <span className="font-mono font-semibold text-sky-700 dark:text-sky-400">
+                                                    {unlocked.code}
+                                                  </span>{' '}
+                                                  {unlocked.name}
+                                                  {targetPeriod ? (
+                                                    <span className="text-slate-500 dark:text-slate-400">
+                                                      {' '}
+                                                      · {targetPeriod}
+                                                    </span>
+                                                  ) : isCourseInProgress(unlocked) ? (
+                                                    <span className="text-sky-600 dark:text-sky-400">
+                                                      {' '}
+                                                      · En curso
+                                                    </span>
+                                                  ) : (
+                                                    <span className="text-slate-500 dark:text-slate-400">
+                                                      {' '}
+                                                      · Sin programar
+                                                    </span>
+                                                  )}
+                                                </span>
                                               </li>
                                             );
                                           })}
@@ -3021,6 +3136,17 @@ export function StudyPlanView({
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-xs flex-wrap">
+                            {unmet.length > 0 ? (
+                              <Lock
+                                className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0"
+                                aria-label="Clase bloqueada"
+                              />
+                            ) : (
+                              <LockOpen
+                                className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                aria-label="Clase desbloqueada"
+                              />
+                            )}
                             <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                               {c.code}
                             </span>
@@ -3061,9 +3187,16 @@ export function StudyPlanView({
                             return (
                               <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5 leading-snug">
                                 <span className="font-semibold">Desbloquea directamente:</span>{' '}
-                                {pickerUnlockDetails.pendingDirect
-                                  .map((d) => `${d.code} ${d.name}`)
-                                  .join(' · ')}
+                                {pickerUnlockDetails.pendingDirect.map((d, idx) => (
+                                  <span key={d.id}>
+                                    {idx > 0 && ' · '}
+                                    <Lock
+                                      className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0 inline-block mr-0.5 align-text-bottom"
+                                      aria-label="Bloqueada"
+                                    />
+                                    {`${d.code} ${d.name}`}
+                                  </span>
+                                ))}
                               </p>
                             );
                           })()}

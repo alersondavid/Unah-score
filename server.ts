@@ -8,6 +8,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { PKPass, PassType } from 'passkit-generator';
 
 dotenv.config();
 
@@ -267,23 +268,74 @@ const VAULT_DIR = IS_VERCEL_RUNTIME
   : path.resolve(__dirname, '.unah-vault');
 const VAULT_KEY_PATH = path.join(VAULT_DIR, '.vault.key');
 
+const asyncLocks = new Map<string, Promise<unknown>>();
+
+async function withAsyncLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const previous = asyncLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.catch(() => undefined).then(() => current);
+  asyncLocks.set(lockKey, chained);
+
+  await previous.catch(() => undefined);
+  try {
+    return await task();
+  } finally {
+    release();
+    if (asyncLocks.get(lockKey) === chained) {
+      asyncLocks.delete(lockKey);
+    }
+  }
+}
+
+async function atomicWriteFile(
+  targetPath: string,
+  content: string,
+  mode = 0o600
+): Promise<void> {
+  const dir = path.dirname(targetPath);
+  await fsPromises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await fsPromises.writeFile(tmpPath, content, { encoding: 'utf-8', mode });
+    await fsPromises.rename(tmpPath, targetPath);
+  } catch (err) {
+    await fsPromises.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+let cachedVaultSecretKey: Buffer | null = null;
+
 async function getVaultSecretKey(): Promise<Buffer> {
   const envSecret = String(process.env.VAULT_SECRET || '').trim();
   if (envSecret.length >= 16) {
     return crypto.createHash('sha256').update(envSecret).digest();
   }
-  await fsPromises.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
-  try {
-    const existing = (await fsPromises.readFile(VAULT_KEY_PATH, 'utf-8')).trim();
-    if (existing.length >= 32) {
-      return Buffer.from(existing, 'hex').subarray(0, 32);
-    }
-  } catch {
-    // Generate runtime key file cleanly
+  if (cachedVaultSecretKey) {
+    return cachedVaultSecretKey;
   }
-  const generated = crypto.randomBytes(32);
-  await fsPromises.writeFile(VAULT_KEY_PATH, generated.toString('hex'), { mode: 0o600 });
-  return generated;
+  return withAsyncLock('vault-key', async () => {
+    if (cachedVaultSecretKey) {
+      return cachedVaultSecretKey;
+    }
+    await fsPromises.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
+    try {
+      const existing = (await fsPromises.readFile(VAULT_KEY_PATH, 'utf-8')).trim();
+      if (existing.length >= 32) {
+        cachedVaultSecretKey = Buffer.from(existing, 'hex').subarray(0, 32);
+        return cachedVaultSecretKey;
+      }
+    } catch {
+      // Generate runtime key file cleanly
+    }
+    const generated = crypto.randomBytes(32);
+    await atomicWriteFile(VAULT_KEY_PATH, generated.toString('hex'), 0o600);
+    cachedVaultSecretKey = generated;
+    return generated;
+  });
 }
 
 interface StoredUnahCredentials {
@@ -296,6 +348,8 @@ interface StoredUnahCredentials {
   identityNumber?: string;
   institutionalEmail?: string;
   studentName?: string;
+  careerName?: string;
+  facultyName?: string;
   qrProfileUrl?: string;
   linkedAt: string;
   lastSyncAt?: string;
@@ -307,19 +361,21 @@ function vaultFilePathForUid(uid: string): string {
 }
 
 async function saveEncryptedUnahCredentials(uid: string, payload: StoredUnahCredentials): Promise<void> {
-  const key = await getVaultSecretKey();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const plaintext = JSON.stringify(payload);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  const envelope = JSON.stringify({
-    v: 1,
-    iv: iv.toString('base64'),
-    tag: authTag.toString('base64'),
-    data: encrypted.toString('base64'),
+  return withAsyncLock(`vault:${uid}`, async () => {
+    const key = await getVaultSecretKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const plaintext = JSON.stringify(payload);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const envelope = JSON.stringify({
+      v: 1,
+      iv: iv.toString('base64'),
+      tag: authTag.toString('base64'),
+      data: encrypted.toString('base64'),
+    });
+    await atomicWriteFile(vaultFilePathForUid(uid), envelope, 0o600);
   });
-  await fsPromises.writeFile(vaultFilePathForUid(uid), envelope, { mode: 0o600 });
 }
 
 async function loadEncryptedUnahCredentials(uid: string): Promise<StoredUnahCredentials | null> {
@@ -354,11 +410,13 @@ async function loadEncryptedUnahCredentials(uid: string): Promise<StoredUnahCred
 }
 
 async function deleteEncryptedUnahCredentials(uid: string): Promise<void> {
-  try {
-    await fsPromises.unlink(vaultFilePathForUid(uid));
-  } catch {
-    // Ignore if missing
-  }
+  return withAsyncLock(`vault:${uid}`, async () => {
+    try {
+      await fsPromises.unlink(vaultFilePathForUid(uid));
+    } catch {
+      // Ignore if missing
+    }
+  });
 }
 
 interface StoredVoaeCredentials {
@@ -374,19 +432,21 @@ function voaeVaultFilePathForUid(uid: string): string {
 }
 
 async function saveEncryptedVoaeCredentials(uid: string, payload: StoredVoaeCredentials): Promise<void> {
-  const key = await getVaultSecretKey();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const plaintext = JSON.stringify(payload);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  const envelope = JSON.stringify({
-    v: 1,
-    iv: iv.toString('base64'),
-    tag: authTag.toString('base64'),
-    data: encrypted.toString('base64'),
+  return withAsyncLock(`voae:${uid}`, async () => {
+    const key = await getVaultSecretKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const plaintext = JSON.stringify(payload);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const envelope = JSON.stringify({
+      v: 1,
+      iv: iv.toString('base64'),
+      tag: authTag.toString('base64'),
+      data: encrypted.toString('base64'),
+    });
+    await atomicWriteFile(voaeVaultFilePathForUid(uid), envelope, 0o600);
   });
-  await fsPromises.writeFile(voaeVaultFilePathForUid(uid), envelope, { mode: 0o600 });
 }
 
 async function loadEncryptedVoaeCredentials(uid: string): Promise<StoredVoaeCredentials | null> {
@@ -411,11 +471,13 @@ async function loadEncryptedVoaeCredentials(uid: string): Promise<StoredVoaeCred
 }
 
 async function deleteEncryptedVoaeCredentials(uid: string): Promise<void> {
-  try {
-    await fsPromises.unlink(voaeVaultFilePathForUid(uid));
-  } catch {
-    // Ignore if missing
-  }
+  return withAsyncLock(`voae:${uid}`, async () => {
+    try {
+      await fsPromises.unlink(voaeVaultFilePathForUid(uid));
+    } catch {
+      // Ignore if missing
+    }
+  });
 }
 
 function maskUsername(value: string): string {
@@ -453,8 +515,7 @@ async function readAccountBindings(): Promise<Record<string, AccountBindingRecor
 }
 
 async function writeAccountBindings(map: Record<string, AccountBindingRecord>): Promise<void> {
-  await fsPromises.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
-  await fsPromises.writeFile(ACCOUNT_BINDINGS_PATH, JSON.stringify(map), { mode: 0o600 });
+  await atomicWriteFile(ACCOUNT_BINDINGS_PATH, JSON.stringify(map), 0o600);
 }
 
 async function validateAndBindUniversityAccount(params: {
@@ -468,56 +529,60 @@ async function validateAndBindUniversityAccount(params: {
     return { ok: true };
   }
 
-  const existingCreds = await loadEncryptedUnahCredentials(params.uid);
-  const existingValidAccount = sanitizeUniversityAccountNumber(existingCreds?.accountNumber);
-  if (existingValidAccount && existingValidAccount !== cleanAccount) {
-    return {
-      ok: false,
-      error: `Esta cuenta interna (${params.email || 'actual'}) ya está asociada a la cuenta universitaria ${existingValidAccount}. Cada estudiante debe usar su propia sesión para su número de cuenta.`,
-    };
-  }
-
-  const acctHash = await computeAccountHmac(cleanAccount);
-  const bindings = await readAccountBindings();
-  const existingOwner = bindings[acctHash];
-  if (existingOwner && existingOwner.uid !== params.uid) {
-    const ownerHint = existingOwner.maskedEmail ? ` (${existingOwner.maskedEmail})` : '';
-    return {
-      ok: false,
-      error: `La cuenta universitaria ${cleanAccount} ya está vinculada a otra cuenta interna registrada${ownerHint}. Inicia sesión con esa cuenta para acceder.`,
-    };
-  }
-
-  if (params.persistBinding) {
-    // Ensure a single UID isn't holding stale bindings for another account
-    for (const [k, v] of Object.entries(bindings)) {
-      if (v.uid === params.uid && k !== acctHash) {
-        delete bindings[k];
-      }
+  return withAsyncLock('account-bindings', async () => {
+    const existingCreds = await loadEncryptedUnahCredentials(params.uid);
+    const existingValidAccount = sanitizeUniversityAccountNumber(existingCreds?.accountNumber);
+    if (existingValidAccount && existingValidAccount !== cleanAccount) {
+      return {
+        ok: false,
+        error: `Esta cuenta interna (${params.email || 'actual'}) ya está asociada a la cuenta universitaria ${existingValidAccount}. Cada estudiante debe usar su propia sesión para su número de cuenta.`,
+      };
     }
-    bindings[acctHash] = {
-      uid: params.uid,
-      maskedEmail: params.email ? maskUsername(params.email) : '',
-      boundAt: new Date().toISOString(),
-    };
-    await writeAccountBindings(bindings);
-  }
 
-  return { ok: true };
+    const acctHash = await computeAccountHmac(cleanAccount);
+    const bindings = await readAccountBindings();
+    const existingOwner = bindings[acctHash];
+    if (existingOwner && existingOwner.uid !== params.uid) {
+      const ownerHint = existingOwner.maskedEmail ? ` (${existingOwner.maskedEmail})` : '';
+      return {
+        ok: false,
+        error: `La cuenta universitaria ${cleanAccount} ya está vinculada a otra cuenta interna registrada${ownerHint}. Inicia sesión con esa cuenta para acceder.`,
+      };
+    }
+
+    if (params.persistBinding) {
+      // Ensure a single UID isn't holding stale bindings for another account
+      for (const [k, v] of Object.entries(bindings)) {
+        if (v.uid === params.uid && k !== acctHash) {
+          delete bindings[k];
+        }
+      }
+      bindings[acctHash] = {
+        uid: params.uid,
+        maskedEmail: params.email ? maskUsername(params.email) : '',
+        boundAt: new Date().toISOString(),
+      };
+      await writeAccountBindings(bindings);
+    }
+
+    return { ok: true };
+  });
 }
 
 async function releaseUniversityAccountBindingForUid(uid: string): Promise<void> {
-  const bindings = await readAccountBindings();
-  let changed = false;
-  for (const [k, v] of Object.entries(bindings)) {
-    if (v.uid === uid) {
-      delete bindings[k];
-      changed = true;
+  return withAsyncLock('account-bindings', async () => {
+    const bindings = await readAccountBindings();
+    let changed = false;
+    for (const [k, v] of Object.entries(bindings)) {
+      if (v.uid === uid) {
+        delete bindings[k];
+        changed = true;
+      }
     }
-  }
-  if (changed) {
-    await writeAccountBindings(bindings);
-  }
+    if (changed) {
+      await writeAccountBindings(bindings);
+    }
+  });
 }
 
 // ---------- Internal Local Accounts & Encrypted Workspace Store ----------
@@ -546,8 +611,7 @@ async function readLocalAccounts(): Promise<Record<string, LocalAccountRecord>> 
 }
 
 async function writeLocalAccounts(accounts: Record<string, LocalAccountRecord>): Promise<void> {
-  await fsPromises.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
-  await fsPromises.writeFile(LOCAL_ACCOUNTS_PATH, JSON.stringify(accounts), { mode: 0o600 });
+  await atomicWriteFile(LOCAL_ACCOUNTS_PATH, JSON.stringify(accounts), 0o600);
 }
 
 function hashPasswordScrypt(password: string, saltHex: string): string {
@@ -579,9 +643,8 @@ async function readInternalWorkspace(uid: string): Promise<Record<string, unknow
 }
 
 async function writeInternalWorkspace(uid: string, workspace: Record<string, unknown>): Promise<void> {
-  await fsPromises.mkdir(WORKSPACES_DIR, { recursive: true, mode: 0o700 });
-  await fsPromises.writeFile(workspaceFilePathForUid(uid), JSON.stringify(workspace), {
-    mode: 0o600,
+  return withAsyncLock(`ws:${uid}`, async () => {
+    await atomicWriteFile(workspaceFilePathForUid(uid), JSON.stringify(workspace), 0o600);
   });
 }
 
@@ -2905,6 +2968,9 @@ function extractArt140HoursDeterministic(rawInput: string): {
     if (!line || line.length < 4) continue;
     // Skip academic metadata headers like "Facultad de Ciencias Sociales" or "Carrera ..."
     if (/^(?:facultad|carrera|centro|campus|escuela|departamento)\b/i.test(line)) continue;
+    // Skip academic course rows like "MM100 INTRODUCCION A LA ESTADISTICA SOCIAL 3"
+    if (/^[A-Za-z]{2,4}\s*-?\s*\d{3,4}\b/.test(line)) continue;
+    if (/introducci[oó]n\s+(?:a\s+la|de\s+la|a|de)\s+est(?:ad[ií]stica|a\b)/i.test(line)) continue;
     if (/ciencias?\s+sociales|trabajo\s+social|estudios\s+culturales/i.test(line) && !/hora|hrs|voae|140/i.test(line)) {
       continue;
     }
@@ -2966,12 +3032,20 @@ function extractArt140HoursDeterministic(rawInput: string): {
               !/^(?:aprobada|finalizada|pendiente|validada|estado)$/i.test(c)
           ) || 'Actividad VOAE Artículo 140';
         if (/^(?:actividad|descripci[oó]n|nombre|proyecto|[áa]mbito|[áa]rea)$/i.test(titleCandidate)) continue;
+        if (/^[a-z]{2,4}\s*-?\s*\d{3,4}$/i.test(titleCandidate.trim())) continue;
         const dateCandidate = cols.find((c) => /\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(c)) || '';
         const statusCandidate =
           cols.find((c) =>
             /inscri|pendient|ausent|no\s*asist|cancel|rechaz|reprob|aprob|final|complet|valid|constanc/i.test(c)
           ) || 'Registrada';
-        if (!isCompletedVoaeActivityServer({ hours: rowHours, status: statusCandidate })) {
+        if (
+          !isCompletedVoaeActivityServer({
+            title: titleCandidate,
+            ambit: cols[areaColIdx],
+            hours: rowHours,
+            status: statusCandidate,
+          })
+        ) {
           continue;
         }
         const dedupKey = `${titleCandidate.toLowerCase()}|${dateCandidate}`;
@@ -3014,10 +3088,30 @@ const SERVER_NON_COMPLETED_VOAE_STATUS_RE =
 const SERVER_COMPLETED_VOAE_STATUS_RE =
   /(?:^|\b)(aprob\w*|finaliz\w*|complet\w*|valid\w*|certif\w*|constanc\w*|historic\w*|asisti\w*|realiz\w*|acredit\w*|conclui\w*|culmin\w*|cerrad\w*|otorgad\w*|asignad\w*|cumplid\w*|registrad\w*|tomad\w*)/i;
 
+const SERVER_EXCLUDED_NON_VOAE_TEXT_RE =
+  /\bintroduccion\s+(?:a\s+la|de\s+la|a|de)\s+est(?:adistica|a\b)/i;
+
+const SERVER_UNAH_COURSE_CODE_TITLE_RE = /^[a-z]{2,4}\s*-?\s*\d{3,4}$/i;
+
 function isCompletedVoaeActivityServer(act: {
+  title?: string | null;
+  ambit?: string | null;
   hours?: number | string | null;
   status?: string | null;
 }): boolean {
+  const normTitle = String(act.title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  const normAmbit = String(act.ambit || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (normTitle && SERVER_UNAH_COURSE_CODE_TITLE_RE.test(normTitle)) return false;
+  if (normTitle && SERVER_EXCLUDED_NON_VOAE_TEXT_RE.test(normTitle)) return false;
+  if (normAmbit && SERVER_EXCLUDED_NON_VOAE_TEXT_RE.test(normAmbit)) return false;
   const actHours = Math.max(0, Math.round(Number(act.hours) || 0));
   if (actHours <= 0) return false;
   const normStatus = String(act.status || '')
@@ -3101,19 +3195,108 @@ function decodeJwtPayloadUnsafe(rawHeaderOrToken: string): Record<string, unknow
   }
 }
 
+function deriveUnahFacultyFromCareer(careerName?: string, facultyHint?: string): string {
+  const cleanFaculty = String(facultyHint || '').trim();
+  if (cleanFaculty && cleanFaculty.toUpperCase() !== 'UNAH') {
+    return cleanFaculty.slice(0, 120);
+  }
+  const norm = String(careerName || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!norm || norm === 'carrera unah') return '';
+  if (/pedagog|educaci|orientacion|lenguas|letras|musica|arte|filosof|historia|arquitect|humanidad|deporte|cultura fisica/.test(norm)) {
+    return 'Facultad de Humanidades y Artes';
+  }
+  if (/sistemas|comput|software|civil|industrial|electric|mecanic|ingenier|agronom|agroindustri|forestal|acuicol|quimica industrial/.test(norm)) {
+    return 'Facultad de Ingeniería';
+  }
+  if (/admin|economic|contad|finanz|mercad|banca|comercio|informatica administrativa|aduana|turism|ecoturism/.test(norm)) {
+    return 'Facultad de Ciencias Económicas, Administrativas y Contables';
+  }
+  if (/medic|enfermer|nutrici|salud|fonoaudiolog|radiotecn|terapia funcional|medicina y cirugia/.test(norm)) {
+    return 'Facultad de Ciencias Médicas';
+  }
+  if (/derecho|juridic|abogac/.test(norm)) {
+    return 'Facultad de Ciencias Jurídicas';
+  }
+  if (/psicolog|trabajo social|sociolog|periodism|antropolog|comunicacion|desarrollo local|social/.test(norm)) {
+    return 'Facultad de Ciencias Sociales';
+  }
+  if (/quimica y farmacia|farmac/.test(norm)) {
+    return 'Facultad de Química y Farmacia';
+  }
+  if (/odontolog|dental/.test(norm)) {
+    return 'Facultad de Odontología';
+  }
+  if (/espacial|astronom|astrofis|geograf|aeronaut|faces|ciencia y tecnologia de la informacion geografica/.test(norm)) {
+    return 'Facultad de Ciencias Espaciales';
+  }
+  if (/matemat|biolog|fisica|microbiolog|geolog|estadistic|\bciencias\b/.test(norm)) {
+    return 'Facultad de Ciencias';
+  }
+  return '';
+}
+
+function pickBestCareerName(candidates: Array<string | undefined | null>): string {
+  for (const raw of candidates) {
+    const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (clean.length >= 4 && clean.toLowerCase() !== 'carrera unah' && clean.toLowerCase() !== 'unah') {
+      return clean.slice(0, 160);
+    }
+  }
+  return '';
+}
+
+function normalizeAcademicLabelKey(raw?: string | null): string {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveLinkedCareerAndFaculty(params: {
+  incomingCareer?: string | null;
+  incomingFaculty?: string | null;
+  fallbackCareer?: Array<string | undefined | null>;
+  fallbackFaculty?: Array<string | undefined | null>;
+}): { careerName: string; facultyName: string } {
+  const freshCareer = pickBestCareerName([params.incomingCareer]);
+  const freshFaculty = pickBestCareerName([params.incomingFaculty]);
+  const previousCareer = pickBestCareerName(params.fallbackCareer || []);
+  const careerChanged = Boolean(
+    freshCareer &&
+      previousCareer &&
+      normalizeAcademicLabelKey(freshCareer) !== normalizeAcademicLabelKey(previousCareer)
+  );
+  const careerName = freshCareer || previousCareer;
+  const facultyHint = careerChanged
+    ? freshFaculty
+    : pickBestCareerName([freshFaculty, ...(params.fallbackFaculty || [])]);
+  const facultyName = deriveUnahFacultyFromCareer(careerName, facultyHint);
+  return { careerName, facultyName };
+}
+
 function extractVoaeStudentMetadata(sources: unknown[]): {
   studentName: string;
   identityNumber: string;
   institutionalEmail: string;
+  detectedCareer: string;
+  detectedFaculty: string;
 } {
   const nameCandidates: string[] = [];
   const dniCandidates: string[] = [];
   const emailCandidates: string[] = [];
+  const careerCandidates: string[] = [];
+  const facultyCandidates: string[] = [];
 
   const inspectRecord = (obj: unknown, depth = 0) => {
-    if (!obj || typeof obj !== 'object' || depth > 3) return;
+    if (!obj || typeof obj !== 'object' || depth > 4) return;
     if (Array.isArray(obj)) {
-      for (const item of obj.slice(0, 5)) inspectRecord(item, depth + 1);
+      for (const item of obj.slice(0, 6)) inspectRecord(item, depth + 1);
       return;
     }
     const rec = obj as Record<string, unknown>;
@@ -3166,7 +3349,49 @@ function extractVoaeStudentMetadata(sources: unknown[]): {
       if (typeof rec[emailKey] === 'string') emailCandidates.push(rec[emailKey] as string);
     }
 
-    for (const nestedKey of ['user', 'student', 'person', 'idUser', 'idUserStudent', 'studentData', 'profile']) {
+    for (const careerKey of [
+      'careerName',
+      'career_name',
+      'academicProgramName',
+      'academic_program_name',
+      'programName',
+      'nombreCarrera',
+      'carrera',
+      'career',
+      'programaAcademico',
+    ]) {
+      if (typeof rec[careerKey] === 'string') {
+        careerCandidates.push(rec[careerKey] as string);
+      }
+    }
+
+    for (const facKey of [
+      'facultyName',
+      'faculty_name',
+      'nombreFacultad',
+      'facultad',
+      'faculty',
+    ]) {
+      if (typeof rec[facKey] === 'string') {
+        facultyCandidates.push(rec[facKey] as string);
+      }
+    }
+
+    for (const nestedKey of [
+      'user',
+      'student',
+      'person',
+      'idUser',
+      'idUserStudent',
+      'studentData',
+      'profile',
+      'idAcademicProgram',
+      'academicProgram',
+      'academic_program',
+      'idCareer',
+      'idFaculty',
+      'program',
+    ]) {
       if (rec[nestedKey] && typeof rec[nestedKey] === 'object') {
         inspectRecord(rec[nestedKey], depth + 1);
       }
@@ -3175,10 +3400,18 @@ function extractVoaeStudentMetadata(sources: unknown[]): {
 
   for (const s of sources) inspectRecord(s, 0);
 
+  const detectedCareer = pickBestCareerName(careerCandidates);
+  const detectedFaculty = deriveUnahFacultyFromCareer(
+    detectedCareer,
+    pickBestCareerName(facultyCandidates)
+  );
+
   return {
     studentName: pickBestStudentName(nameCandidates),
     identityNumber: pickBestIdentityNumber(dniCandidates),
     institutionalEmail: pickBestInstitutionalEmail(emailCandidates),
+    detectedCareer,
+    detectedFaculty,
   };
 }
 
@@ -3192,6 +3425,8 @@ async function fetchVoaeDataWithToken(
   studentName?: string;
   identityNumber?: string;
   institutionalEmail?: string;
+  detectedCareer?: string;
+  detectedFaculty?: string;
   message: string;
 }> {
   const bearerHeader = normalizeVoaeBearerToken(authTokenHeader);
@@ -3205,6 +3440,8 @@ async function fetchVoaeDataWithToken(
   let studentName = initialMeta.studentName;
   let identityNumber = initialMeta.identityNumber;
   let institutionalEmail = initialMeta.institutionalEmail;
+  let detectedCareer = initialMeta.detectedCareer;
+  let detectedFaculty = initialMeta.detectedFaculty;
 
   const voaeHeaders = {
     'Auth-Token': bearerHeader,
@@ -3213,7 +3450,8 @@ async function fetchVoaeDataWithToken(
     'User-Agent': 'Mozilla/5.0 (compatible; UNAHScore/1.0)',
   };
 
-  const needsJwtLookup = !studentName || !identityNumber || !institutionalEmail;
+  const needsJwtLookup =
+    !studentName || !identityNumber || !institutionalEmail || !detectedCareer || !detectedFaculty;
   const [prgResp, jwtResp] = await Promise.all([
     fetch(`${ART140_VOAE_API_BASE}/activity/stAcadPrg/`, {
       method: 'GET',
@@ -3237,6 +3475,8 @@ async function fetchVoaeDataWithToken(
     if (jwtMeta.institutionalEmail) {
       institutionalEmail = pickBestInstitutionalEmail([institutionalEmail, jwtMeta.institutionalEmail]);
     }
+    if (!detectedCareer && jwtMeta.detectedCareer) detectedCareer = jwtMeta.detectedCareer;
+    if (!detectedFaculty && jwtMeta.detectedFaculty) detectedFaculty = jwtMeta.detectedFaculty;
   }
 
   const sapIdsSet = new Set<string>();
@@ -3255,6 +3495,8 @@ async function fetchVoaeDataWithToken(
       if (prgMeta.institutionalEmail) {
         institutionalEmail = pickBestInstitutionalEmail([institutionalEmail, prgMeta.institutionalEmail]);
       }
+      if (!detectedCareer && prgMeta.detectedCareer) detectedCareer = prgMeta.detectedCareer;
+      if (!detectedFaculty && prgMeta.detectedFaculty) detectedFaculty = prgMeta.detectedFaculty;
       for (const d of prgJson.data) {
         const val = String(d.idUserStudentAcademicProgram ?? d.idUserSap ?? '').trim();
         if (val) sapIdsSet.add(val);
@@ -3394,7 +3636,14 @@ async function fetchVoaeDataWithToken(
               0;
 
             const roundedHours = Math.max(0, Math.round(sumHours));
-            if (!isCompletedVoaeActivityServer({ hours: roundedHours, status: statusLabel })) {
+            if (
+              !isCompletedVoaeActivityServer({
+                title,
+                ambit,
+                hours: roundedHours,
+                status: statusLabel,
+              })
+            ) {
               continue;
             }
 
@@ -3457,13 +3706,24 @@ async function fetchVoaeDataWithToken(
                 .filter(Boolean)
                 .join(', ') || 'Histórica VOAE';
             const totalH = expHours.reduce((acc, h) => acc + (Number(h.assignedHours) || 0), 0);
+            const roundedExpHours = Math.max(0, Math.round(totalH));
+            if (
+              !isCompletedVoaeActivityServer({
+                title,
+                ambit,
+                hours: roundedExpHours,
+                status: 'Constancia Histórica',
+              })
+            ) {
+              continue;
+            }
             const dedupKey = `${title.toLowerCase()}|${date}`;
             if (!seenActivityKeys.has(dedupKey)) {
               seenActivityKeys.add(dedupKey);
               activities.push({
                 title,
                 ambit,
-                hours: Math.max(0, Math.round(totalH)),
+                hours: roundedExpHours,
                 status: 'Constancia Histórica',
                 date,
               });
@@ -3620,6 +3880,8 @@ async function attemptArticulo140PortalSync(
   studentName?: string;
   identityNumber?: string;
   institutionalEmail?: string;
+  detectedCareer?: string;
+  detectedFaculty?: string;
   message: string;
 }> {
   const cleanAccount = accountNumber.replace(/\D+/g, '').trim();
@@ -5206,6 +5468,13 @@ export function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '25mb' }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Vary', 'Authorization, Cookie');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
 
   app.use('/api', (req, res, next) => {
     if (
@@ -6447,6 +6716,8 @@ export function createApiApp() {
           studentName: '',
           identityNumber: '',
           institutionalEmail: '',
+          detectedCareer: '',
+          detectedFaculty: '',
           activities: [],
         };
       }
@@ -6714,12 +6985,25 @@ export function createApiApp() {
           qrResult?.studentName,
           effectiveCampusSync.studentName,
         ]),
-      detectedCareer:
-        registroSync.detectedCareer ||
-        qrResult?.detectedCareer ||
-        effectiveCampusSync.detectedCareer ||
-        '',
-      detectedFaculty: registroSync.detectedFaculty || qrResult?.detectedFaculty || '',
+      detectedCareer: pickBestCareerName([
+        registroSync.detectedCareer,
+        voaePortalSync.detectedCareer,
+        qrResult?.detectedCareer,
+        effectiveCampusSync.detectedCareer,
+      ]),
+      detectedFaculty: deriveUnahFacultyFromCareer(
+        pickBestCareerName([
+          registroSync.detectedCareer,
+          voaePortalSync.detectedCareer,
+          qrResult?.detectedCareer,
+          effectiveCampusSync.detectedCareer,
+        ]),
+        pickBestCareerName([
+          registroSync.detectedFaculty,
+          voaePortalSync.detectedFaculty,
+          qrResult?.detectedFaculty,
+        ])
+      ),
       carnetImageUrl:
         registroSync.carnetImageUrl ||
         qrResult?.carnetImageUrl ||
@@ -7007,17 +7291,36 @@ export function createApiApp() {
       workspaceProfile?.displayName,
     ]);
 
+    const { careerName: bestLoginCareer, facultyName: bestLoginFaculty } =
+      resolveLinkedCareerAndFaculty({
+        incomingCareer: extraction.detectedCareer,
+        incomingFaculty: extraction.detectedFaculty,
+        fallbackCareer: [
+          existingCreds?.careerName,
+          workspaceSnap?.profile && typeof workspaceSnap.profile === 'object'
+            ? (workspaceSnap.profile as { careerName?: string }).careerName
+            : '',
+        ],
+        fallbackFaculty: [
+          existingCreds?.facultyName,
+          workspaceSnap?.profile && typeof workspaceSnap.profile === 'object'
+            ? (workspaceSnap.profile as { facultyName?: string }).facultyName
+            : '',
+        ],
+      });
+
     const nowIso = new Date().toISOString();
+    const verifiedRegOrVoaePass =
+      extraction.registroSync.status === 'synced' || extraction.voaeSync.status === 'synced';
     await saveEncryptedUnahCredentials(instId, {
       unahUser: cleanEmail || effectiveInputAccount,
       unahPassword:
         anyLivePortalAuth || !existingCreds
           ? cleanPass
           : existingCreds?.unahPassword || cleanPass,
-      registroPassword:
-        extraction.registroSync.status === 'synced'
-          ? cleanRegPass
-          : existingCreds?.registroPassword || '',
+      registroPassword: verifiedRegOrVoaePass
+        ? cleanRegPass
+        : existingCreds?.registroPassword || '',
       campusUser: cleanCampusUserInput || existingCreds?.campusUser || cleanEmail || effectiveInputAccount,
       campusPassword:
         extraction.campusSync.status === 'synced'
@@ -7027,15 +7330,24 @@ export function createApiApp() {
       identityNumber: bestIdentityNumber || undefined,
       institutionalEmail: bestInstEmail || undefined,
       studentName: bestLoginStudentName || undefined,
+      careerName: bestLoginCareer || undefined,
+      facultyName: bestLoginFaculty || undefined,
       qrProfileUrl: extraction.qrProfileUrl || cleanQr || existingCreds?.qrProfileUrl || undefined,
       linkedAt: existingCreds?.linkedAt || nowIso,
       lastSyncAt: nowIso,
     });
 
-    if (extraction.voaeLinked && resolvedAccount) {
+    const effectiveVoaePass = cleanVoaePass || cleanRegPass || cleanPass;
+    if (
+      resolvedAccount &&
+      effectiveVoaePass.length >= 4 &&
+      (extraction.voaeLinked ||
+        (extraction.registroSync.status === 'synced' &&
+          extraction.voaeSync.status !== 'invalid_credentials'))
+    ) {
       await saveEncryptedVoaeCredentials(instId, {
         accountNumber: resolvedAccount,
-        voaePassword: cleanVoaePass || cleanRegPass || cleanPass,
+        voaePassword: effectiveVoaePass,
         linkedAt: nowIso,
         lastSyncAt: nowIso,
       });
@@ -7053,6 +7365,8 @@ export function createApiApp() {
       studentName: bestLoginStudentName,
       identityNumber: bestIdentityNumber,
       institutionalEmail: bestInstEmail,
+      detectedCareer: bestLoginCareer,
+      detectedFaculty: bestLoginFaculty,
       ok: true,
       linked: true,
       authKind: 'institutional',
@@ -7449,28 +7763,36 @@ export function createApiApp() {
       return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
     }
 
-    const accounts = await readLocalAccounts();
-    if (accounts[cleanLogin]) {
+    const registration = await withAsyncLock('local-accounts', async () => {
+      const accounts = await readLocalAccounts();
+      if (accounts[cleanLogin]) {
+        return { duplicate: true as const };
+      }
+
+      const uid = `local_${crypto.createHash('sha256').update(`local:${cleanLogin}`).digest('hex').slice(0, 28)}`;
+      const salt = crypto.randomBytes(16).toString('hex');
+      const passwordHash = hashPasswordScrypt(cleanPass, salt);
+      const email = cleanLogin.includes('@') ? cleanLogin : '';
+
+      accounts[cleanLogin] = {
+        uid,
+        username: cleanLogin,
+        email,
+        displayName: cleanName,
+        salt,
+        passwordHash,
+        createdAt: new Date().toISOString(),
+      };
+      await writeLocalAccounts(accounts);
+      return { duplicate: false as const, uid, email };
+    });
+
+    if (registration.duplicate) {
       return res.status(409).json({
         error: 'Ya existe una cuenta interna registrada con ese usuario o correo. Inicia sesión.',
       });
     }
-
-    const uid = `local_${crypto.createHash('sha256').update(`local:${cleanLogin}`).digest('hex').slice(0, 28)}`;
-    const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPasswordScrypt(cleanPass, salt);
-    const email = cleanLogin.includes('@') ? cleanLogin : '';
-
-    accounts[cleanLogin] = {
-      uid,
-      username: cleanLogin,
-      email,
-      displayName: cleanName,
-      salt,
-      passwordHash,
-      createdAt: new Date().toISOString(),
-    };
-    await writeLocalAccounts(accounts);
+    const { uid, email } = registration;
 
     const token = await signInstitutionalSessionToken({
       instId: uid,
@@ -8048,6 +8370,8 @@ export function createApiApp() {
       accountNumber: sanitizeUniversityAccountNumber(stored.accountNumber),
       identityNumber: stored.identityNumber || '',
       institutionalEmail: stored.institutionalEmail || '',
+      careerName: stored.careerName || '',
+      facultyName: stored.facultyName || deriveUnahFacultyFromCareer(stored.careerName),
       qrProfileUrl: stored.qrProfileUrl || '',
       linkedAt: stored.linkedAt,
       lastSyncAt: stored.lastSyncAt || stored.linkedAt,
@@ -8218,6 +8542,13 @@ export function createApiApp() {
       extraction.studentName,
       existingStored?.studentName,
     ]);
+    const { careerName: bestLinkCareer, facultyName: bestLinkFaculty } =
+      resolveLinkedCareerAndFaculty({
+        incomingCareer: extraction.detectedCareer,
+        incomingFaculty: extraction.detectedFaculty,
+        fallbackCareer: [existingStored?.careerName],
+        fallbackFaculty: [existingStored?.facultyName],
+      });
 
     const nowIso = new Date().toISOString();
     await saveEncryptedUnahCredentials(authUser.uid, {
@@ -8239,6 +8570,8 @@ export function createApiApp() {
       identityNumber: bestLinkDni || undefined,
       institutionalEmail: bestLinkEmail || undefined,
       studentName: bestLinkStudentName || undefined,
+      careerName: bestLinkCareer || undefined,
+      facultyName: bestLinkFaculty || undefined,
       qrProfileUrl: extraction.qrProfileUrl || cleanQr || existingStored?.qrProfileUrl || undefined,
       linkedAt: existingStored?.linkedAt || nowIso,
       lastSyncAt: nowIso,
@@ -8258,6 +8591,8 @@ export function createApiApp() {
       studentName: bestLinkStudentName,
       identityNumber: bestLinkDni,
       institutionalEmail: bestLinkEmail,
+      detectedCareer: bestLinkCareer,
+      detectedFaculty: bestLinkFaculty,
       ok: true,
       linked: true,
       registroRejectedPassword: regStatus === 'invalid_credentials',
@@ -8365,6 +8700,13 @@ export function createApiApp() {
       extraction.studentName,
       existingStored?.studentName,
     ]);
+    const { careerName: bestPortalCareer, facultyName: bestPortalFaculty } =
+      resolveLinkedCareerAndFaculty({
+        incomingCareer: extraction.detectedCareer,
+        incomingFaculty: extraction.detectedFaculty,
+        fallbackCareer: [existingStored?.careerName],
+        fallbackFaculty: [existingStored?.facultyName],
+      });
 
     const anyPortalExtractSynced =
       extraction.registroSync.status === 'synced' ||
@@ -8411,6 +8753,8 @@ export function createApiApp() {
         identityNumber: bestPortalDni || undefined,
         institutionalEmail: bestPortalEmail || undefined,
         studentName: bestPortalStudentName || undefined,
+        careerName: bestPortalCareer || undefined,
+        facultyName: bestPortalFaculty || undefined,
         qrProfileUrl: extraction.qrProfileUrl || existingStored?.qrProfileUrl,
         linkedAt: existingStored?.linkedAt || nowIso,
         lastSyncAt: nowIso,
@@ -8431,6 +8775,8 @@ export function createApiApp() {
       studentName: bestPortalStudentName,
       identityNumber: bestPortalDni,
       institutionalEmail: bestPortalEmail,
+      detectedCareer: bestPortalCareer,
+      detectedFaculty: bestPortalFaculty,
       ok: true,
       linked: saveCredentials,
       registroRejectedPassword: extraction.registroSync.status === 'invalid_credentials',
@@ -8484,6 +8830,13 @@ export function createApiApp() {
       extraction.studentName,
       stored?.studentName,
     ]);
+    const { careerName: bestSyncCareer, facultyName: bestSyncFaculty } =
+      resolveLinkedCareerAndFaculty({
+        incomingCareer: extraction.detectedCareer,
+        incomingFaculty: extraction.detectedFaculty,
+        fallbackCareer: [stored?.careerName],
+        fallbackFaculty: [stored?.facultyName],
+      });
 
     const nowIso = extraction.syncedAt;
     if (stored) {
@@ -8493,6 +8846,8 @@ export function createApiApp() {
         identityNumber: bestSyncDni || undefined,
         institutionalEmail: bestSyncEmail || undefined,
         studentName: bestSyncStudentName || undefined,
+        careerName: bestSyncCareer || undefined,
+        facultyName: bestSyncFaculty || undefined,
         qrProfileUrl: extraction.qrProfileUrl || stored.qrProfileUrl,
         lastSyncAt: nowIso,
       });
@@ -8519,6 +8874,8 @@ export function createApiApp() {
       studentName: bestSyncStudentName,
       identityNumber: bestSyncDni,
       institutionalEmail: bestSyncEmail,
+      detectedCareer: bestSyncCareer,
+      detectedFaculty: bestSyncFaculty,
       ok: true,
       linked: Boolean(stored),
       unahUserMasked: stored ? maskUsername(stored.unahUser) : '',
@@ -8692,6 +9049,349 @@ export function createApiApp() {
           : notes[0] ||
             'Los portales de la UNAH solicitaron verificación interactiva (reCAPTCHA/SSO) y no expusieron nuevos datos del carné en este momento.',
     });
+  });
+
+  // ---------- Apple Wallet (.pkpass) Signed Digital Carnet ----------
+
+  interface AppleWalletPassPayload {
+    studentName: string;
+    studentAccountNumber: string;
+    identityNumber: string;
+    institutionalEmail: string;
+    careerName: string;
+    facultyName: string;
+    currentPeriodLabel: string;
+    thumbnailPngBase64?: string;
+    createdAt: number;
+    uid: string;
+  }
+
+  const appleWalletTicketStore = new Map<string, AppleWalletPassPayload>();
+  const APPLE_WALLET_TICKET_TTL_MS = 2 * 60 * 1000;
+
+  function pruneExpiredAppleWalletTickets() {
+    const now = Date.now();
+    for (const [key, item] of appleWalletTicketStore.entries()) {
+      if (now - item.createdAt > APPLE_WALLET_TICKET_TTL_MS) {
+        appleWalletTicketStore.delete(key);
+      }
+    }
+  }
+
+  function decodeEnvPem(raw?: string): string {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    if (trimmed.includes('-----BEGIN ')) {
+      return trimmed.replace(/\\n/g, '\n');
+    }
+    try {
+      const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+      if (decoded.includes('-----BEGIN ')) {
+        return decoded.replace(/\\n/g, '\n');
+      }
+    } catch {
+      // ignore invalid base64
+    }
+    return '';
+  }
+
+  function getAppleWalletConfig() {
+    const passTypeIdentifier = String(process.env.APPLE_WALLET_PASS_TYPE_ID || '').trim();
+    const teamIdentifier = String(process.env.APPLE_WALLET_TEAM_ID || '').trim();
+    const organizationName =
+      String(process.env.APPLE_WALLET_ORG_NAME || '').trim() ||
+      'Universidad Nacional Autónoma de Honduras';
+    const wwdr = decodeEnvPem(process.env.APPLE_WALLET_WWDR_CERT_PEM);
+    const signerCert = decodeEnvPem(process.env.APPLE_WALLET_SIGNER_CERT_PEM);
+    const signerKey = decodeEnvPem(process.env.APPLE_WALLET_SIGNER_KEY_PEM);
+    const signerKeyPassphrase = String(process.env.APPLE_WALLET_SIGNER_KEY_PASSPHRASE || '').trim();
+
+    const missing: string[] = [];
+    if (!passTypeIdentifier) missing.push('APPLE_WALLET_PASS_TYPE_ID');
+    if (!teamIdentifier) missing.push('APPLE_WALLET_TEAM_ID');
+    if (!wwdr) missing.push('APPLE_WALLET_WWDR_CERT_PEM');
+    if (!signerCert) missing.push('APPLE_WALLET_SIGNER_CERT_PEM');
+    if (!signerKey) missing.push('APPLE_WALLET_SIGNER_KEY_PEM');
+
+    return {
+      configured: missing.length === 0,
+      missing,
+      passTypeIdentifier,
+      teamIdentifier,
+      organizationName,
+      wwdr,
+      signerCert,
+      signerKey,
+      signerKeyPassphrase: signerKeyPassphrase || undefined,
+    };
+  }
+
+  function extractValidatedPngDataUrlBuffer(raw?: unknown): Buffer | null {
+    if (typeof raw !== 'string') return null;
+    const match = raw.trim().match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) return null;
+    try {
+      const buf = Buffer.from(match[1], 'base64');
+      // Verify PNG magic signature and cap size at 1.5 MB
+      if (buf.length < 24 || buf.length > 1_500_000) return null;
+      const isPng =
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47;
+      return isPng ? buf : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function buildSignedAppleWalletPass(
+    payload: AppleWalletPassPayload
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const cfg = getAppleWalletConfig();
+    if (!cfg.configured) {
+      throw new Error(
+        'El servidor aún no tiene configurados los certificados oficiales de Apple Developer (Pass Type ID y WWDR) para firmar archivos .pkpass.'
+      );
+    }
+
+    const crestCandidates = [
+      path.resolve(__dirname, 'public/assets/aistudio/UNAH-escudo_0e4d8520.png'),
+      path.resolve(__dirname, 'dist/assets/aistudio/UNAH-escudo_0e4d8520.png'),
+    ];
+    let crestBuffer: Buffer | null = null;
+    for (const candidate of crestCandidates) {
+      if (fs.existsSync(candidate)) {
+        crestBuffer = await fsPromises.readFile(candidate);
+        break;
+      }
+    }
+    if (!crestBuffer) {
+      throw new Error('No se encontró el escudo PNG oficial de la UNAH en el servidor.');
+    }
+
+    const buffers: Record<string, Buffer> = {
+      'icon.png': crestBuffer,
+      'icon@2x.png': crestBuffer,
+      'logo.png': crestBuffer,
+      'logo@2x.png': crestBuffer,
+    };
+
+    if (payload.thumbnailPngBase64) {
+      const thumbBuf = extractValidatedPngDataUrlBuffer(payload.thumbnailPngBase64);
+      if (thumbBuf) {
+        buffers['thumbnail.png'] = thumbBuf;
+        buffers['thumbnail@2x.png'] = thumbBuf;
+      }
+    }
+
+    const cleanAcct = payload.studentAccountNumber.replace(/\D+/g, '').slice(0, 15);
+    const serialNumber = `unah-carnet-${cleanAcct || payload.uid.slice(0, 12)}-${crypto
+      .createHash('sha256')
+      .update(`${payload.uid}:${cleanAcct}`)
+      .digest('hex')
+      .slice(0, 10)}`;
+
+    const genericType = new PassType('generic');
+    if (payload.currentPeriodLabel) {
+      genericType.headerFields.push({
+        key: 'period',
+        label: 'PERÍODO',
+        value: payload.currentPeriodLabel.slice(0, 32),
+      });
+    }
+
+    genericType.primaryFields.push({
+      key: 'studentName',
+      label: 'ESTUDIANTE',
+      value: (payload.studentName || 'Estudiante UNAH').slice(0, 80),
+    });
+
+    genericType.secondaryFields.push({
+      key: 'accountNumber',
+      label: 'NO. DE CUENTA',
+      value: payload.studentAccountNumber || 'No vinculada',
+    });
+
+    if (payload.identityNumber) {
+      genericType.secondaryFields.push({
+        key: 'identityNumber',
+        label: 'IDENTIDAD',
+        value: payload.identityNumber.slice(0, 24),
+      });
+    }
+
+    genericType.auxiliaryFields.push({
+      key: 'career',
+      label: 'CARRERA',
+      value: (payload.careerName || 'Carrera Universitaria').slice(0, 80),
+    });
+
+    if (payload.facultyName) {
+      genericType.auxiliaryFields.push({
+        key: 'faculty',
+        label: 'FACULTAD',
+        value: payload.facultyName.slice(0, 80),
+      });
+    }
+
+    if (payload.institutionalEmail) {
+      genericType.backFields.push({
+        key: 'email',
+        label: 'Correo Institucional',
+        value: payload.institutionalEmail.slice(0, 100),
+      });
+    }
+    genericType.backFields.push({
+      key: 'institution',
+      label: 'Institución',
+      value: 'Universidad Nacional Autónoma de Honduras (UNAH) · DIPP',
+    });
+    genericType.backFields.push({
+      key: 'portal',
+      label: 'Servicios Estudiantiles',
+      value: 'https://serviciosestudiantiles.unah.edu.hn',
+    });
+    genericType.backFields.push({
+      key: 'notice',
+      label: 'Aviso',
+      value:
+        'Carné estudiantil digital de uso personal e intransferible generado desde el perfil del estudiante.',
+    });
+
+    const pass = new PKPass(
+      buffers,
+      {
+        wwdr: cfg.wwdr,
+        signerCert: cfg.signerCert,
+        signerKey: cfg.signerKey,
+        ...(cfg.signerKeyPassphrase ? { signerKeyPassphrase: cfg.signerKeyPassphrase } : {}),
+      },
+      {
+        serialNumber,
+        description: 'Carné Estudiantil Digital UNAH',
+        organizationName: cfg.organizationName,
+        passTypeIdentifier: cfg.passTypeIdentifier,
+        teamIdentifier: cfg.teamIdentifier,
+        logoText: 'UNAH',
+        foregroundColor: 'rgb(11, 15, 25)',
+        backgroundColor: 'rgb(255, 210, 0)',
+        labelColor: 'rgb(0, 50, 135)',
+        sharingProhibited: false,
+      }
+    );
+
+    pass.types.push(genericType);
+    const buffer = pass.getAsBuffer();
+    const filename = `carnet-unah-${cleanAcct || 'estudiante'}.pkpass`;
+    return { buffer, filename };
+  }
+
+  function sanitizeAppleWalletInput(body: unknown, uid: string): AppleWalletPassPayload {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const rawAcct = String(b.studentAccountNumber || '').replace(/\D+/g, '').slice(0, 15);
+    const rawThumb = typeof b.thumbnailPngDataUrl === 'string' ? b.thumbnailPngDataUrl : '';
+    return {
+      uid,
+      studentName: String(b.studentName || 'Estudiante UNAH').trim().slice(0, 100),
+      studentAccountNumber: rawAcct,
+      identityNumber: String(b.identityNumber || '').trim().slice(0, 30),
+      institutionalEmail: String(b.institutionalEmail || '').trim().slice(0, 120),
+      careerName: String(b.careerName || 'Carrera Universitaria').trim().slice(0, 100),
+      facultyName: String(b.facultyName || '').trim().slice(0, 100),
+      currentPeriodLabel: String(b.currentPeriodLabel || '').trim().slice(0, 40),
+      thumbnailPngBase64: extractValidatedPngDataUrlBuffer(rawThumb) ? rawThumb : undefined,
+      createdAt: Date.now(),
+    };
+  }
+
+  app.get('/api/carnet/apple-wallet-status', (_req, res) => {
+    const cfg = getAppleWalletConfig();
+    return res.json({
+      configured: cfg.configured,
+      missingCount: cfg.missing.length,
+    });
+  });
+
+  app.post('/api/carnet/apple-wallet-ticket', async (req, res) => {
+    const authUser = await requireAuthenticatedUser(req, res);
+    if (!authUser) return;
+
+    const cfg = getAppleWalletConfig();
+    if (!cfg.configured) {
+      return res.status(503).json({
+        configured: false,
+        error:
+          'El servidor aún no cuenta con los certificados oficiales de Apple Developer (Pass Type ID y WWDR) para emitir pases .pkpass nativos de Apple Wallet.',
+      });
+    }
+
+    pruneExpiredAppleWalletTickets();
+    const token = crypto.randomBytes(24).toString('hex');
+    appleWalletTicketStore.set(token, sanitizeAppleWalletInput(req.body, authUser.uid));
+
+    return res.json({
+      ok: true,
+      configured: true,
+      downloadUrl: `/api/carnet/apple-wallet-pass/${token}.pkpass`,
+    });
+  });
+
+  app.get('/api/carnet/apple-wallet-pass/:token.pkpass', async (req, res) => {
+    pruneExpiredAppleWalletTickets();
+    const token = String(req.params.token || '').trim();
+    const payload = appleWalletTicketStore.get(token);
+    if (!payload) {
+      return res
+        .status(410)
+        .json({ error: 'El enlace para agregar a Apple Wallet expiró. Genera uno nuevo.' });
+    }
+    appleWalletTicketStore.delete(token);
+
+    try {
+      const { buffer, filename } = await buildSignedAppleWalletPass(payload);
+      res.setHeader('Content-Type', 'application/vnd.apple.pkpass');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return res.send(buffer);
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo generar el pase firmado para Apple Wallet.',
+      });
+    }
+  });
+
+  app.post('/api/carnet/apple-wallet-pass', async (req, res) => {
+    const authUser = await requireAuthenticatedUser(req, res);
+    if (!authUser) return;
+
+    const cfg = getAppleWalletConfig();
+    if (!cfg.configured) {
+      return res.status(503).json({
+        configured: false,
+        error:
+          'El servidor aún no cuenta con los certificados oficiales de Apple Developer (Pass Type ID y WWDR) para emitir pases .pkpass nativos de Apple Wallet.',
+      });
+    }
+
+    try {
+      const payload = sanitizeAppleWalletInput(req.body, authUser.uid);
+      const { buffer, filename } = await buildSignedAppleWalletPass(payload);
+      res.setHeader('Content-Type', 'application/vnd.apple.pkpass');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return res.send(buffer);
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo generar el pase firmado para Apple Wallet.',
+      });
+    }
   });
 
   app.delete('/api/unah/unlink', async (req, res) => {

@@ -4,6 +4,7 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
   Legend,
   ReferenceLine,
   ResponsiveContainer,
@@ -40,6 +41,9 @@ interface PeriodMetricPoint {
   weightedPoints: number;
   uv: number;
   courseCount: number;
+  gradedCount?: number;
+  enrolledCount?: number;
+  enrolledUv?: number;
   isProjected?: boolean;
   isEmptySlot?: boolean;
 }
@@ -56,11 +60,201 @@ interface ArchivedYearRow {
   pac1Uv: number;
   pac2Uv: number;
   pac3Uv: number;
+  pac1Projected: boolean;
+  pac2Projected: boolean;
+  pac3Projected: boolean;
+  pac1EnrolledCount: number;
+  pac2EnrolledCount: number;
+  pac3EnrolledCount: number;
+  pac1GradedCount: number;
+  pac2GradedCount: number;
+  pac3GradedCount: number;
+  pac1EnrolledUv: number;
+  pac2EnrolledUv: number;
+  pac3EnrolledUv: number;
   totalUv: number;
   totalCourses: number;
 }
 
 type ChartMode = 'full_year' | 'yearly_archive' | 'periods';
+
+const APPROVED_BLUE_LIGHT = '#2563eb';
+const APPROVED_BLUE_DARK = '#3b82f6';
+const IN_PROGRESS_AMBER = '#f59e0b';
+
+interface InsideBarLabelRenderProps {
+  x?: number | string;
+  y?: number | string;
+  width?: number | string;
+  height?: number | string;
+  value?: number | string | boolean | null | ReadonlyArray<number | string>;
+  index?: number;
+}
+
+function getContrastingTextColor(fillHex: string): string {
+  const normalized = fillHex.toLowerCase();
+  if (normalized === '#f59e0b' || normalized === '#38bdf8') {
+    return '#0f172a';
+  }
+  return '#ffffff';
+}
+
+function getActivePeriodBarColor(periodIndex: number, isDark: boolean): string {
+  if (periodIndex >= 65) {
+    return isDark ? APPROVED_BLUE_DARK : APPROVED_BLUE_LIGHT;
+  }
+  return IN_PROGRESS_AMBER;
+}
+
+function renderInsideBarAverageLabel(
+  props: InsideBarLabelRenderProps,
+  options: {
+    isDark: boolean;
+    getTextColor: (index: number) => string;
+  }
+) {
+  const rawX = Number(props.x);
+  const rawY = Number(props.y);
+  const rawWidth = Number(props.width);
+  const rawHeight = Number(props.height);
+  const rawValue = Array.isArray(props.value) ? Number(props.value[0]) : Number(props.value);
+  const idx = typeof props.index === 'number' ? props.index : 0;
+
+  if (
+    !Number.isFinite(rawX) ||
+    !Number.isFinite(rawY) ||
+    !Number.isFinite(rawWidth) ||
+    !Number.isFinite(rawHeight) ||
+    !Number.isFinite(rawValue) ||
+    rawValue <= 0
+  ) {
+    return null;
+  }
+
+  const cx = rawX + rawWidth / 2;
+  const cy = rawY + rawHeight / 2;
+  const insideColor = options.getTextColor(idx);
+  const outsideColor = options.isDark ? '#e2e8f0' : '#0f172a';
+  const fontFamily = '"Public Sans", ui-sans-serif, system-ui, sans-serif';
+
+  // Wide bars (e.g. Año Completo 3 PAC): large horizontal average centered inside
+  if (rawWidth >= 88) {
+    const label = `${rawValue.toFixed(2)}%`;
+    const fontSize = rawWidth >= 104 ? 22 : 18;
+    if (rawHeight >= 38) {
+      return (
+        <text
+          x={cx}
+          y={cy}
+          fill={insideColor}
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize={fontSize}
+          fontWeight={800}
+          letterSpacing="-0.02em"
+          fontFamily={fontFamily}
+          style={{ pointerEvents: 'none' }}
+        >
+          {label}
+        </text>
+      );
+    }
+    return (
+      <text
+        x={cx}
+        y={rawY - 10}
+        fill={outsideColor}
+        textAnchor="middle"
+        dominantBaseline="auto"
+        fontSize={13}
+        fontWeight={800}
+        fontFamily={fontFamily}
+        style={{ pointerEvents: 'none' }}
+      >
+        {label}
+      </text>
+    );
+  }
+
+  // Medium bars (e.g. Historial Corrido with moderate periods): bold horizontal centered
+  if (rawWidth >= 62) {
+    const label = `${rawValue.toFixed(2)}%`;
+    const fontSize = rawWidth >= 74 ? 16 : 14;
+    if (rawHeight >= 32) {
+      return (
+        <text
+          x={cx}
+          y={cy}
+          fill={insideColor}
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize={fontSize}
+          fontWeight={800}
+          letterSpacing="-0.02em"
+          fontFamily={fontFamily}
+          style={{ pointerEvents: 'none' }}
+        >
+          {label}
+        </text>
+      );
+    }
+    return (
+      <text
+        x={cx}
+        y={rawY - 9}
+        fill={outsideColor}
+        textAnchor="middle"
+        dominantBaseline="auto"
+        fontSize={12}
+        fontWeight={800}
+        fontFamily={fontFamily}
+        style={{ pointerEvents: 'none' }}
+      >
+        {label}
+      </text>
+    );
+  }
+
+  // Narrower bars (e.g. Archivo Comparativo or dense history): large vertical label centered inside
+  const verticalLabel = rawHeight >= 76 ? `${rawValue.toFixed(2)}%` : `${rawValue.toFixed(1)}%`;
+  const verticalFontSize = rawWidth >= 32 ? 15 : rawWidth >= 24 ? 13 : 11;
+
+  if (rawHeight >= 56) {
+    return (
+      <text
+        x={cx}
+        y={cy}
+        fill={insideColor}
+        textAnchor="middle"
+        dominantBaseline="central"
+        fontSize={verticalFontSize}
+        fontWeight={800}
+        letterSpacing="-0.01em"
+        fontFamily={fontFamily}
+        transform={`rotate(-90, ${cx}, ${cy})`}
+        style={{ pointerEvents: 'none' }}
+      >
+        {verticalLabel}
+      </text>
+    );
+  }
+
+  return (
+    <text
+      x={cx}
+      y={rawY - 8}
+      fill={outsideColor}
+      textAnchor="middle"
+      dominantBaseline="auto"
+      fontSize={11}
+      fontWeight={800}
+      fontFamily={fontFamily}
+      style={{ pointerEvents: 'none' }}
+    >
+      {`${rawValue.toFixed(1)}%`}
+    </text>
+  );
+}
 
 export function PeriodIndexChart({
   courses,
@@ -85,9 +279,10 @@ export function PeriodIndexChart({
 
   const { data, hasProjected, years, yearlyArchiveData } = useMemo(() => {
     const evaluatedHistory = buildUnahEvaluatedHistory(courses, failedAttempts);
-    const inProgress = courses.filter((c) => isCourseInProgress(c) && c.grade > 0);
+    const enrolledInProgress = courses.filter(isCourseInProgress);
+    const gradedInProgress = enrolledInProgress.filter((c) => c.grade > 0);
 
-    if (evaluatedHistory.length === 0 && inProgress.length === 0) {
+    if (evaluatedHistory.length === 0 && enrolledInProgress.length === 0) {
       return {
         data: [] as PeriodMetricPoint[],
         hasProjected: false,
@@ -111,41 +306,93 @@ export function PeriodIndexChart({
       isProjected: false,
     }));
 
-    if (inProgress.length > 0) {
+    if (enrolledInProgress.length > 0) {
       const projStats = calculateUnahWeightedIndex(
-        inProgress.map((c) => ({ grade: c.grade, uv: c.uv }))
+        gradedInProgress.map((c) => ({ grade: c.grade, uv: c.uv }))
       );
+      const enrolledUv = enrolledInProgress.reduce((sum, c) => sum + c.uv, 0);
       const activeLabel =
-        inProgress.find((c) => c.approvedPeriod.trim())?.approvedPeriod.trim() || 'Actual';
-      const nextSum = runningWeightedSum + projStats.weightedPoints;
-      const nextUv = runningUv + projStats.totalUv;
+        enrolledInProgress.find((c) => c.approvedPeriod.trim())?.approvedPeriod.trim() || 'Actual';
+      const activeParsed = extractYearAndPac(activeLabel);
+      const existingSamePacIdx =
+        activeParsed.year && activeParsed.pac
+          ? points.findIndex((p) => {
+              const parsed = extractYearAndPac(p.period);
+              return parsed.year === activeParsed.year && parsed.pac === activeParsed.pac;
+            })
+          : -1;
 
-      points.push({
-        period: `${activeLabel} (Campus)`,
-        periodIndex: projStats.index,
-        cumulativeIndex: nextUv > 0 ? roundUnahIndex(nextSum / nextUv) : 0,
-        weightedPoints: projStats.weightedPoints,
-        uv: projStats.totalUv,
-        courseCount: projStats.courseCount,
-        isProjected: true,
-      });
+      if (existingSamePacIdx >= 0) {
+        const existing = points[existingSamePacIdx];
+        const combinedWeighted = existing.weightedPoints + projStats.weightedPoints;
+        const combinedUv = existing.uv + projStats.totalUv;
+        const combinedPeriodIndex =
+          combinedUv > 0 ? roundUnahIndex(combinedWeighted / combinedUv) : 0;
+        const totalRunningUv = runningUv + projStats.totalUv;
+        const totalRunningWeighted = runningWeightedSum + projStats.weightedPoints;
+
+        points[existingSamePacIdx] = {
+          ...existing,
+          period: `${existing.period} (En curso)`,
+          periodIndex: combinedPeriodIndex,
+          cumulativeIndex:
+            totalRunningUv > 0 ? roundUnahIndex(totalRunningWeighted / totalRunningUv) : 0,
+          weightedPoints: combinedWeighted,
+          uv: combinedUv,
+          courseCount: existing.courseCount + enrolledInProgress.length,
+          gradedCount: existing.courseCount + gradedInProgress.length,
+          enrolledCount: existing.courseCount + enrolledInProgress.length,
+          enrolledUv: existing.uv + enrolledUv,
+          isProjected: true,
+        };
+      } else {
+        const nextSum = runningWeightedSum + projStats.weightedPoints;
+        const nextUv = runningUv + projStats.totalUv;
+
+        points.push({
+          period: `${activeLabel} (En curso)`,
+          periodIndex: projStats.index,
+          cumulativeIndex: nextUv > 0 ? roundUnahIndex(nextSum / nextUv) : 0,
+          weightedPoints: projStats.weightedPoints,
+          uv: projStats.totalUv,
+          courseCount: enrolledInProgress.length,
+          gradedCount: gradedInProgress.length,
+          enrolledCount: enrolledInProgress.length,
+          enrolledUv,
+          isProjected: true,
+        });
+      }
     }
 
     // Build complete 3-PAC annual archive records across years using exact UNAH formula
-    const yearMap = new Map<
-      number,
-      Record<
-        1 | 2 | 3,
-        { weighted: number; uv: number; courses: number; isProjected: boolean }
-      >
-    >();
+    type PacAccumulator = {
+      weighted: number;
+      uv: number;
+      courses: number;
+      enrolledCount: number;
+      gradedCount: number;
+      enrolledUv: number;
+      isProjected: boolean;
+    };
+
+    const makeEmptyPac = (): PacAccumulator => ({
+      weighted: 0,
+      uv: 0,
+      courses: 0,
+      enrolledCount: 0,
+      gradedCount: 0,
+      enrolledUv: 0,
+      isProjected: false,
+    });
+
+    const yearMap = new Map<number, Record<1 | 2 | 3, PacAccumulator>>();
 
     const ensureYearEntry = (y: number) => {
       if (!yearMap.has(y)) {
         yearMap.set(y, {
-          1: { weighted: 0, uv: 0, courses: 0, isProjected: false },
-          2: { weighted: 0, uv: 0, courses: 0, isProjected: false },
-          3: { weighted: 0, uv: 0, courses: 0, isProjected: false },
+          1: makeEmptyPac(),
+          2: makeEmptyPac(),
+          3: makeEmptyPac(),
         });
       }
       return yearMap.get(y)!;
@@ -160,18 +407,26 @@ export function PeriodIndexChart({
         entry[pac].weighted += item.grade * item.uv;
         entry[pac].uv += item.uv;
         entry[pac].courses += 1;
+        entry[pac].gradedCount += 1;
+        entry[pac].enrolledCount += 1;
+        entry[pac].enrolledUv += item.uv;
       }
     }
 
-    for (const c of inProgress) {
+    for (const c of enrolledInProgress) {
       const { year, pac } = extractYearAndPac(c.approvedPeriod || '');
       const resolvedYear = year ?? currentFallbackYear;
       const resolvedPac = pac ?? 3;
       const entry = ensureYearEntry(resolvedYear);
-      entry[resolvedPac].weighted += c.grade * c.uv;
-      entry[resolvedPac].uv += c.uv;
       entry[resolvedPac].courses += 1;
+      entry[resolvedPac].enrolledCount += 1;
+      entry[resolvedPac].enrolledUv += c.uv;
       entry[resolvedPac].isProjected = true;
+      if (c.grade > 0) {
+        entry[resolvedPac].weighted += c.grade * c.uv;
+        entry[resolvedPac].uv += c.uv;
+        entry[resolvedPac].gradedCount += 1;
+      }
     }
 
     const sortedYears = Array.from(yearMap.keys()).sort((a, b) => a - b);
@@ -194,6 +449,18 @@ export function PeriodIndexChart({
         pac1Uv: pacData[1].uv,
         pac2Uv: pacData[2].uv,
         pac3Uv: pacData[3].uv,
+        pac1Projected: pacData[1].isProjected,
+        pac2Projected: pacData[2].isProjected,
+        pac3Projected: pacData[3].isProjected,
+        pac1EnrolledCount: pacData[1].enrolledCount,
+        pac2EnrolledCount: pacData[2].enrolledCount,
+        pac3EnrolledCount: pacData[3].enrolledCount,
+        pac1GradedCount: pacData[1].gradedCount,
+        pac2GradedCount: pacData[2].gradedCount,
+        pac3GradedCount: pacData[3].gradedCount,
+        pac1EnrolledUv: pacData[1].enrolledUv,
+        pac2EnrolledUv: pacData[2].enrolledUv,
+        pac3EnrolledUv: pacData[3].enrolledUv,
         totalUv,
         totalCourses: pacData[1].courses + pacData[2].courses + pacData[3].courses,
       };
@@ -201,7 +468,7 @@ export function PeriodIndexChart({
 
     return {
       data: points,
-      hasProjected: inProgress.length > 0,
+      hasProjected: enrolledInProgress.length > 0,
       years: sortedYears,
       yearlyArchiveData: archivedRows,
     };
@@ -227,26 +494,6 @@ export function PeriodIndexChart({
       ];
     }
 
-    const activeClasses = courses.filter((c) => isCourseInProgress(c) && c.grade > 0);
-    const evaluatedHistory = buildUnahEvaluatedHistory(courses, failedAttempts);
-    const hasProjectedInPac = (pacNum: 1 | 2 | 3) =>
-      activeClasses.some((c) => {
-        const parsed = extractYearAndPac(c.approvedPeriod || '');
-        return (parsed.year ?? selectedYear) === selectedYear && (parsed.pac ?? 3) === pacNum;
-      });
-
-    const countInPac = (pacNum: 1 | 2 | 3) => {
-      const histCount = evaluatedHistory.filter((item) => {
-        const parsed = extractYearAndPac(item.period);
-        return parsed.year === selectedYear && parsed.pac === pacNum;
-      }).length;
-      const inProgCount = activeClasses.filter((c) => {
-        const parsed = extractYearAndPac(c.approvedPeriod || '');
-        return (parsed.year ?? selectedYear) === selectedYear && (parsed.pac ?? 3) === pacNum;
-      }).length;
-      return histCount + inProgCount;
-    };
-
     return [
       {
         period: `${selectedYear} - I PAC`,
@@ -254,9 +501,12 @@ export function PeriodIndexChart({
         cumulativeIndex: row.annualIndex,
         weightedPoints: row.pac1Weighted,
         uv: row.pac1Uv,
-        courseCount: countInPac(1),
-        isProjected: hasProjectedInPac(1),
-        isEmptySlot: row.pac1Uv === 0,
+        courseCount: row.pac1EnrolledCount,
+        gradedCount: row.pac1GradedCount,
+        enrolledCount: row.pac1EnrolledCount,
+        enrolledUv: row.pac1EnrolledUv,
+        isProjected: row.pac1Projected,
+        isEmptySlot: row.pac1EnrolledCount === 0,
       },
       {
         period: `${selectedYear} - II PAC`,
@@ -264,9 +514,12 @@ export function PeriodIndexChart({
         cumulativeIndex: row.annualIndex,
         weightedPoints: row.pac2Weighted,
         uv: row.pac2Uv,
-        courseCount: countInPac(2),
-        isProjected: hasProjectedInPac(2),
-        isEmptySlot: row.pac2Uv === 0,
+        courseCount: row.pac2EnrolledCount,
+        gradedCount: row.pac2GradedCount,
+        enrolledCount: row.pac2EnrolledCount,
+        enrolledUv: row.pac2EnrolledUv,
+        isProjected: row.pac2Projected,
+        isEmptySlot: row.pac2EnrolledCount === 0,
       },
       {
         period: `${selectedYear} - III PAC`,
@@ -274,12 +527,15 @@ export function PeriodIndexChart({
         cumulativeIndex: row.annualIndex,
         weightedPoints: row.pac3Weighted,
         uv: row.pac3Uv,
-        courseCount: countInPac(3),
-        isProjected: hasProjectedInPac(3),
-        isEmptySlot: row.pac3Uv === 0,
+        courseCount: row.pac3EnrolledCount,
+        gradedCount: row.pac3GradedCount,
+        enrolledCount: row.pac3EnrolledCount,
+        enrolledUv: row.pac3EnrolledUv,
+        isProjected: row.pac3Projected,
+        isEmptySlot: row.pac3EnrolledCount === 0,
       },
     ];
-  }, [yearlyArchiveData, selectedYear, courses, failedAttempts]);
+  }, [yearlyArchiveData, selectedYear]);
 
   const officialPoints = data.filter((p) => !p.isProjected);
   const latest = officialPoints.length > 0 ? officialPoints[officialPoints.length - 1] : null;
@@ -436,8 +692,8 @@ export function PeriodIndexChart({
                   <BarChart
                     key={`archive-${chartAnimKey}`}
                     data={animatedYearlyArchiveData}
-                    margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
-                    barCategoryGap="20%"
+                    margin={{ top: 20, right: 16, left: -12, bottom: 4 }}
+                    barCategoryGap="16%"
                   >
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
                     <XAxis
@@ -492,10 +748,89 @@ export function PeriodIndexChart({
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar dataKey="pac1" name="I PAC" fill="#0ea5e9" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={0} animationDuration={850} animationEasing="ease-out" />
-                    <Bar dataKey="pac2" name="II PAC" fill="#6366f1" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={110} animationDuration={850} animationEasing="ease-out" />
-                    <Bar dataKey="pac3" name="III PAC" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={220} animationDuration={850} animationEasing="ease-out" />
-                    <Bar dataKey="annualIndex" name="Índice Anual" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={32} isAnimationActive={!prefersReducedMotion} animationBegin={330} animationDuration={850} animationEasing="ease-out" />
+                    <Bar dataKey="pac1" name="I PAC" fill="#0ea5e9" radius={[5, 5, 0, 0]} maxBarSize={38} isAnimationActive={!prefersReducedMotion} animationBegin={0} animationDuration={850} animationEasing="ease-out">
+                      {yearlyArchiveData.map((row) => (
+                        <Cell
+                          key={`pac1-${row.year}`}
+                          fill={row.pac1Projected ? getActivePeriodBarColor(row.pac1, isDark) : '#0ea5e9'}
+                          style={{ transition: 'fill 400ms ease' }}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="pac1"
+                        content={(props) =>
+                          renderInsideBarAverageLabel(props, {
+                            isDark,
+                            getTextColor: (idx) => {
+                              const row = yearlyArchiveData[idx];
+                              const fill = row?.pac1Projected
+                                ? getActivePeriodBarColor(row.pac1, isDark)
+                                : '#0ea5e9';
+                              return getContrastingTextColor(fill);
+                            },
+                          })
+                        }
+                      />
+                    </Bar>
+                    <Bar dataKey="pac2" name="II PAC" fill="#6366f1" radius={[5, 5, 0, 0]} maxBarSize={38} isAnimationActive={!prefersReducedMotion} animationBegin={110} animationDuration={850} animationEasing="ease-out">
+                      {yearlyArchiveData.map((row) => (
+                        <Cell
+                          key={`pac2-${row.year}`}
+                          fill={row.pac2Projected ? getActivePeriodBarColor(row.pac2, isDark) : '#6366f1'}
+                          style={{ transition: 'fill 400ms ease' }}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="pac2"
+                        content={(props) =>
+                          renderInsideBarAverageLabel(props, {
+                            isDark,
+                            getTextColor: (idx) => {
+                              const row = yearlyArchiveData[idx];
+                              const fill = row?.pac2Projected
+                                ? getActivePeriodBarColor(row.pac2, isDark)
+                                : '#6366f1';
+                              return getContrastingTextColor(fill);
+                            },
+                          })
+                        }
+                      />
+                    </Bar>
+                    <Bar dataKey="pac3" name="III PAC" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={38} isAnimationActive={!prefersReducedMotion} animationBegin={220} animationDuration={850} animationEasing="ease-out">
+                      {yearlyArchiveData.map((row) => (
+                        <Cell
+                          key={`pac3-${row.year}`}
+                          fill={row.pac3Projected ? getActivePeriodBarColor(row.pac3, isDark) : '#f59e0b'}
+                          style={{ transition: 'fill 400ms ease' }}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="pac3"
+                        content={(props) =>
+                          renderInsideBarAverageLabel(props, {
+                            isDark,
+                            getTextColor: (idx) => {
+                              const row = yearlyArchiveData[idx];
+                              const fill = row?.pac3Projected
+                                ? getActivePeriodBarColor(row.pac3, isDark)
+                                : '#f59e0b';
+                              return getContrastingTextColor(fill);
+                            },
+                          })
+                        }
+                      />
+                    </Bar>
+                    <Bar dataKey="annualIndex" name="Índice Anual" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={38} isAnimationActive={!prefersReducedMotion} animationBegin={330} animationDuration={850} animationEasing="ease-out">
+                      <LabelList
+                        dataKey="annualIndex"
+                        content={(props) =>
+                          renderInsideBarAverageLabel(props, {
+                            isDark,
+                            getTextColor: () => getContrastingTextColor('#10b981'),
+                          })
+                        }
+                      />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -561,6 +896,25 @@ export function PeriodIndexChart({
                 chartInView || prefersReducedMotion
                   ? activePoints
                   : activePoints.map((pt) => ({ ...pt, periodIndex: 0 }));
+              const lastOfficialIdx = hasProjected
+                ? activePoints.length - 2
+                : activePoints.length - 1;
+              const getPointFill = (entry: PeriodMetricPoint, idx: number) =>
+                entry.isEmptySlot
+                  ? isDark
+                    ? '#1e293b'
+                    : '#cbd5e1'
+                  : entry.isProjected
+                    ? getActivePeriodBarColor(entry.periodIndex, isDark)
+                    : chartMode === 'full_year'
+                      ? idx === 0
+                        ? '#0ea5e9'
+                        : idx === 1
+                          ? '#6366f1'
+                          : '#f59e0b'
+                      : idx === lastOfficialIdx
+                        ? '#f59e0b'
+                        : barDefaultColor;
               return (
                 <>
                   <div className="h-72 w-full">
@@ -568,8 +922,8 @@ export function PeriodIndexChart({
                       <BarChart
                         key={`${chartMode}-${selectedYear}-${chartAnimKey}`}
                         data={animatedPoints}
-                        margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
-                        barCategoryGap="24%"
+                        margin={{ top: 20, right: 16, left: -12, bottom: 4 }}
+                        barCategoryGap={chartMode === 'full_year' ? '20%' : '18%'}
                       >
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
                         <XAxis
@@ -614,11 +968,34 @@ export function PeriodIndexChart({
                                 ) : (
                                   <>
                                     <p className="text-slate-700 dark:text-slate-300 font-mono tabular-nums">
-                                      {item.isProjected ? 'Índice Período (Campus):' : 'Índice del Período:'}{' '}
-                                      <strong className="text-slate-900 dark:text-white">
-                                        {item.periodIndex.toFixed(2)}%
+                                      {item.isProjected ? 'Índice Período (En curso):' : 'Índice del Período:'}{' '}
+                                      <strong
+                                        className={
+                                          item.isProjected
+                                            ? item.periodIndex >= 65
+                                              ? 'text-blue-600 dark:text-blue-400'
+                                              : 'text-amber-600 dark:text-amber-400'
+                                            : 'text-slate-900 dark:text-white'
+                                        }
+                                      >
+                                        {item.uv > 0 ? `${item.periodIndex.toFixed(2)}%` : 'Sin puntaje aún'}
                                       </strong>
                                     </p>
+                                    {item.isProjected && (
+                                      <p
+                                        className={`text-[11px] font-semibold ${
+                                          item.periodIndex >= 65
+                                            ? 'text-blue-600 dark:text-blue-400'
+                                            : 'text-amber-600 dark:text-amber-400'
+                                        }`}
+                                      >
+                                        {item.periodIndex >= 65
+                                          ? 'Meta alcanzada (≥65% · aprobado)'
+                                          : item.uv > 0
+                                            ? `En progreso · faltan ${(65 - item.periodIndex).toFixed(2)}% para 65%`
+                                            : 'Clases matriculadas · esperando notas parciales'}
+                                      </p>
+                                    )}
                                     <p className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                                       {chartMode === 'full_year'
                                         ? 'Índice anual:'
@@ -628,7 +1005,9 @@ export function PeriodIndexChart({
                                       {item.cumulativeIndex.toFixed(2)}%
                                     </p>
                                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-0.5 border-t border-slate-100 dark:border-slate-800">
-                                      Σ(Nota×UV) ÷ ΣUV = {item.weightedPoints.toLocaleString('es-HN')} ÷ {item.uv} UV ({item.courseCount} {item.courseCount === 1 ? 'clase' : 'clases'})
+                                      {item.isProjected && item.enrolledCount !== undefined
+                                        ? `Progreso: ${item.gradedCount ?? 0}/${item.enrolledCount} clases con puntaje (${item.uv}/${item.enrolledUv ?? item.uv} UV)`
+                                        : `Σ(Nota×UV) ÷ ΣUV = ${item.weightedPoints.toLocaleString('es-HN')} ÷ ${item.uv} UV (${item.courseCount} ${item.courseCount === 1 ? 'clase' : 'clases'})`}
                                     </p>
                                   </>
                                 )}
@@ -639,32 +1018,31 @@ export function PeriodIndexChart({
                         <Bar
                           dataKey="periodIndex"
                           radius={[6, 6, 0, 0]}
-                          maxBarSize={64}
+                          maxBarSize={chartMode === 'full_year' ? 116 : 84}
                           isAnimationActive={!prefersReducedMotion}
                           animationDuration={850}
                           animationEasing="ease-out"
                         >
-                          {activePoints.map((entry, idx) => {
-                            const lastOfficialIdx = hasProjected
-                              ? activePoints.length - 2
-                              : activePoints.length - 1;
-                            const fill = entry.isEmptySlot
-                              ? isDark
-                                ? '#1e293b'
-                                : '#cbd5e1'
-                              : entry.isProjected
-                                ? '#6366f1'
-                                : chartMode === 'full_year'
-                                  ? idx === 0
-                                    ? '#0ea5e9'
-                                    : idx === 1
-                                      ? '#6366f1'
-                                      : '#f59e0b'
-                                  : idx === lastOfficialIdx
-                                    ? '#f59e0b'
-                                    : barDefaultColor;
-                            return <Cell key={entry.period} fill={fill} />;
-                          })}
+                          {activePoints.map((entry, idx) => (
+                            <Cell
+                              key={entry.period}
+                              fill={getPointFill(entry, idx)}
+                              style={{ transition: 'fill 400ms ease' }}
+                            />
+                          ))}
+                          <LabelList
+                            dataKey="periodIndex"
+                            content={(props) =>
+                              renderInsideBarAverageLabel(props, {
+                                isDark,
+                                getTextColor: (idx) => {
+                                  const entry = activePoints[idx];
+                                  if (!entry) return '#ffffff';
+                                  return getContrastingTextColor(getPointFill(entry, idx));
+                                },
+                              })
+                            }
+                          />
                         </Bar>
                       </BarChart>
                     </ResponsiveContainer>
@@ -686,6 +1064,16 @@ export function PeriodIndexChart({
                             <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block" aria-hidden="true" />
                             III PAC
                           </span>
+                          {hasProjected && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs inline-block"
+                                style={{ backgroundColor: isDark ? APPROVED_BLUE_DARK : APPROVED_BLUE_LIGHT }}
+                                aria-hidden="true"
+                              />
+                              Actual aprobado (≥65%)
+                            </span>
+                          )}
                         </>
                       ) : (
                         <>
@@ -699,12 +1087,16 @@ export function PeriodIndexChart({
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block" aria-hidden="true" />
-                            Último período oficial
+                            {hasProjected ? 'En progreso (<65%) / último oficial' : 'Último período oficial'}
                           </span>
                           {hasProjected && (
                             <span className="inline-flex items-center gap-1.5">
-                              <span className="w-2.5 h-2.5 rounded-xs bg-indigo-500 inline-block" aria-hidden="true" />
-                              Campus Virtual (en curso)
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs inline-block"
+                                style={{ backgroundColor: isDark ? APPROVED_BLUE_DARK : APPROVED_BLUE_LIGHT }}
+                                aria-hidden="true"
+                              />
+                              Actual aprobado (≥65%)
                             </span>
                           )}
                         </>
