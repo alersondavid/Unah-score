@@ -8,7 +8,6 @@ import {
   Loader2,
   Plus,
   Printer,
-  ReceiptText,
   Search,
   ShieldCheck,
   Sparkles,
@@ -16,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { FacultyEmblem } from '../components/FacultyEmblem';
+import { LempiraBillIcon } from '../components/LempiraBillIcon';
 import {
   isCourseInProgress,
   sanitizeDocId,
@@ -501,7 +501,7 @@ export function EstadoCuentaView({
       <section className="dash-enter bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
           <div className="w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60 flex items-center justify-center shrink-0">
-            <ReceiptText className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+            <LempiraBillIcon className="w-6 h-6 text-sky-600 dark:text-sky-400" />
           </div>
           <div className="min-w-0">
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -826,7 +826,7 @@ export function EstadoCuentaView({
         {ledgerEntries.length === 0 ? (
           <div className="px-6 py-12 text-center max-w-md mx-auto">
             <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center mx-auto mb-3.5">
-              <ReceiptText className="w-6 h-6 text-slate-500 dark:text-slate-400" />
+              <LempiraBillIcon className="w-7 h-7 text-slate-500 dark:text-slate-400" />
             </div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               Aún no hay períodos ni reposiciones registradas

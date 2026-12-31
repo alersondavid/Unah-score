@@ -18,7 +18,6 @@ import {
   LogOut,
   Menu,
   Moon,
-  ReceiptText,
   RefreshCw,
   Share2,
   Sun,
@@ -26,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppLoadingSplash } from './components/AppLoadingSplash';
+import { LempiraBillIcon } from './components/LempiraBillIcon';
 import type {
   SyncVoaeInput,
   SyncVoaeResponse,
@@ -3123,7 +3123,7 @@ function AuthenticatedWorkspace({
                   : 'liquid-glass-btn-accent'
               }`}
             >
-              <ReceiptText className="w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110" />
+              <LempiraBillIcon className="w-5 h-5 transition-transform duration-200 group-hover:scale-110" />
               <span className="hidden sm:inline">Estado de Cuenta</span>
             </button>
 

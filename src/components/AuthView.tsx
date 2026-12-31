@@ -216,7 +216,7 @@ export function AuthView({
     return (
       <AppLoadingSplash
         message="Cargando tu espacio académico UNAH..."
-        notice="LA VINCULACIÓN PUEDE TARDAR UNOS MINUTOS"
+        notice="CONECTANDO CON LOS PORTALES UNAH"
       />
     );
   }

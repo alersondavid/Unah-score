@@ -23,6 +23,7 @@ import type {
   UserProfile,
 } from '../types/academic';
 import type { VoaeActivitySummary } from './Art140Card';
+import { OfficialPortalLogo, type OfficialPortalId } from './OfficialPortalLogo';
 import type {
   InstitutionalLoginResult,
   UnifiedUnahExtractionPayload,
@@ -639,6 +640,11 @@ export function UnahLinkModal({
                       ? 'El portal Artículo 140 (VOAE) también está vinculado.'
                       : 'Si Artículo 140 (VOAE) usa una clave distinta o aún no muestra horas, usa "Editar claves" o el menú Artículo 140.'}
                   </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <OfficialPortalLogo portal="registro" size="sm" />
+                    <OfficialPortalLogo portal="campus" size="sm" />
+                    <OfficialPortalLogo portal="voae" size="sm" />
+                  </div>
                   {(linkStatus?.unahUserMasked || linkStatus?.campusUserMasked) && (
                     <p className="text-[11px] font-mono text-emerald-700/80 dark:text-emerald-400/80">
                       Credenciales cifradas: Registro ({savedValidAccount || linkStatus.unahUserMasked}) · Campus ({linkStatus.campusUserMasked || linkStatus.unahUserMasked})
@@ -672,27 +678,39 @@ export function UnahLinkModal({
 
               {syncResult && (
                 <div className="space-y-2 text-xs border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 bg-slate-50 dark:bg-slate-800/50">
-                  {[
-                    { key: 'registro', label: 'Registro UNAH', item: syncResult.registroSync },
-                    { key: 'campus', label: 'Campus Virtual UNAH', item: syncResult.campusSync },
-                    { key: 'voae', label: 'Artículo 140 VOAE', item: syncResult.voaeSync },
-                    { key: 'qr', label: 'Código QR UNAH', item: syncResult.qrSync },
-                  ]
+                  {(
+                    [
+                      { key: 'registro', label: 'Registro UNAH', portal: 'registro' as OfficialPortalId, item: syncResult.registroSync },
+                      { key: 'campus', label: 'Campus Virtual UNAH', portal: 'campus' as OfficialPortalId, item: syncResult.campusSync },
+                      { key: 'voae', label: 'Artículo 140 VOAE', portal: 'voae' as OfficialPortalId, item: syncResult.voaeSync },
+                      { key: 'qr', label: 'Código QR UNAH', portal: null, item: syncResult.qrSync },
+                    ]
+                  )
                     .filter((row) => Boolean(row.item))
                     .map((row, idx) => (
                       <div
                         key={row.key}
-                        className={`flex items-start gap-2 ${
-                          idx > 0 ? 'pt-2 border-t border-slate-200 dark:border-slate-700' : ''
+                        className={`flex items-start gap-2.5 ${
+                          idx > 0 ? 'pt-2.5 border-t border-slate-200 dark:border-slate-700' : ''
                         }`}
                       >
-                        {row.item?.status === 'synced' ? (
+                        {row.portal ? (
+                          <OfficialPortalLogo portal={row.portal} size="sm" className="mt-0.5" />
+                        ) : row.item?.status === 'synced' ? (
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                         ) : (
                           <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                         )}
-                        <div>
-                          <p className="font-semibold text-slate-800 dark:text-slate-200">{row.label}</p>
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                            <span>{row.label}</span>
+                            {row.portal &&
+                              (row.item?.status === 'synced' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : (
+                                <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              ))}
+                          </p>
                           <p className="text-slate-600 dark:text-slate-400">{row.item?.message}</p>
                         </div>
                       </div>
@@ -762,9 +780,16 @@ export function UnahLinkModal({
               ) : (
                 <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed flex gap-2.5">
                   <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                  <span>
-                    Conecta <strong>Registro UNAH</strong>, <strong>Campus Virtual</strong> y <strong>Artículo 140 VOAE</strong> usando tu número de cuenta (11 dígitos) y tu contraseña de Registro para extraer automáticamente tu nombre completo, clases aprobadas, en curso y horas realizadas.
-                  </span>
+                  <div className="space-y-2">
+                    <span>
+                      Conecta <strong>Registro UNAH</strong>, <strong>Campus Virtual</strong> y <strong>Artículo 140 VOAE</strong> usando tu número de cuenta (11 dígitos) y tu contraseña de Registro para extraer automáticamente tu nombre completo, clases aprobadas, en curso y horas realizadas.
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <OfficialPortalLogo portal="registro" size="sm" />
+                      <OfficialPortalLogo portal="campus" size="sm" />
+                      <OfficialPortalLogo portal="voae" size="sm" />
+                    </div>
+                  </div>
                 </div>
               )}
 

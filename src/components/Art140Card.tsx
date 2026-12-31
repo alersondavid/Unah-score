@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Award,
   CheckCircle2,
   ClipboardPaste,
   ExternalLink,
@@ -10,9 +9,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
-  Minus,
   Palette,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Trophy,
@@ -22,6 +19,7 @@ import { EMPTY_ART140_HOURS, type Art140Areas, type UserProfile } from '../types
 import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
 import { exportArt140HistoryPdf } from '../utils/art140Pdf';
 import { filterCompletedVoaeActivities } from '../utils/voaeFilter';
+import { OfficialPortalLogo } from './OfficialPortalLogo';
 
 export interface VoaeActivitySummary {
   title: string;
@@ -116,7 +114,6 @@ export const Art140Card: React.FC<Art140CardProps> = ({
   fallbackDisplayName,
   voaeActivities: externalActivities,
   autoSyncFeedback,
-  onSaveArt140,
   onSyncVoae,
 }) => {
   const [hours, setHours] = useState<Art140Areas>(
@@ -124,7 +121,6 @@ export const Art140Card: React.FC<Art140CardProps> = ({
   );
   const [syncing, setSyncing] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [savingArea, setSavingArea] = useState<keyof Art140Areas | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [portalLinkOpen, setPortalLinkOpen] = useState(() => !profile?.voaeLinked);
@@ -257,34 +253,6 @@ export const Art140Card: React.FC<Art140CardProps> = ({
     }
   };
 
-  const persistHours = async (next: Art140Areas, area?: keyof Art140Areas) => {
-    setSavingArea(area ?? 'cientifico');
-    setStatusMessage(null);
-    try {
-      await onSaveArt140(next);
-    } catch (err) {
-      setStatusMessage({
-        ok: false,
-        text: err instanceof Error ? err.message : 'No se pudieron guardar las horas del Art. 140.',
-      });
-    } finally {
-      setSavingArea(null);
-    }
-  };
-
-  const handleAdjust = (key: keyof Art140Areas, delta: number) => {
-    const nextVal = Math.min(200, Math.max(0, Math.round((hours[key] || 0) + delta)));
-    const next: Art140Areas = { ...hours, [key]: nextVal };
-    setHours(next);
-    void persistHours(next, key);
-  };
-
-  const handleDirectInput = (key: keyof Art140Areas, val: string) => {
-    const parsed = Math.min(200, Math.max(0, Math.round(Number(val) || 0)));
-    const next: Art140Areas = { ...hours, [key]: parsed };
-    setHours(next);
-  };
-
   const handleDirectAutoSync = async () => {
     setSyncing(true);
     setStatusMessage(null);
@@ -391,7 +359,7 @@ export const Art140Card: React.FC<Art140CardProps> = ({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Award className="w-5 h-5 text-amber-500 shrink-0" />
+            <OfficialPortalLogo portal="voae" size="sm" />
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Horas Artículo 140 (VOAE) por Áreas
             </h2>
@@ -669,7 +637,6 @@ export const Art140Card: React.FC<Art140CardProps> = ({
           const val = hours[area.key] || 0;
           const pct = Math.min(100, Math.round((val / area.suggestedTarget) * 100));
           const Icon = area.Icon;
-          const isSaving = savingArea === area.key;
 
           return (
             <div
@@ -706,37 +673,11 @@ export const Art140Card: React.FC<Art140CardProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-1.5">
-                  <button
-                    type="button"
-                    aria-label={`Restar 1 hora en ${area.label}`}
-                    onClick={() => handleAdjust(area.key, -1)}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <input
-                    type="number"
-                    min={0}
-                    max={200}
-                    value={val}
-                    aria-label={`Horas en ${area.label}`}
-                    onChange={(e) => handleDirectInput(area.key, e.target.value)}
-                    onBlur={() => void persistHours(hours, area.key)}
-                    className="w-16 text-center font-mono text-xs font-semibold tabular-nums py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
-                  />
-                  <button
-                    type="button"
-                    aria-label={`Sumar 1 hora en ${area.label}`}
-                    onClick={() => handleAdjust(area.key, 1)}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    {isSaving ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Plus className="w-3 h-3" />
-                    )}
-                  </button>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
+                    {val} h / {area.suggestedTarget} h
+                  </span>
+                  <span>Solo lectura</span>
                 </div>
               </div>
             </div>

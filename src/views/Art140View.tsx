@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Award, CheckCircle2, FileDown, Info, Link2, Loader2, RefreshCw } from 'lucide-react';
+import { CheckCircle2, FileDown, Info, Link2, Loader2, RefreshCw } from 'lucide-react';
 import {
   Art140Card,
   type SyncVoaeInput,
   type SyncVoaeResponse,
   type VoaeActivitySummary,
 } from '../components/Art140Card';
+import { OfficialPortalLogo } from '../components/OfficialPortalLogo';
 import { useInViewScroll, useScrollAnimatedNumber } from '../hooks/useInViewScroll';
 import { EMPTY_ART140_HOURS, type Art140Areas, type UserProfile } from '../types/academic';
 import { exportArt140HistoryPdf } from '../utils/art140Pdf';
@@ -141,9 +142,7 @@ export function Art140View({
       {/* Header Banner */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center shrink-0">
-            <Award className="w-6 h-6 text-amber-600 dark:text-amber-400" />
-          </div>
+          <OfficialPortalLogo portal="voae" size="lg" />
           <div className="min-w-0">
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
               Horas Artículo 140 · VOAE UNAH

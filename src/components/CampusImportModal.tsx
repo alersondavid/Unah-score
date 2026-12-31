@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { DifficultyText } from './DifficultyText';
+import { OfficialPortalLogo } from './OfficialPortalLogo';
 import type { UnifiedSyncCompletedPayload } from './UnahLinkModal';
 import type { ImportGradesSummary } from '../services/internalStorageService';
 import type { CourseRecord, CourseType, DifficultyLevel } from '../types/academic';
@@ -809,15 +810,18 @@ export function CampusImportModal({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                          Sistema de Registro UNAH
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-                          {statusLoading
-                            ? 'Comprobando conexión...'
-                            : portalStatus?.registro.message || 'Estado pendiente'}
-                        </p>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <OfficialPortalLogo portal="registro" size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            Sistema de Registro UNAH
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                            {statusLoading
+                              ? 'Comprobando conexión...'
+                              : portalStatus?.registro.message || 'Estado pendiente'}
+                          </p>
+                        </div>
                       </div>
                       {!statusLoading && portalStatus && (
                         portalStatus.registro.online ? (
@@ -840,15 +844,18 @@ export function CampusImportModal({
 
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                          Campus Virtual UNAH (Moodle)
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-                          {statusLoading
-                            ? 'Comprobando conexión...'
-                            : portalStatus?.campus.message || 'Estado pendiente'}
-                        </p>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <OfficialPortalLogo portal="campus" size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            Campus Virtual UNAH (Moodle)
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                            {statusLoading
+                              ? 'Comprobando conexión...'
+                              : portalStatus?.campus.message || 'Estado pendiente'}
+                          </p>
+                        </div>
                       </div>
                       {!statusLoading && portalStatus && (
                         portalStatus.campus.online ? (

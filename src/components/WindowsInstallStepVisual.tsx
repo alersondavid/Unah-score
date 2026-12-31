@@ -10,7 +10,6 @@ import {
   MonitorDown,
   Moon,
   MousePointerClick,
-  ReceiptText,
   RefreshCw,
   Share2,
   ShieldAlert,
@@ -18,6 +17,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { LempiraBillIcon } from './LempiraBillIcon';
 
 export type WindowsInstallVisualStep = 'bar' | 'modal' | 'wizard' | 'desktop';
 
@@ -60,7 +60,7 @@ export const WindowsInstallStepVisual: React.FC<WindowsInstallStepVisualProps> =
               </div>
               <span className="liquid-glass-divider h-4" />
               <div className="liquid-glass-btn liquid-glass-btn-accent flex-1 px-1.5 py-1 text-[9px] opacity-85">
-                <ReceiptText className="w-3 h-3 shrink-0" />
+                <LempiraBillIcon className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline truncate">Cuenta</span>
               </div>
               <span className="liquid-glass-divider h-4" />

@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Calculator,
   Link2,
   Loader2,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import { OfficialPortalLogo } from './OfficialPortalLogo';
 import {
   computeProjectedPeriodStats,
   formatInstructorAsLic,
@@ -67,8 +67,8 @@ export function PeriodProjectionCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Calculator className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <OfficialPortalLogo portal="campus" size="sm" />
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Clases en Curso · Puntos Acumulados (Campus Virtual)
             </h2>

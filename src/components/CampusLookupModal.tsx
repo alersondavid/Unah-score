@@ -3,13 +3,13 @@ import {
   CheckCircle2,
   ClipboardPaste,
   ExternalLink,
-  GraduationCap,
   Link2,
   Loader2,
   Search,
   Sparkles,
   X,
 } from 'lucide-react';
+import { OfficialPortalLogo } from './OfficialPortalLogo';
 import { formatInstructorAsLic, type CourseRecord } from '../types/academic';
 
 interface CampusActivityItem {
@@ -176,8 +176,8 @@ export const CampusLookupModal: React.FC<CampusLookupModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400">
-              <GraduationCap className="w-4 h-4 shrink-0" />
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400">
+              <OfficialPortalLogo portal="campus" size="xs" />
               <span>{course.code}</span>
               <span aria-hidden="true">·</span>
               <span>{course.uv} UV</span>
